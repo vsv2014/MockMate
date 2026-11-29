@@ -212,6 +212,87 @@ describe('native connected account security and sync', () => {
     } finally { scoped.close() }
   })
 
+  it.each(['unchanged', 'remove', 'purge', 'other-owner', 'reconnect', 'newer-refresh',
+    'legacy-unchanged', 'legacy-other-owner'])
+  ('preserves current credentials and vault changes during deferred refresh: %s', async action => {
+    const clock = 1_750_000_000_000
+    let releaseRefresh, signalRefresh
+    const started = new Promise(resolve => { signalRefresh = resolve })
+    const response = new Promise(resolve => { releaseRefresh = resolve })
+    let refreshCalls = 0
+    const sourceTokens = []
+    const scoped = createConnectorGateway({
+      userData: dir, now: () => clock,
+      safeStorage: { isEncryptionAvailable: () => true,
+        encryptString: value => Buffer.from('encrypted:' + value),
+        decryptString: value => value.toString().slice(10) },
+      fetchImpl: async (url, options) => {
+        if (url === 'https://oauth2.googleapis.com/token') {
+          refreshCalls++
+          if (refreshCalls === 1) { signalRefresh(); return response }
+          return fakeResponse({ access_token: 'NEWER_ACCESS', refresh_token: 'NEWER_REFRESH', expires_in: 7200 })
+        }
+        if (String(url).startsWith('https://www.googleapis.com/drive/v3/files?')) {
+          sourceTokens.push(options.headers.Authorization)
+          return fakeResponse({ files: [{ id: 'testFileA1', name: 'Notes.txt', mimeType: 'text/plain' }] })
+        }
+        throw new Error('Unexpected mocked endpoint')
+      },
+    })
+    const connect = () => scoped._forTests.saveConnected('account-a', 'googledrive',
+      { subject: 'owner-a', label: 'a@example.test' },
+      { access_token: 'OLD_ACCESS', refresh_token: 'OLD_REFRESH', expires_in: 1 },
+      { clientId: 'test-client' })
+    try {
+      const account = connect()
+      const other = scoped._forTests.saveConnected('account-b', 'github',
+        { subject: 'other-old', label: 'old' }, { access_token: 'OTHER_OLD' })
+      scoped.subscribe('account-a', { importId: 'imp_refresh', provider: 'googledrive',
+        accountId: account.id, sourceId: 'testFileA1', sha256: 'a'.repeat(64) })
+      if (action.startsWith('legacy-')) {
+        const legacy = scoped._forTests.readVault()
+        delete legacy.owners['account-a'].accounts[0].credentialRevision
+        require('node:fs').writeFileSync(path.join(dir, 'connected-accounts.v1.bin'),
+          Buffer.from('encrypted:' + JSON.stringify(legacy)))
+      }
+      const pending = scoped.listSources('account-a', 'googledrive', account.id)
+        .then(value => ({ value }), error => ({ error }))
+      await started
+      if (action === 'remove') scoped.removeAccount('account-a', 'googledrive', account.id)
+      if (action === 'purge') scoped.purgeOwner('account-a')
+      if (action === 'reconnect') connect() // Same subject, clock and credentials: a new authorization still wins.
+      if (action === 'other-owner' || action === 'legacy-other-owner') {
+        scoped.removeAccount('account-b', 'github', other.id)
+        scoped._forTests.saveConnected('account-b', 'github',
+          { subject: 'other-new', label: 'new' }, { access_token: 'OTHER_NEW' })
+      }
+      if (action === 'newer-refresh') {
+        const newer = await scoped.listSources('account-a', 'googledrive', account.id)
+        assert.equal(newer.sources[0].sourceId, 'testFileA1')
+      }
+      const current = scoped._forTests.readVault()
+      releaseRefresh(fakeResponse({ access_token: 'REFRESHED_ACCESS', refresh_token: 'ROTATED_REFRESH', expires_in: 3600 }))
+      const outcome = await pending
+      const saved = scoped._forTests.readVault()
+      if (['remove', 'purge', 'reconnect', 'newer-refresh'].includes(action)) {
+        assert.deepEqual(saved, current, 'stale refresh must not restore or replace any persisted state')
+        assert.ok(outcome.error, 'invalidated refresh must reject before fetching source data')
+        assert.equal(sourceTokens.includes('Bearer REFRESHED_ACCESS'), false)
+      } else {
+        assert.ifError(outcome.error)
+        assert.equal(outcome.value.sources[0].sourceId, 'testFileA1')
+        assert.deepEqual(saved.owners['account-b'], current.owners['account-b'],
+          'refresh must preserve unrelated owner mutations')
+        const refreshed = saved.owners['account-a'].accounts.find(row => row.id === account.id)
+        assert.equal(refreshed.accessToken, 'REFRESHED_ACCESS')
+        assert.equal(refreshed.refreshToken, 'ROTATED_REFRESH')
+        assert.equal(refreshed.expiresAt, clock + 3600_000)
+        assert.deepEqual(saved.owners['account-a'].subscriptions, current.owners['account-a'].subscriptions)
+        assert.deepEqual(sourceTokens, ['Bearer REFRESHED_ACCESS'])
+      }
+    } finally { scoped.close() }
+  })
+
   it('exposes persistent sync run phases and only finishes when local revision is acknowledged', async () => {
     const { flowId } = await gateway.startGithub('account-a', 'Iv1abcdef12345')
     const connected = await gateway.pollFlow('account-a', flowId)

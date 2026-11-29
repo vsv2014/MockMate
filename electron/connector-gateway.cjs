@@ -147,10 +147,21 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
       const response = await request(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: params.toString(), fetchImpl })
       if (!response.access_token) fail('Could not refresh connector token; reconnect account')
-      entry.accessToken = response.access_token
-      if (response.refresh_token) entry.refreshToken = response.refresh_token
-      entry.expiresAt = now() + (Number(response.expires_in) || 3600) * 1000
-      writeVault(vault)
+      // Never commit the snapshot from before the network await: disconnect,
+      // reauthorization or another refresh may have invalidated these credentials.
+      const latest = readVault()
+      const saved = latest.owners[owner]?.accounts.find(x => x.provider === provider && x.id === accountId)
+      const credentialFields = ['credentialRevision', 'subject', 'accessToken', 'refreshToken',
+        'clientId', 'clientSecret', 'expiresAt']
+      if (!saved || credentialFields.some(key => saved[key] !== entry[key])) {
+        fail('Connected account changed during token refresh; retry or reconnect')
+      }
+      saved.accessToken = response.access_token
+      if (response.refresh_token) saved.refreshToken = response.refresh_token
+      saved.expiresAt = now() + (Number(response.expires_in) || 3600) * 1000
+      saved.credentialRevision = random()
+      writeVault(latest)
+      return saved.accessToken
     }
     return entry.accessToken
   }
@@ -192,6 +203,7 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
       connectedAt: current?.connectedAt || new Date(now()).toISOString(),
       lastVerifiedAt: new Date(now()).toISOString(),
       accessToken: token.access_token, refreshToken: token.refresh_token || current?.refreshToken || null,
+      credentialRevision: random(),
       expiresAt: token.expires_in ? now() + Number(token.expires_in) * 1000 : null,
       clientId: opts.clientId, clientSecret: opts.clientSecret || null,
     }
