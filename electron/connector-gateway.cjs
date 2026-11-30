@@ -76,6 +76,7 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
   const file = path.join(userData, 'connected-accounts.v1.bin')
   const flows = new Map()
   const busy = new Set()
+  const refreshes = new Map()
   let livePaused = false
   function ensureEncryption() {
     if (!safeStorage.isEncryptionAvailable()) fail('OS credential encryption unavailable. Connections are disabled; no plaintext token fallback.')
@@ -139,29 +140,39 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
     if (!entry) fail('Connection not found for current MockMate user')
     if (entry.expiresAt && entry.expiresAt < now() + 60000) {
       if (!entry.refreshToken) fail('Provider token expired; reconnect the account')
-      const params = new URLSearchParams({
-        client_id: entry.clientId, grant_type: 'refresh_token', refresh_token: entry.refreshToken,
-      })
-      if (provider !== 'github' && entry.clientSecret) params.set('client_secret', entry.clientSecret)
-      const url = provider === 'github' ? 'https://github.com/login/oauth/access_token' : 'https://oauth2.googleapis.com/token'
-      const response = await request(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: params.toString(), fetchImpl })
-      if (!response.access_token) fail('Could not refresh connector token; reconnect account')
-      // Never commit the snapshot from before the network await: disconnect,
-      // reauthorization or another refresh may have invalidated these credentials.
-      const latest = readVault()
-      const saved = latest.owners[owner]?.accounts.find(x => x.provider === provider && x.id === accountId)
       const credentialFields = ['credentialRevision', 'subject', 'accessToken', 'refreshToken',
         'clientId', 'clientSecret', 'expiresAt']
-      if (!saved || credentialFields.some(key => saved[key] !== entry[key])) {
-        fail('Connected account changed during token refresh; retry or reconnect')
-      }
-      saved.accessToken = response.access_token
-      if (response.refresh_token) saved.refreshToken = response.refresh_token
-      saved.expiresAt = now() + (Number(response.expires_in) || 3600) * 1000
-      saved.credentialRevision = random()
-      writeVault(latest)
-      return saved.accessToken
+      // Share only the same account's same credential generation. A reconnect
+      // must start its own refresh rather than join an invalidated request.
+      const key = JSON.stringify([owner, provider, accountId,
+        hash(JSON.stringify(credentialFields.map(field => entry[field])))])
+      if (refreshes.has(key)) return refreshes.get(key)
+      const pending = (async () => {
+        const params = new URLSearchParams({
+          client_id: entry.clientId, grant_type: 'refresh_token', refresh_token: entry.refreshToken,
+        })
+        if (provider !== 'github' && entry.clientSecret) params.set('client_secret', entry.clientSecret)
+        const url = provider === 'github' ? 'https://github.com/login/oauth/access_token' : 'https://oauth2.googleapis.com/token'
+        const response = await request(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: params.toString(), fetchImpl })
+        if (!response.access_token) fail('Could not refresh connector token; reconnect account')
+        // Never commit the snapshot from before the network await: disconnect,
+        // reauthorization or another refresh may have invalidated these credentials.
+        const latest = readVault()
+        const saved = latest.owners[owner]?.accounts.find(x => x.provider === provider && x.id === accountId)
+        if (!saved || credentialFields.some(key => saved[key] !== entry[key])) {
+          fail('Connected account changed during token refresh; retry or reconnect')
+        }
+        saved.accessToken = response.access_token
+        if (response.refresh_token) saved.refreshToken = response.refresh_token
+        saved.expiresAt = now() + (Number(response.expires_in) || 3600) * 1000
+        saved.credentialRevision = random()
+        writeVault(latest)
+        return saved.accessToken
+      })()
+      refreshes.set(key, pending)
+      try { return await pending }
+      finally { if (refreshes.get(key) === pending) refreshes.delete(key) }
     }
     return entry.accessToken
   }
