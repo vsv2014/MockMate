@@ -76,6 +76,7 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
   const file = path.join(userData, 'connected-accounts.v1.bin')
   const flows = new Map()
   const busy = new Set()
+  const refreshes = new Map()
   let livePaused = false
   function ensureEncryption() {
     if (!safeStorage.isEncryptionAvailable() || safeStorage.getSelectedStorageBackend?.() === 'basic_text') fail('OS credential encryption unavailable. Connections are disabled; no plaintext token fallback.')
@@ -139,18 +140,43 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
     if (!entry) fail('Connection not found for current MockMate user')
     if (entry.expiresAt && entry.expiresAt < now() + 60000) {
       if (!entry.refreshToken) fail('Provider token expired; reconnect the account')
-      const params = new URLSearchParams({
-        client_id: entry.clientId, grant_type: 'refresh_token', refresh_token: entry.refreshToken,
-      })
-      if (provider !== 'github' && entry.clientSecret) params.set('client_secret', entry.clientSecret)
-      const url = provider === 'github' ? 'https://github.com/login/oauth/access_token' : 'https://oauth2.googleapis.com/token'
-      const response = await request(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: params.toString(), fetchImpl })
-      if (!response.access_token) fail('Could not refresh connector token; reconnect account')
-      entry.accessToken = response.access_token
-      if (response.refresh_token) entry.refreshToken = response.refresh_token
-      entry.expiresAt = now() + (Number(response.expires_in) || 3600) * 1000
-      writeVault(vault)
+      const credentialFields = ['credentialRevision', 'subject', 'accessToken', 'refreshToken',
+        'clientId', 'clientSecret', 'expiresAt']
+      // Share only the same account's same credential generation. A reconnect
+      // must start its own refresh rather than join an invalidated request.
+      const key = JSON.stringify([owner, provider, accountId,
+        hash(JSON.stringify(credentialFields.map(field => entry[field])))])
+      if (refreshes.has(key)) return refreshes.get(key)
+      const pending = (async () => {
+        const params = new URLSearchParams({
+          client_id: entry.clientId, grant_type: 'refresh_token', refresh_token: entry.refreshToken,
+        })
+        if (provider !== 'github' && entry.clientSecret) params.set('client_secret', entry.clientSecret)
+        const url = provider === 'github' ? 'https://github.com/login/oauth/access_token' : 'https://oauth2.googleapis.com/token'
+        const response = await request(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: params.toString(), fetchImpl })
+        if (!response.access_token) fail('Could not refresh connector token; reconnect account')
+        // A source read may outlive the MockMate login that initiated it.
+        // Revalidate before committing credentials or continuing to the source.
+        if (typeof currentOwner === 'function' && await currentOwner() !== owner)
+          fail('MockMate account changed during token refresh; retry after signing in')
+        // Never commit the snapshot from before the network await: disconnect,
+        // reauthorization or another refresh may have invalidated these credentials.
+        const latest = readVault()
+        const saved = latest.owners[owner]?.accounts.find(x => x.provider === provider && x.id === accountId)
+        if (!saved || credentialFields.some(key => saved[key] !== entry[key])) {
+          fail('Connected account changed during token refresh; retry or reconnect')
+        }
+        saved.accessToken = response.access_token
+        if (response.refresh_token) saved.refreshToken = response.refresh_token
+        saved.expiresAt = now() + (Number(response.expires_in) || 3600) * 1000
+        saved.credentialRevision = random()
+        writeVault(latest)
+        return saved.accessToken
+      })()
+      refreshes.set(key, pending)
+      try { return await pending }
+      finally { if (refreshes.get(key) === pending) refreshes.delete(key) }
     }
     return entry.accessToken
   }
@@ -192,6 +218,7 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
       connectedAt: current?.connectedAt || new Date(now()).toISOString(),
       lastVerifiedAt: new Date(now()).toISOString(),
       accessToken: token.access_token, refreshToken: token.refresh_token || current?.refreshToken || null,
+      credentialRevision: random(),
       expiresAt: token.expires_in ? now() + Number(token.expires_in) * 1000 : null,
       clientId: opts.clientId, clientSecret: opts.clientSecret || null,
     }
@@ -274,6 +301,19 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
     const github = await request('https://api.github.com/user', {
       headers: { Authorization: 'Bearer ' + token.access_token, 'User-Agent': 'MockMate-Desktop' }, fetchImpl,
     })
+    // The session can change while the device-token/identity requests are in
+    // flight. Revalidate immediately before persisting, as Google OAuth does.
+    // Consume failed attempts so they cannot be resumed after signing back in.
+    try {
+      if (typeof currentOwner === 'function' && await currentOwner() !== owner)
+        fail('MockMate account changed during external authorization; no credential was stored')
+      // Purge, shutdown, or expiry can invalidate this attempt while either
+      // the provider or session verification is pending. Do not revive it.
+      if (activeFlow(owner, id) !== flow) fail('Authorization flow not found for this account')
+    } catch (error) {
+      flows.delete(id)
+      throw error
+    }
     flow.account = saveConnected(owner, 'github',
       { subject: github.id, label: github.login || github.name || 'GitHub account' },
       token, { clientId: flow.clientId, scopes: flow.requestedScopes })
@@ -341,6 +381,8 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
         if (!user.sub || !user.email) fail('Google did not return a verified identity')
         if (typeof currentOwner === 'function' && await currentOwner() !== owner)
           fail('MockMate account changed during external authorization; no credential was stored')
+        // A callback already being processed must still belong to a live flow.
+        if (activeFlow(owner, id) !== flow) fail('Authorization flow not found for this account')
         flow.account = saveConnected(owner, provider, { subject: user.sub, label: user.email },
           token, { clientId: client, clientSecret: secret, scopes: GOOGLE_SCOPES[provider] })
         flow.status = 'success'

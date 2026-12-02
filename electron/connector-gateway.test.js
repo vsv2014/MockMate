@@ -86,6 +86,88 @@ describe('native connected account security and sync', () => {
     gateway.purgeOwner('account-a')
     assert.deepEqual(gateway.state('account-a').accounts, [])
   })
+  it.each(['account-a', 'account-b', null, 'revoked'])('rechecks the session after GitHub identity resolves: %s', async nextOwner => {
+    let owner = 'account-a', releaseIdentity, identityStarted
+    const started = new Promise(resolve => { identityStarted = resolve })
+    const identity = new Promise(resolve => { releaseIdentity = resolve })
+    const scoped = createConnectorGateway({
+      userData: dir,
+      safeStorage: { isEncryptionAvailable: () => true,
+        encryptString: value => Buffer.from('encrypted:' + value),
+        decryptString: value => value.toString().slice(10) },
+      currentOwner: async () => {
+        if (owner === 'revoked') throw new Error('Session revoked')
+        return owner
+      },
+      fetchImpl: async url => {
+        if (url.endsWith('/login/device/code')) return fakeResponse({ device_code: 'dc', user_code: 'CODE' })
+        if (url.endsWith('/login/oauth/access_token')) return fakeResponse({ access_token: 'PRIVATE_TOKEN' })
+        if (url === 'https://api.github.com/user') { identityStarted(); return identity }
+        throw new Error('Unexpected endpoint')
+      },
+    })
+    try {
+      const { flowId } = await scoped.startGithub('account-a', 'Iv1abcdef12345')
+      const pending = scoped.pollFlow('account-a', flowId)
+      await started
+      owner = nextOwner
+      releaseIdentity(fakeResponse({ id: 1234, login: 'dev' }))
+      if (nextOwner === 'account-a') {
+        assert.equal((await pending).status, 'connected')
+        assert.equal(scoped.state('account-a').accounts.length, 1)
+      } else {
+        await assert.rejects(pending, /account changed|Session revoked/)
+        assert.deepEqual(scoped.state('account-a').accounts, [])
+        assert.equal(require('node:fs').existsSync(path.join(dir, 'connected-accounts.v1.bin')), false)
+      }
+      assert.deepEqual(scoped.state('account-b').accounts, [])
+      await assert.rejects(scoped.pollFlow('account-a', flowId), /not found/)
+    } finally { scoped.close() }
+  })
+  it.each(['identity', 'owner'].flatMap(phase =>
+    ['purge', 'close', 'expire', 'unchanged'].map(action => [phase, action])))
+  ('rejects invalidated GitHub authorization during %s: %s', async (phase, action) => {
+    let release, signalStarted, clock = 1000
+    const started = new Promise(resolve => { signalStarted = resolve })
+    const barrier = new Promise(resolve => { release = resolve })
+    const scoped = createConnectorGateway({
+      userData: dir, now: () => clock,
+      safeStorage: { isEncryptionAvailable: () => true,
+        encryptString: value => Buffer.from('encrypted:' + value),
+        decryptString: value => value.toString().slice(10) },
+      currentOwner: async () => {
+        if (phase === 'owner') { signalStarted(); await barrier }
+        return 'account-a'
+      },
+      fetchImpl: async url => {
+        if (url.endsWith('/login/device/code')) return fakeResponse({ device_code: 'dc', user_code: 'CODE' })
+        if (url.endsWith('/login/oauth/access_token')) return fakeResponse({ access_token: 'PRIVATE_TOKEN' })
+        if (url === 'https://api.github.com/user') {
+          if (phase === 'identity') { signalStarted(); await barrier }
+          return fakeResponse({ id: 1234, login: 'dev' })
+        }
+        throw new Error('Unexpected endpoint')
+      },
+    })
+    try {
+      const { flowId } = await scoped.startGithub('account-a', 'Iv1abcdef12345')
+      const pending = scoped.pollFlow('account-a', flowId)
+      await started
+      if (action === 'purge') scoped.purgeOwner('account-a')
+      if (action === 'close') scoped.close()
+      if (action === 'expire') clock += 10 * 60 * 1000 + 1
+      release()
+      if (action === 'unchanged') {
+        assert.equal((await pending).status, 'connected')
+        assert.equal(scoped.state('account-a').accounts.length, 1)
+      } else {
+        await assert.rejects(pending, /not found|expired/)
+        assert.deepEqual(scoped.state('account-a').accounts, [])
+        assert.equal(JSON.stringify(scoped._forTests.readVault()).includes('PRIVATE_TOKEN'), false)
+      }
+      await assert.rejects(scoped.pollFlow('account-a', flowId), /not found/)
+    } finally { scoped.close() }
+  })
   it('paginates only explicitly browsed Drive and Calendar sources without broad imports', async () => {
     const pages = []
     const scoped = createConnectorGateway({
@@ -129,6 +211,204 @@ describe('native connected account security and sync', () => {
       await assert.rejects(scoped.listSources('account-a', 'googledrive', drive.id, '', '\r\n'), /Invalid source browsing cursor/)
       assert.equal(scoped.state('account-a').subscriptions.length, 0,
         'Browsing and pagination must never subscribe or import sources')
+    } finally { scoped.close() }
+  })
+
+  it.each(['success', 'failure-retry', 'remove', 'purge', 'reconnect', 'reconnect-browse', 'other-account', 'other-owner'])
+  ('shares an expired account refresh between simultaneous browsers: %s', async action => {
+    const clock = 1_750_000_000_000
+    let releaseRefresh, signalRefresh, released = false, refreshCalls = 0
+    const started = new Promise(resolve => { signalRefresh = resolve })
+    const response = new Promise(resolve => { releaseRefresh = resolve })
+    const sourceTokens = []
+    const scoped = createConnectorGateway({
+      userData: dir, now: () => clock,
+      safeStorage: { isEncryptionAvailable: () => true,
+        encryptString: value => Buffer.from('encrypted:' + value),
+        decryptString: value => value.toString().slice(10) },
+      fetchImpl: async (url, options) => {
+        if (url === 'https://oauth2.googleapis.com/token') {
+          refreshCalls++
+          const token = new URLSearchParams(options.body).get('refresh_token')
+          if (token === 'OTHER_REFRESH') return fakeResponse({ access_token: 'OTHER_ACCESS', expires_in: 3600 })
+          if (refreshCalls === 1) { signalRefresh(); return response }
+          if (['other-owner', 'reconnect-browse'].includes(action) && refreshCalls === 2) return fakeResponse({ access_token: 'OTHER_ACCESS', expires_in: 3600 })
+          if (!released) return fakeResponse({ error: 'invalid_grant' }, 400)
+          return fakeResponse({ access_token: 'RETRIED_ACCESS', refresh_token: 'RETRIED_REFRESH', expires_in: 3600 })
+        }
+        if (String(url).startsWith('https://www.googleapis.com/drive/v3/files?')) {
+          sourceTokens.push(options.headers.Authorization)
+          return fakeResponse({ files: [{ id: 'testFileA1', name: 'Notes.txt', mimeType: 'text/plain' }] })
+        }
+        throw new Error('Unexpected mocked endpoint')
+      },
+    })
+    const connect = (subject = 'owner-a', refresh = 'OLD_REFRESH', owner = 'account-a') => scoped._forTests.saveConnected(
+      owner, 'googledrive', { subject, label: subject + '@example.test' },
+      { access_token: 'OLD_ACCESS', refresh_token: refresh, expires_in: 1 }, { clientId: 'test-client' })
+    try {
+      const account = connect()
+      if (action === 'other-owner') {
+        const other = connect('owner-a', 'OLD_REFRESH', 'account-b')
+        assert.equal(other.id, account.id)
+        // Legacy credentials can be identical across owners, including no revision.
+        const legacy = scoped._forTests.readVault()
+        for (const owner of ['account-a', 'account-b']) delete legacy.owners[owner].accounts[0].credentialRevision
+        require('node:fs').writeFileSync(path.join(dir, 'connected-accounts.v1.bin'),
+          Buffer.from('encrypted:' + JSON.stringify(legacy)))
+      }
+      const browse = () => scoped.listSources('account-a', 'googledrive', account.id)
+      const pending = Promise.allSettled([browse(), browse()])
+      await started
+      if (action === 'remove') scoped.removeAccount('account-a', 'googledrive', account.id)
+      if (action === 'purge') scoped.purgeOwner('account-a')
+      if (action === 'reconnect') connect()
+      if (action === 'reconnect-browse') {
+        connect() // Even identical replacement credentials have a new authorization revision.
+        assert.equal((await browse()).sources[0].sourceId, 'testFileA1',
+          'a new authorization must refresh without joining the stale request')
+      }
+      if (action === 'other-owner') {
+        const otherResult = await scoped.listSources('account-b', 'googledrive', account.id)
+        assert.equal(otherResult.sources[0].sourceId, 'testFileA1',
+          'identical account IDs in another owner must refresh independently')
+      }
+      if (action === 'other-account') {
+        const other = connect('owner-b', 'OTHER_REFRESH')
+        const otherResult = await scoped.listSources('account-a', 'googledrive', other.id)
+        assert.equal(otherResult.sources[0].sourceId, 'testFileA1',
+          'another account must refresh without waiting for the first account')
+      }
+      const before = scoped._forTests.readVault()
+      released = true
+      releaseRefresh(action === 'failure-retry' ? fakeResponse({ error: 'invalid_grant' }, 400)
+        : fakeResponse({ access_token: 'REFRESHED_ACCESS', refresh_token: 'ROTATED_REFRESH', expires_in: 3600 }))
+      const outcomes = await pending
+      assert.equal(refreshCalls, ['other-account', 'other-owner', 'reconnect-browse'].includes(action) ? 2 : 1,
+        'simultaneous requests must consume each account refresh token only once')
+      if (['remove', 'purge', 'reconnect', 'reconnect-browse', 'failure-retry'].includes(action)) {
+        assert.deepEqual(outcomes.map(outcome => outcome.status), ['rejected', 'rejected'])
+        assert.deepEqual(sourceTokens, action === 'reconnect-browse' ? ['Bearer OTHER_ACCESS'] : [],
+          'failed or invalidated shared refresh must not fetch sources')
+        assert.deepEqual(scoped._forTests.readVault(), before)
+        if (action === 'failure-retry') {
+          assert.equal((await browse()).sources[0].sourceId, 'testFileA1')
+          assert.equal(refreshCalls, 2, 'a failed shared refresh must allow a later retry')
+          assert.deepEqual(sourceTokens, ['Bearer RETRIED_ACCESS'])
+        }
+      } else {
+        for (const outcome of outcomes) {
+          assert.equal(outcome.status, 'fulfilled')
+          assert.equal(outcome.value.sources[0].sourceId, 'testFileA1')
+        }
+        assert.equal(sourceTokens.filter(token => token === 'Bearer REFRESHED_ACCESS').length, 2)
+        const saved = scoped._forTests.readVault().owners['account-a'].accounts.find(row => row.id === account.id)
+        assert.equal(saved.accessToken, 'REFRESHED_ACCESS')
+        assert.equal(saved.refreshToken, 'ROTATED_REFRESH')
+      }
+    } finally { scoped.close() }
+  })
+
+  it.each(['unchanged', 'remove', 'purge', 'other-owner', 'reconnect', 'newer-refresh',
+    'legacy-unchanged', 'legacy-other-owner', 'session-switch', 'signed-out', 'owner-error', 'owner-check-purge', 'owner-check-reconnect'])
+  ('preserves current credentials and vault changes during deferred refresh: %s', async action => {
+    const clock = 1_750_000_000_000
+    let releaseRefresh, signalRefresh, sessionOwner = 'account-a', ownerError = false
+    let signalOwner, releaseOwner
+    const ownerStarted = new Promise(resolve => { signalOwner = resolve })
+    const ownerResponse = new Promise(resolve => { releaseOwner = resolve })
+    const started = new Promise(resolve => { signalRefresh = resolve })
+    const response = new Promise(resolve => { releaseRefresh = resolve })
+    let refreshCalls = 0
+    const sourceTokens = []
+    const gatewayOptions = {
+      userData: dir, now: () => clock,
+      currentOwner: async () => {
+        if (ownerError) throw new Error('Session unavailable')
+        if (action.startsWith('owner-check-')) { signalOwner(); await ownerResponse }
+        return sessionOwner
+      },
+      safeStorage: { isEncryptionAvailable: () => true,
+        encryptString: value => Buffer.from('encrypted:' + value),
+        decryptString: value => value.toString().slice(10) },
+      fetchImpl: async (url, options) => {
+        if (url === 'https://oauth2.googleapis.com/token') {
+          refreshCalls++
+          if (refreshCalls === 1) { signalRefresh(); return response }
+          return fakeResponse({ access_token: 'NEWER_ACCESS', refresh_token: 'NEWER_REFRESH', expires_in: 7200 })
+        }
+        if (String(url).startsWith('https://www.googleapis.com/drive/v3/files?')) {
+          sourceTokens.push(options.headers.Authorization)
+          return fakeResponse({ files: [{ id: 'testFileA1', name: 'Notes.txt', mimeType: 'text/plain' }] })
+        }
+        throw new Error('Unexpected mocked endpoint')
+      },
+    }
+    const scoped = createConnectorGateway(gatewayOptions)
+    const connect = () => scoped._forTests.saveConnected('account-a', 'googledrive',
+      { subject: 'owner-a', label: 'a@example.test' },
+      { access_token: 'OLD_ACCESS', refresh_token: 'OLD_REFRESH', expires_in: 1 },
+      { clientId: 'test-client' })
+    try {
+      const account = connect()
+      const other = scoped._forTests.saveConnected('account-b', 'github',
+        { subject: 'other-old', label: 'old' }, { access_token: 'OTHER_OLD' })
+      scoped.subscribe('account-a', { importId: 'imp_refresh', provider: 'googledrive',
+        accountId: account.id, sourceId: 'testFileA1', sha256: 'a'.repeat(64) })
+      if (action.startsWith('legacy-')) {
+        const legacy = scoped._forTests.readVault()
+        delete legacy.owners['account-a'].accounts[0].credentialRevision
+        require('node:fs').writeFileSync(path.join(dir, 'connected-accounts.v1.bin'),
+          Buffer.from('encrypted:' + JSON.stringify(legacy)))
+      }
+      const pending = scoped.listSources('account-a', 'googledrive', account.id)
+        .then(value => ({ value }), error => ({ error }))
+      await started
+      if (action === 'remove') scoped.removeAccount('account-a', 'googledrive', account.id)
+      if (action === 'purge') scoped.purgeOwner('account-a')
+      if (action === 'reconnect') connect() // Same subject, clock and credentials: a new authorization still wins.
+      if (action === 'other-owner' || action === 'legacy-other-owner') {
+        scoped.removeAccount('account-b', 'github', other.id)
+        scoped._forTests.saveConnected('account-b', 'github',
+          { subject: 'other-new', label: 'new' }, { access_token: 'OTHER_NEW' })
+      }
+      if (action === 'newer-refresh') {
+        const otherGateway = createConnectorGateway(gatewayOptions)
+        try {
+          const newer = await otherGateway.listSources('account-a', 'googledrive', account.id)
+          assert.equal(newer.sources[0].sourceId, 'testFileA1')
+        } finally { otherGateway.close() }
+      }
+      if (action === 'session-switch') sessionOwner = 'account-b'
+      if (action === 'signed-out') sessionOwner = null
+      if (action === 'owner-error') ownerError = true
+      let current = scoped._forTests.readVault()
+      releaseRefresh(fakeResponse({ access_token: 'REFRESHED_ACCESS', refresh_token: 'ROTATED_REFRESH', expires_in: 3600 }))
+      if (action.startsWith('owner-check-')) {
+        await ownerStarted
+        if (action === 'owner-check-purge') scoped.purgeOwner('account-a')
+        else connect()
+        current = scoped._forTests.readVault()
+        releaseOwner()
+      }
+      const outcome = await pending
+      const saved = scoped._forTests.readVault()
+      if (['remove', 'purge', 'reconnect', 'newer-refresh', 'session-switch', 'signed-out', 'owner-error', 'owner-check-purge', 'owner-check-reconnect'].includes(action)) {
+        assert.deepEqual(saved, current, 'stale refresh must not restore or replace any persisted state')
+        assert.ok(outcome.error, 'invalidated refresh must reject before fetching source data')
+        assert.equal(sourceTokens.includes('Bearer REFRESHED_ACCESS'), false)
+      } else {
+        assert.ifError(outcome.error)
+        assert.equal(outcome.value.sources[0].sourceId, 'testFileA1')
+        assert.deepEqual(saved.owners['account-b'], current.owners['account-b'],
+          'refresh must preserve unrelated owner mutations')
+        const refreshed = saved.owners['account-a'].accounts.find(row => row.id === account.id)
+        assert.equal(refreshed.accessToken, 'REFRESHED_ACCESS')
+        assert.equal(refreshed.refreshToken, 'ROTATED_REFRESH')
+        assert.equal(refreshed.expiresAt, clock + 3600_000)
+        assert.deepEqual(saved.owners['account-a'].subscriptions, current.owners['account-a'].subscriptions)
+        assert.deepEqual(sourceTokens, ['Bearer REFRESHED_ACCESS'])
+      }
     } finally { scoped.close() }
   })
 
@@ -431,6 +711,48 @@ describe('native connected account security and sync', () => {
       assert.equal(JSON.stringify(verified).includes('GOOGLE_PRIVATE'), false)
       assert.deepEqual(google.state('account-b').accounts, [])
       assert.equal(JSON.stringify(google.state('account-a')).includes('GOOGLE_PRIVATE'), false)
+    } finally { google.close() }
+  })
+
+  it.each(['purge', 'close', 'expire', 'unchanged'])
+  ('does not revive Google authorization invalidated during owner verification: %s', async action => {
+    let opened, releaseOwner, ownerStarted, clock = 1000
+    const started = new Promise(resolve => { ownerStarted = resolve })
+    const owner = new Promise(resolve => { releaseOwner = resolve })
+    const google = createConnectorGateway({
+      userData: dir, now: () => clock,
+      safeStorage: { isEncryptionAvailable: () => true,
+        encryptString: value => Buffer.from('safe:' + value),
+        decryptString: value => value.toString().slice(5) },
+      openExternal: async url => { opened = new URL(url) },
+      currentOwner: async () => { ownerStarted(); return owner },
+      fetchImpl: async url => {
+        if (url === 'https://oauth2.googleapis.com/token') return fakeResponse({ access_token: 'GOOGLE_PRIVATE_TOKEN' })
+        if (url === 'https://www.googleapis.com/oauth2/v3/userinfo') return fakeResponse({ sub: '123', email: 'dev@example.test' })
+        throw new Error('Unexpected endpoint')
+      },
+    })
+    try {
+      const { flowId } = await google.startGoogle('account-a', 'googledrive', '123456-mockmate.apps.googleusercontent.com')
+      const response = await fetch(opened.searchParams.get('redirect_uri') + '?state=' +
+        encodeURIComponent(opened.searchParams.get('state')) + '&code=authorized')
+      assert.equal(response.status, 200)
+      await response.text()
+      await started
+      if (action === 'purge') google.purgeOwner('account-a')
+      if (action === 'close') google.close()
+      if (action === 'expire') clock += 10 * 60 * 1000 + 1
+      releaseOwner('account-a')
+      // Drain the callback continuation after the deferred ownership check.
+      await new Promise(resolve => setImmediate(resolve))
+      if (action === 'unchanged') {
+        assert.equal((await google.pollFlow('account-a', flowId)).status, 'connected')
+        assert.equal(google.state('account-a').accounts.length, 1)
+      } else {
+        assert.deepEqual(google.state('account-a').accounts, [])
+        assert.equal(JSON.stringify(google._forTests.readVault()).includes('GOOGLE_PRIVATE_TOKEN'), false)
+        await assert.rejects(google.pollFlow('account-a', flowId), /not found|expired/)
+      }
     } finally { google.close() }
   })
 
