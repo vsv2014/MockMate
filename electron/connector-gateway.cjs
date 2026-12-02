@@ -156,6 +156,10 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
         const response = await request(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: params.toString(), fetchImpl })
         if (!response.access_token) fail('Could not refresh connector token; reconnect account')
+        // A source read may outlive the MockMate login that initiated it.
+        // Revalidate before committing credentials or continuing to the source.
+        if (typeof currentOwner === 'function' && await currentOwner() !== owner)
+          fail('MockMate account changed during token refresh; retry after signing in')
         // Never commit the snapshot from before the network await: disconnect,
         // reauthorization or another refresh may have invalidated these credentials.
         const latest = readVault()

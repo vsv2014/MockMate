@@ -308,16 +308,24 @@ describe('native connected account security and sync', () => {
   })
 
   it.each(['unchanged', 'remove', 'purge', 'other-owner', 'reconnect', 'newer-refresh',
-    'legacy-unchanged', 'legacy-other-owner'])
+    'legacy-unchanged', 'legacy-other-owner', 'session-switch', 'signed-out', 'owner-error', 'owner-check-purge', 'owner-check-reconnect'])
   ('preserves current credentials and vault changes during deferred refresh: %s', async action => {
     const clock = 1_750_000_000_000
-    let releaseRefresh, signalRefresh
+    let releaseRefresh, signalRefresh, sessionOwner = 'account-a', ownerError = false
+    let signalOwner, releaseOwner
+    const ownerStarted = new Promise(resolve => { signalOwner = resolve })
+    const ownerResponse = new Promise(resolve => { releaseOwner = resolve })
     const started = new Promise(resolve => { signalRefresh = resolve })
     const response = new Promise(resolve => { releaseRefresh = resolve })
     let refreshCalls = 0
     const sourceTokens = []
     const gatewayOptions = {
       userData: dir, now: () => clock,
+      currentOwner: async () => {
+        if (ownerError) throw new Error('Session unavailable')
+        if (action.startsWith('owner-check-')) { signalOwner(); await ownerResponse }
+        return sessionOwner
+      },
       safeStorage: { isEncryptionAvailable: () => true,
         encryptString: value => Buffer.from('encrypted:' + value),
         decryptString: value => value.toString().slice(10) },
@@ -369,11 +377,21 @@ describe('native connected account security and sync', () => {
           assert.equal(newer.sources[0].sourceId, 'testFileA1')
         } finally { otherGateway.close() }
       }
-      const current = scoped._forTests.readVault()
+      if (action === 'session-switch') sessionOwner = 'account-b'
+      if (action === 'signed-out') sessionOwner = null
+      if (action === 'owner-error') ownerError = true
+      let current = scoped._forTests.readVault()
       releaseRefresh(fakeResponse({ access_token: 'REFRESHED_ACCESS', refresh_token: 'ROTATED_REFRESH', expires_in: 3600 }))
+      if (action.startsWith('owner-check-')) {
+        await ownerStarted
+        if (action === 'owner-check-purge') scoped.purgeOwner('account-a')
+        else connect()
+        current = scoped._forTests.readVault()
+        releaseOwner()
+      }
       const outcome = await pending
       const saved = scoped._forTests.readVault()
-      if (['remove', 'purge', 'reconnect', 'newer-refresh'].includes(action)) {
+      if (['remove', 'purge', 'reconnect', 'newer-refresh', 'session-switch', 'signed-out', 'owner-error', 'owner-check-purge', 'owner-check-reconnect'].includes(action)) {
         assert.deepEqual(saved, current, 'stale refresh must not restore or replace any persisted state')
         assert.ok(outcome.error, 'invalidated refresh must reject before fetching source data')
         assert.equal(sourceTokens.includes('Bearer REFRESHED_ACCESS'), false)
