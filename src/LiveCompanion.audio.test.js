@@ -10,7 +10,7 @@ vi.mock('react', () => ({
   useEffect: effect => effects.push(effect),
 }))
 
-const liveSource = readFileSync(new URL('./LiveCompanion.jsx', import.meta.url), 'utf8')
+const liveSource = readFileSync(new URL('./LiveCompanion.jsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 const callbackSource = name => liveSource.match(new RegExp(
   `^  async function ${name}\\(\\) \\{[\\s\\S]*?^  \\}`, 'm',
 ))[0]

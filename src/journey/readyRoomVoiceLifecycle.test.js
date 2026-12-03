@@ -2,9 +2,10 @@ import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushQueuedPcm } from '../lib/deepgramTransport.js'
 
-const readyRoom = readFileSync(new URL('./JourneyScreens.jsx', import.meta.url), 'utf8')
-const deepgramHook = readFileSync(new URL('../useDeepgram.js', import.meta.url), 'utf8')
-const systemAudioHook = readFileSync(new URL('../useSystemAudio.js', import.meta.url), 'utf8')
+const readSource = url => readFileSync(url, 'utf8').replace(/\r\n/g, '\n')
+const readyRoom = readSource(new URL('./JourneyScreens.jsx', import.meta.url))
+const deepgramHook = readSource(new URL('../useDeepgram.js', import.meta.url))
+const systemAudioHook = readSource(new URL('../useSystemAudio.js', import.meta.url))
 const finishSource = readyRoom.split('const finishVoiceTest = ')[1].split('\n\n  const stopVoiceTest')[0]
 const finalSource = readyRoom.split('const onVoiceFinal = useCallback(')[1].split(', [])')[0]
 const startSource = readyRoom.split('const startVoiceTest = ')[1].split('\n\n  const finishVoiceTest')[0]

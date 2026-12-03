@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 
-const roomSource = readFileSync(new URL('./Room.jsx', import.meta.url), 'utf8')
+const roomSource = readFileSync(new URL('./Room.jsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 const endSource = roomSource.split('  async function end() {')[1].split('\n\n  return (')[0]
 
 function fixture(apiFetch) {

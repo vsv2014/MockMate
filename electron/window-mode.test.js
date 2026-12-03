@@ -6,6 +6,8 @@ import {
   MIN_OVERLAY_WIDTH, MIN_OVERLAY_HEIGHT, PILL_SIZE,
 } from './window-mode.cjs'
 
+const readSource = url => fs.readFileSync(url, 'utf8').replace(/\r\n/g, '\n')
+
 function nativeWindow() {
   return {
     min: [280, 180], max: [0, 0], size: [1200, 760], position: [0, 0],
@@ -32,7 +34,7 @@ function nativeWindow() {
 const primary = { x: 0, y: 0, width: 1920, height: 1080 }
 
 function runGeometry(lastWindowMode, lastOverlaySize, matchDisplay = () => primary) {
-  const main = fs.readFileSync(new URL('./main.cjs', import.meta.url), 'utf8')
+  const main = readSource(new URL('./main.cjs', import.meta.url))
   const helpers = main.slice(main.indexOf('function activeDisplayWorkArea('), main.indexOf('// Auth/SaaS backend.'))
   const handlers = main.slice(main.indexOf("ipcMain.on('window-drag'"), main.indexOf('// MERGE the submitted keys'))
   const win = nativeWindow()
@@ -52,7 +54,7 @@ function runGeometry(lastWindowMode, lastOverlaySize, matchDisplay = () => prima
 }
 
 function runCollapse(win) {
-  const main = fs.readFileSync(new URL('./main.cjs', import.meta.url), 'utf8')
+  const main = readSource(new URL('./main.cjs', import.meta.url))
   const collapse = main.slice(main.indexOf('function applyPillGeometry()'), main.indexOf('function applyTeleprompterGeometry()'))
   const scope = {
     mainWindow: win, prepareWindowMode: (w, mode) => prepareWindowMode(w, mode, 'win32'), PILL_SIZE,
@@ -141,7 +143,7 @@ describe('native collapse constraints', () => {
   })
 
   it('keeps the badge a fixed size while the drag IPC handler runs', () => {
-    const main = fs.readFileSync(new URL('./main.cjs', import.meta.url), 'utf8')
+    const main = readSource(new URL('./main.cjs', import.meta.url))
     expect(main).toContain('pillDragBounds(mainWindow.getBounds(), moveX, moveY)')
     expect(main).toContain("diag('window', 'pill_geometry_corrected'")
     expect(main).toContain("diag('window', 'pill_geometry_phantom'")
@@ -207,7 +209,7 @@ describe('expanded overlay restoration', () => {
   })
 
   it('restores the renderer preference without rounding a normal overlay up to the default', () => {
-    const app = fs.readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8')
+    const app = readSource(new URL('../src/App.jsx', import.meta.url))
     const init = app.slice(app.indexOf('const [panelSize, setPanelSize]'), app.indexOf('const [opacity, setOpacity]'))
     const loadSize = raw => vm.runInNewContext(`${init}\npanelSize`, {
       useState: initialize => [initialize()], localStorage: { getItem: () => raw },
@@ -271,7 +273,7 @@ describe('expanded overlay restoration', () => {
 
   it('keeps a native resize when the renderer restores before processing its size event', () => {
     const { win, send } = runGeometry('app')
-    const app = fs.readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8')
+    const app = readSource(new URL('../src/App.jsx', import.meta.url))
     const modeCall = app.indexOf("window.electronAPI?.setWindowMode?.(mode, preference)")
     expect(modeCall).toBeGreaterThan(-1)
     const modeStart = app.lastIndexOf('  useLayoutEffect(', modeCall)
