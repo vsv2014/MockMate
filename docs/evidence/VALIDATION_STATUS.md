@@ -1,5 +1,11 @@
 # Validation status
 
+## December 3, 2026 v1.7.0 candidate
+
+[PR #176](https://github.com/vsv2014/MockMate/pull/176) merged as `3bbf740e5020900187a08607b0d2906ce5ac2f5b` after exact-head [Desktop CI run 47038552206](https://github.com/vsv2014/MockMate/actions/runs/47038552206) passed Linux and Windows jobs. The run covered dependency audits, 1,635 tests, API smoke, production output, packaged Linux entry points/Mongo routes, a Windows validation installer, packaged Windows runtime/Mongo smoke and artifact verification. The Windows-only CRLF failure was reproduced as 13 failed/25 passed before the harness normalization; patched CRLF and neighboring LF fixtures both passed 38/38.
+
+Version 1.7.0 requests an isolated unsigned BYOK Windows prerelease. Publication success and the final asset digest must be recorded only after the unsigned-public workflow completes. Physical install, audio/capture, OAuth/keyring, real-provider, updater/rollback, share-preview and macOS checks remain open. [Release notes](../RELEASE_NOTES_v1.7.0.md)
+
 ## December 2, 2026 review
 
 ### Published GitHub release
