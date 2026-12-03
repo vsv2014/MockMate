@@ -1,20 +1,61 @@
-# v1.6.3 release update
-
-Current desktop manifests target 1.6.3. v1.6.3 is published as an unsigned personal preview (GitHub pre-release) from `main` through `unsigned-public.yml`; the signed stable route (`release.yml`) still requires signing settings and has not produced a build since v1.5.3. Model/audio, Live hint context, output caps and answer timing, window UX and key-setup changes, and the personal BYOK provider recommendation are documented in [MODEL_AND_AUDIO_REVIEW.md](MODEL_AND_AUDIO_REVIEW.md). The planned ARCH professional model, today's data map and its gates are in [PROFESSIONAL_MODEL.md](PROFESSIONAL_MODEL.md). Historical notes below do not establish publication or device validation.
-
-# MockMate — Architecture
-
-This document describes the implementation carried by the **v1.6.0 source release** and the v1.6.1 delivery correction. The v1.6.0 GitHub Release has no Windows binary and neither version is implied to be physically certified. Roadmap items live in `docs/ROADMAP.md`; release evidence lives in `docs/evidence/VALIDATION_STATUS.md`.
+# MockMate architecture
 
 ## 1. System shape
 
-MockMate is desktop-first with a private-beta mobile client.
+MockMate is desktop-first with a private-beta mobile client. This map describes the v1.6.15 source and labels additional behavior in the local desktop review branch. GitHub `main`, the published Windows preview and the local candidate have separate commits and evidence. [Validation status](evidence/VALIDATION_STATUS.md) · [PR review](PR_REVIEW_SEQUENCE_2026-12-02.md) · [Roadmap](ROADMAP.md)
 
 - **Desktop:** Electron + React/Vite, with Solo, Live overlay/teleprompter, Resume Studio, Jobs, Documents/RAG, Career and Duo surfaces.
-- **Local backend:** `server.js` / `backend/src` for local development and BYOK-compatible flows.
+- **Local backend:** `server.js` serves the desktop UI and BYOK API, normally at port 3002. The packaged desktop also starts a separate local account service at port 4000. Electron utility processes run both packaged services.
 - **Hosted backend:** Express/Mongo for accounts, sessions, documents, billing and managed transcription.
 - **Vercel API:** serverless AI/API surface sharing logic from `api/_lib/*`.
 - **Mobile:** Expo/React Native private beta using the hosted HTTPS API.
+
+```mermaid
+flowchart LR
+  subgraph Desktop["Electron desktop"]
+    Main["Main · native capture, windows, and local services"]
+    Preload["Preload · IPC"]
+    Workspace["React · AuthGate, Kits, Solo and Live"]
+    History["History · encrypted SQLite payloads and recovery"]
+    Connectors["Connector gateway · OS-protected account credentials"]
+    Documents["Approved documents and retrieval index"]
+    Evidence["ARCH professional evidence · sources, claims, and outcomes"]
+  end
+  subgraph Services["API execution"]
+    Local["Local Express · BYOK"]
+    Account["Local account service · file store / optional Mongo"]
+    Hosted["Hosted Express · Managed auth and metering"]
+    Serverless["Vercel · shared route adapters"]
+    Models["Shared provider selection · text, vision, embeddings"]
+    Speech["Managed STT · lease and WebSocket"]
+    Policy["ARCH runtime policy and metrics"]
+  end
+  Providers["Model providers"]
+  STT["Deepgram"]
+  Remote["GitHub, Drive, Calendar"]
+  Mobile["Mobile beta"]
+
+  Main --> Preload --> Workspace
+  Main --> History
+  Main --> Connectors --> Remote
+  Main --> Account
+  Main --> Local
+  Workspace --> Local
+  Workspace --> Hosted
+  Workspace --> Documents
+  Connectors -->|"explicitly reviewed import"| Documents
+  Documents --> Evidence
+  History -->|"approved outcome"| Evidence
+  Workspace -->|"BYOK speech"| STT
+  Hosted --> Speech --> STT
+  Local --> Models
+  Hosted --> Models
+  Serverless --> Models
+  Models --> Providers
+  Hosted --> Policy
+  Models --> Policy
+  Mobile --> Hosted
+```
 
 ## 2. Desktop runtime
 
@@ -24,11 +65,17 @@ Window modes include dashboard/app, overlay, camera-anchored teleprompter and pi
 
 Windows/macOS use Electron content protection where supported. This is a partial protection mechanism, not a universal invisibility guarantee; meeting-app share preview must still be verified. Linux does not provide the same protected-overlay guarantee.
 
-Latest usable signed Windows installer: **v1.5.3**. Source/manifests target **v1.6.3**, published only as an unsigned personal preview; the `v1.6.0` release has no installer assets. The automated workflow emits Windows x64 NSIS only: trusted signed stable artifacts only; missing signing settings block publication. Explicit manual previews remain a separate track. macOS/Linux source and packaging code are not claimed as current public DMG/AppImage artifacts.
+The desktop manifest declares Windows x64 NSIS, macOS x64 and arm64 DMG/ZIP, and Linux x64 AppImage targets. Published artifacts and platform acceptance are tracked by their exact build. [Release channels](RELEASE.md) · [Platform evidence](evidence/VALIDATION_STATUS.md)
+
+In the local audit candidate, Electron accepts screenshot actions only from the trusted main frame during a visible Live run. Native shortcuts register for that run and release on exit. Each result carries the issuing run and generation. Ending, hiding, changing the account or replacing the renderer invalidates native results that have yet to be published. An unavailable selected display requires another selection. Windows and macOS native verification is pending.
 
 ### Interview preparation screens and Kit context
 
 The desktop shell includes Home, Interview Kits, and Ready Room. Interview Kits keep opportunity-specific role/company, resume/JD, preferences, focus notes, and supporting attachments in account-scoped local storage. Attachments belong to one Kit; retrieval requires both the selected document IDs and matching Kit ID. Shared-library retrieval excludes Kit files, and Kit retrieval excludes other Kits and the shared library. Solo drafts and saved session snapshots can be Kit-scoped; Kit edits do not overwrite the shared profile. Ready Room reports local service/provider/test/privacy states separately and does not equate a configured key with a successful provider response. Its browser design preview uses synthetic sample data and disables provider, microphone, and OS-capture tests.
+
+### Session storage and isolation
+
+Desktop History defaults to an account-scoped SQLite worker. The main process wraps the encryption key with Electron safeStorage. Session and turn payloads are encrypted. Indexed metadata includes account scope, IDs and timestamps. The browser and explicit legacy override use scoped localStorage. Import receipts and backup rules are recorded in the storage contract. [SQLite storage](DESKTOP_SQLITE_PILOT.md) · [Session contract](SESSION_CONTRACT_v1.md)
 
 ## 3. Live interview pipeline
 
@@ -56,7 +103,7 @@ Managed upload transcription parses supported audio duration server-side, reserv
 
 ## 4. Documents / RAG
 
-Selected résumé/JD/notes are parsed, chunked and embedded. Persistent vectors in `mm-docs-index-v1` are tied to document signature, vector dimensions and exact `provider:model` embedding identity.
+Selected résumé/JD/notes and approved imports are parsed, chunked and embedded. Native connector browsing and sync run outside inference. Import preview binds the source identity and content digest. Imported material requires a separate retrieval selection. [Connector contract](TRACK_B_CONNECTED_ACCOUNTS_OAUTH.md) Persistent vectors in `mm-docs-index-v1` are tied to document signature, vector dimensions and exact `provider:model` embedding identity.
 
 Delete/replace invalidates in-flight generations so stale async embedding work cannot resurrect removed document content. In-memory embedding work is also invalidated on account switches; stale retrieval/auth responses are rejected when a user logs out or switches. Local persistence is account-scoped and bounded by a byte budget. Malformed session/document JSON is backed up within the same account before it can be overwritten; a backup write failure prevents destructive replacement.
 
@@ -92,7 +139,7 @@ Mongo and file stores both clamp usage releases at zero. Stripe checkout/webhook
 
 ## 8. ARCH runtime intelligence
 
-ARCH is a declarative policy/runtime layer built around `arch/mockmate.abl.json`. Together with Product Intelligence (§9) it is MockMate's engineering layer: metadata only and separate from the planned ARCH professional model, which will hold the user's professional evidence ([PROFESSIONAL_MODEL.md](PROFESSIONAL_MODEL.md)).
+ARCH is a declarative policy/runtime layer built around `arch/mockmate.abl.json`. The runtime policy works with bounded, process-local performance metadata. The separate account-scoped professional model already keeps reviewed sources, evidence quotes, claims, conflicting or stale states, and user-approved outcomes. [Professional model](PROFESSIONAL_MODEL.md)
 
 Implemented today:
 
@@ -127,7 +174,7 @@ The Expo/React Native client currently supports:
 - authenticated `/transcribe` upload flow;
 - synced session/history/account usage contracts.
 
-Still private-beta gated: PDF/DOCX mobile extraction, real Duo pairing/remote controls, physical-device certification, store privacy/distribution and same-device meeting capture guarantees.
+The repository contains a hosted PDF/DOCX upload path. Store distribution, physical-device upload/extraction, actual Duo pairing, interruption recovery and same-device capture claims still need verification. [Mobile beta](MOBILE_BETA.md)
 
 ## 11. Security boundaries
 
@@ -140,6 +187,21 @@ Still private-beta gated: PDF/DOCX mobile extraction, real Duo pairing/remote co
 
 ## 12. Release/validation boundaries
 
-Code review and green CI do not equal a field-proven public release. A signed stable build still requires trusted Authenticode plus physical Windows Solo/Live/reconnect/updater tests, two-account migration, actual Zoom/Meet/Teams share-preview evidence, and real hosted WSS/Mongo/Deepgram billing validation if shipping Managed AI. An unsigned v1.6.1 artifact is explicitly a separate-identity manual preview, not a waiver of those gates. See `docs/RELEASE_CHECKLIST.md` and `docs/evidence/VALIDATION_STATUS.md`.
+Release validation covers the exact shipping build. Windows and macOS require device smoke tests, signed install and update, rollback and account continuity. Connector releases require real keyring and provider-account acceptance. Managed AI requires deployed WSS, Mongo and Deepgram settlement tests. [Release checklist](RELEASE_CHECKLIST.md) · [Validation status](evidence/VALIDATION_STATUS.md)
 
-The v1.6.0 candidate passed Linux/Windows Desktop CI and Vercel checks ([run 38118183667](https://github.com/vsv2014/MockMate/actions/runs/38118183667)); its later release run failed before building because signing settings were absent. No signed production v1.6.0 or physical certification is implied. The v1.6.1 correction must pass fresh CI.
+## 13. Code ownership
+
+| Change | Start here | Boundary to preserve |
+|---|---|---|
+| Workspace, Settings and saved sessions | `src/App.jsx`, `src/Dashboard.jsx`, `src/journey`, `src/settings`, `src/sessions` | The account-keyed shell owns navigation and session lifetimes. Home and History share the same mounted History controller. `src/history.js` remains the renderer's storage adapter. |
+| Live and Solo | `src/live/LiveSetup.jsx`, `src/LiveCompanion.jsx`, `src/live/LiveSessionController.js`, `src/Solo.jsx` | Live setup owns its form. LiveCompanion owns run activation, audio, hint cancellation and preservation. Solo owns its practice loop. Both use the existing document, interview config and feedback modules. |
+| Native windows, services and capture | `electron/main.cjs`, `electron/window-mode.cjs`, `electron/local-service-probe.cjs`, `electron/service-lifecycle.cjs`, `electron/preload.cjs` | Main owns native window, capture and process lifetimes. Preload exposes a sandboxed IPC contract. The probe module owns loopback checks. |
+| Sources, credentials and documents | `src/ConnectedSources.jsx`, `src/lib/connectedSources.js`, `src/lib/connectorSync.js`, `electron/connector-gateway.cjs`, `src/lib/docs.js` | Electron owns connector credentials and approved fetches. The account-scoped renderer owns document persistence and indexing. The local candidate shares delivery between manual and background sync, with acknowledgement after persistence. |
+| Model requests | `server.js`, `api/_lib/apiRoutes.js`, `api/_handler.js`, `api/_lib/routePolicy.js`, `api/_lib/core.js`, `api/_lib/interview.js` | Route policy is shared by Express and serverless adapters. Their request guards and metering remain at the corresponding entry points. |
+| Hosted account and usage | `backend/server.js`, `backend/src/` | Express applies hosted auth, metering and storage rules. Preserve quota reservation, cancellation and settlement together. |
+| Cross-runtime rules and ARCH | `shared/`, `arch/mockmate.abl.json`, `backend/src/arch.js` | Put an existing cross-runtime contract in its common owner. The ARCH runtime evaluates the policy and records metrics. |
+| Mobile | `mobile/App.tsx`, `mobile/src/api.ts`, `mobile/src/domain/` | Expo uses the hosted HTTPS contract and owns its own native state and verification. |
+
+Behavior tests sit with their code. `tests/` holds cross-layer fixtures, `scripts/` holds runnable build and packaging checks, and `evals/` holds evaluation harnesses. Desktop CI covers Linux and Windows packaging checks. Mobile's path-filtered CI covers typechecking and domain tests, so an API-only change that affects mobile needs a check of its caller contract. [Desktop CI](../.github/workflows/desktop-ci.yml) · [Mobile CI](../.github/workflows/mobile-beta.yml)
+
+The maintenance sequence and verification for local refactors are recorded with the PR review order. [Refactoring record](PR_REVIEW_SEQUENCE_2026-12-02.md#refactoring)

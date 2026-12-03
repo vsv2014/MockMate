@@ -62,7 +62,7 @@ function findBalancedJsonEnd(text, from = 0) {
  * Returns { meta, prose }. Safe to call repeatedly on a growing stream buffer.
  * If leading JSON is incomplete, returns { meta: null, prose: '', pending: true }.
  */
-export function stripHintMeta(raw = '') {
+export function stripHintMeta(raw = '', { preserveTrailingWhitespace = false } = {}) {
   let t = String(raw || '').replace(/^\uFEFF/, '')
   let meta = {}
   let pending = false
@@ -148,7 +148,8 @@ export function stripHintMeta(raw = '') {
   }).join('\n')
 
   // Drop orphaned "META:" labels with no payload
-  t = t.replace(/^\s*META:\s*$/gim, '').trim()
+  t = t.replace(/^\s*META:\s*$/gim, '')
+  t = preserveTrailingWhitespace ? t.trimStart() : t.trim()
 
   for (const [token, block] of blocks) t = t.replace(token, () => block)
   return { meta, prose: t, pending }
@@ -186,7 +187,7 @@ export function sanitizeSpokenProse(text = '') {
     .map((part, idx) => {
       if (part.startsWith('```')) return part
       let out = idx === 0 ? part.replace(AI_PREAMBLE_RE, '') : part
-      out = out.replace(COACH_PREFIX_RE, '').replace(PLACEHOLDER_RE, '').replace(/\s{2,}/g, ' ')
+      out = out.replace(COACH_PREFIX_RE, '').replace(PLACEHOLDER_RE, '').replace(/[ \t]{2,}/g, ' ')
       for (const [re, replacer] of SPOKEN_JARGON_REPLACEMENTS) {
         out = out.replace(re, replacer)
       }
@@ -205,15 +206,18 @@ export function glanceLayers(prose = '', meta = {}) {
   const full = sanitizeSpokenProse(String(cleaned.prose || '').trim())
   // Never use a JSON leftover as the opener.
   const safeFull = full.startsWith('{') ? sanitizeSpokenProse(stripHintMeta(full).prose.trim()) : full
-  const sentences = safeFull.split(/(?<=[.!?])\s+/).map(s => s.trim()).filter(Boolean)
-    .filter(s => !(s.startsWith('{') && s.includes('"type"')))
-  const openerRaw = (mergedMeta.opener && String(mergedMeta.opener).trim()) || sentences[0] || safeFull.slice(0, 140)
-  const opener = openerRaw.startsWith('{') ? (sentences[0] || safeFull.replace(/^\{[\s\S]*?\}\s*/, '').slice(0, 140)) : openerRaw
-  let keyPoints = Array.isArray(mergedMeta.keyPoints) ? mergedMeta.keyPoints.map(String).filter(Boolean).slice(0, 4) : []
-  if (!keyPoints.length && sentences.length > 1) {
-    keyPoints = sentences.slice(1, 4).map(s => s.replace(/^[-•*]\s*/, '').slice(0, 110))
-  }
+  const proseWithoutCode = safeFull.replace(/```[\s\S]*?(?:```|$)/g, '\n')
+  const sentences = proseWithoutCode.split(/(?<=[.!?])\s+|(?:\r?\n){2,}|\r?\n(?=\s*[-•*]\s+)|(?<=[。！？])/u)
+    .map(sentence => sentence.replace(/[ \t]*\r?\n[ \t]*/g, ' ').trim().replace(/^[-•*]\s+/, ''))
+    .filter(sentence => sentence && !(sentence.startsWith('{') && sentence.includes('"type"')))
+  const suppliedOpener = String(mergedMeta.opener || '').trim()
+  const opener = suppliedOpener && !suppliedOpener.startsWith('{') ? suppliedOpener : (sentences[0] || '')
+  const suppliedPoints = Array.isArray(mergedMeta.keyPoints) ? mergedMeta.keyPoints.map(point => String(point).trim()).filter(Boolean) : []
+  // Keep whole sentences in the glance. Longer details remain available in the full answer.
+  const points = suppliedPoints.length ? suppliedPoints : sentences.slice(1).filter(sentence => sentence.length <= 110)
+  const keyPoints = [...new Set(points)].filter(point => point !== opener).slice(0, suppliedPoints.length ? 4 : 3)
+  const hasFullAnswer = Boolean(safeFull.trim() && safeFull.trim() !== opener)
   // Prefer watch from stripped meta if UI meta lacked it
   const watchOut = mergedMeta.watchOut || mergedMeta.watch || null
-  return { opener, keyPoints, fullAnswer: safeFull, meta: mergedMeta, watchOut }
+  return { opener, keyPoints, fullAnswer: safeFull, hasFullAnswer, meta: mergedMeta, watchOut }
 }

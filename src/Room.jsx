@@ -1,5 +1,5 @@
 import { readableTextSize } from './lib/typography.js'
-import React, { useEffect, useState, useRef } from 'react'
+import React, { useEffect, useLayoutEffect, useState, useRef } from 'react'
 import {
   LiveKitRoom, RoomAudioRenderer, useParticipants, useDataChannel,
   useLocalParticipant, useTracks, VideoTrack,
@@ -46,7 +46,7 @@ function sanitizeSegment(raw, room, senderParticipant = null) {
   return { id, room: String(room), identity, speaker: String(raw.speaker || identity).slice(0, 120), role: tokenRole, text, ts: Number(raw.ts) || Date.now() }
 }
 
-export default function Room({ session, onEnd, onLeave }) {
+export default function Room({ session, isCurrent, onEnd, onLeave }) {
   const [conn, setConn] = useState(null)
   const [err, setErr] = useState('')
 
@@ -62,10 +62,10 @@ export default function Room({ session, onEnd, onLeave }) {
         if (!r.ok) throw new Error(d.error || `Room connection failed (${r.status})`)
         return d
       })
-      .then(setConn)
-      .catch(e => { if (e?.name !== 'AbortError') setErr(e.message) })
+      .then(d => { if (!controller.signal.aborted && isCurrent()) setConn(d) })
+      .catch(e => { if (!controller.signal.aborted && isCurrent() && e?.name !== 'AbortError') setErr(e.message) })
     return () => controller.abort()
-  }, [session.room, session.identity, session.name, session.role])
+  }, [session.room, session.identity, session.name, session.role, isCurrent])
 
   const narrow = { maxWidth: 720, margin: '0 auto', padding: '40px 24px', fontFamily: T.font, color: T.text1 }
   if (err) return <div style={narrow}><div role="alert" aria-live="assertive" style={{ display: 'flex', gap: 10, background: 'rgba(245,158,11,0.1)', border: '1px solid rgba(245,158,11,0.35)', color: '#f5c66b', padding: '12px 16px', borderRadius: 10, marginBottom: 18, fontSize: readableTextSize(13) }}><span aria-hidden="true">⚠</span><span>{err}</span></div><button type="button" style={btnGhost} onClick={onLeave}>← Back</button></div>
@@ -74,12 +74,12 @@ export default function Room({ session, onEnd, onLeave }) {
   return (
     <LiveKitRoom serverUrl={conn.url} token={conn.token} connect audio video={false} onDisconnected={onLeave}>
       <RoomAudioRenderer />
-      <RoomInner session={{ ...session, identity: conn.identity || session.identity, role: conn.role || session.role }} onEnd={onEnd} onLeave={onLeave} />
+      <RoomInner session={{ ...session, identity: conn.identity || session.identity, role: conn.role || session.role }} isCurrent={isCurrent} onEnd={onEnd} />
     </LiveKitRoom>
   )
 }
 
-function RoomInner({ session, onEnd }) {
+function RoomInner({ session, isCurrent, onEnd }) {
   const participants = useParticipants()
   const { localParticipant } = useLocalParticipant()
   const [transcript, setTranscript] = useState([])
@@ -87,6 +87,8 @@ function RoomInner({ session, onEnd }) {
   const seenSegments = useRef(new Set())
   const participantRoles = useRef(new Map([[session.identity, session.role]]))
   const [ending, setEnding] = useState(false)
+  const reportRequest = useRef(null)
+  useLayoutEffect(() => () => reportRequest.current?.abort(), [])
   const [copied, setCopied] = useState(false)
   const bottomRef = useRef(null)
 
@@ -295,11 +297,28 @@ function RoomInner({ session, onEnd }) {
     setCopied(true); setTimeout(() => setCopied(false), 2500)
   }
   async function end() {
-    setEnding(true); speech.stop(); hintRequest.current?.abort?.()
+    if (reportRequest.current || !isCurrent()) return
+    const controller = new AbortController()
+    reportRequest.current = controller
+    const transcript = transcriptRef.current.slice()
+    setEnding(true)
+    speech.stop()
+    hintRequest.current?.abort()
+    let report
     try {
-      const res = await apiFetch('/api/report', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ transcript: transcriptRef.current, candidateName: session.role === 'candidate' ? session.name : undefined, role: session.role }) })
-      const d = await res.json(); onEnd(d.report || { error: d.error || 'No report returned.' }, transcriptRef.current)
-    } catch (e) { onEnd({ error: e.message }, transcriptRef.current) }
+      const res = await apiFetch('/api/report', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ transcript, candidateName: session.role === 'candidate' ? session.name : undefined, role: session.role }),
+        signal: controller.signal,
+      })
+      if (controller.signal.aborted || !isCurrent()) return
+      const result = await res.json()
+      report = res.ok && result.report ? result.report : { error: result.error || 'No report returned.' }
+    } catch (error) {
+      report = { error: error.message || 'Could not generate a report.' }
+    }
+    if (!controller.signal.aborted && isCurrent()) onEnd(report, transcript)
   }
 
   return (

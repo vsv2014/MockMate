@@ -195,18 +195,23 @@ export function useSystemAudio(onFinal, onFail, onEarlyQuestion, onReconnect) {
     connecting.current = false
   }, [abandonSocket])
 
-  // Used only by the short Ready Room system-playback test: flush an interim
-  // transcript to Deepgram BEFORE tearing down the socket. Live's ordinary
-  // stop/reconnect/first-turn behavior stays unchanged.
+  // Ready Room stops capture at its deadline but keeps the socket readable
+  // long enough for the final transcript.
   const finalizeForReadinessTest = useCallback(() => {
     const sock = activeSocketRef.current || ws.current
     if (userStop.current || !sock || sock.readyState !== 1) return false
+    flushQueuedPcm({
+      sock, pcmQueueRef: pcmQueue, pcmQueueBytesRef: pcmQueueBytes, pcmDroppedBytesRef: pcmDroppedBytes,
+      mode: 'system_audio', model: degradedAudio.current ? 'nova-2' : 'nova-3',
+    })
+    if (pcmQueue.current.length) return false
     try {
-      finalizeSent.current = true
       sock.send(JSON.stringify({ type: 'Finalize' }))
-      diagnostic('stt', 'ready_room_finalize_requested', { source: 'system' })
-      return true
     } catch { return false }
+    userStop.current = true
+    stream.current?.getTracks().forEach(track => track.stop())
+    diagnostic('stt', 'ready_room_finalize_requested', { source: 'system' })
+    return true
   }, [])
 
   const stop = useCallback(() => {
@@ -230,6 +235,7 @@ export function useSystemAudio(onFinal, onFail, onEarlyQuestion, onReconnect) {
     captureStalledRef.current = false
     setCaptureStalled(false)
     const sendPCM = buf => {
+      if (userStop.current) return
       const time = Date.now()
       lastPcmFrameAt.current = time
       const activity = samplePcmActivity(buf)
@@ -384,7 +390,7 @@ export function useSystemAudio(onFinal, onFail, onEarlyQuestion, onReconnect) {
       }, KEEPALIVE_MS)
       clearInterval(finalizeWatcher.current)
       finalizeWatcher.current = setInterval(() => {
-        if (!owns()) return
+        if (!owns() || userStop.current) return
         const isSystemLoopback = Boolean(sourceIdRef.current && sourceIdRef.current !== 'microphone')
         if (
           finalizeEnabled.current && isSystemLoopback &&
@@ -660,7 +666,7 @@ export function useSystemAudio(onFinal, onFail, onEarlyQuestion, onReconnect) {
     }
   }, [abandonSocket, connectSocket, restart])
 
-  useEffect(() => () => { userStop.current = true; connectGen.current += 1; teardown() }, [teardown])
+  useEffect(() => stop, [stop])
   return { supported: true, active, reconnecting, interim, diarizationLocked, degraded,
     captureStalled, start, stop, restart, setFinalizeOnPause, finalizeForReadinessTest }
 }

@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { buildHintUserContext, hintAnswerStyle, pickPlaybook, packCandidateContext, analyzeScreen, answerRequirementBlock, hasOnlineCompilerHarness, isLogisticalCheck, streamHint } from './interview.js'
 import { classifyTurn } from '../../shared/interviewClassify.js'
 import { glanceLayers } from '../../shared/hintLayers.js'
@@ -20,7 +20,101 @@ describe('screen analysis fast-path', () => {
   })
 })
 
+describe('screen coding repair bounds', () => {
+  const task = { contentType: 'coding', screenFamily: 'screen_code', detectedText: 'Return the larger of two numbers' }
+  const python = { ...task, language: 'Python', code: 'def higher(a, b):\n    return max(a, b)', runnableCode: 'print(max(1, 2))' }
+  const javascript = { ...task, language: 'JavaScript', code: 'function higher(a, b) { return Math.max(a, b); }', runnableCode: 'console.log(Math.max(1, 2));' }
+
+  it('fails a selected language mismatch after one text repair of malformed vision output', async () => {
+    const vision = vi.fn(async () => 'The coding solution was returned as prose.')
+    const repair = vi.fn(async () => JSON.stringify(python))
+    await expect(analyzeScreen({ imageBase64: 'aaaa', language: 'JavaScript', _visionCall: vision, _textCall: repair }))
+      .rejects.toMatchObject({ code: 'SCREEN_LANGUAGE_MISMATCH' })
+    expect(vision).toHaveBeenCalledOnce()
+    expect(repair).toHaveBeenCalledOnce()
+  })
+
+  it('includes the selected language and runnable-code requirements in a single JSON repair', async () => {
+    const repair = vi.fn(async ({ prompt }) => JSON.stringify(
+      prompt.includes('explicitly selected JavaScript') && prompt.includes('runnableCode') ? javascript : python,
+    ))
+    const answer = await analyzeScreen({
+      imageBase64: 'aaaa', language: 'JavaScript', _visionCall: async () => 'Prose instead of the schema.', _textCall: repair,
+    })
+    expect(answer).toMatchObject(javascript)
+    expect(repair).toHaveBeenCalledOnce()
+  })
+
+  it('fails a repair that still lacks a runnable example', async () => {
+    const incomplete = { ...javascript, runnableCode: javascript.code }
+    const repair = vi.fn(async () => JSON.stringify(incomplete))
+    await expect(analyzeScreen({
+      imageBase64: 'aaaa', language: 'JavaScript', _visionCall: async () => JSON.stringify(incomplete), _textCall: repair,
+    })).rejects.toMatchObject({ code: 'SCREEN_CODE_INCOMPLETE' })
+    expect(repair).toHaveBeenCalledOnce()
+  })
+
+  it('preserves the fast path for a selected language alias', async () => {
+    const repair = vi.fn(async () => JSON.stringify(javascript))
+    const answer = await analyzeScreen({
+      imageBase64: 'aaaa', language: 'JavaScript', _visionCall: async () => JSON.stringify({ ...javascript, language: 'JS' }), _textCall: repair,
+    })
+    expect(answer).toMatchObject(javascript)
+    expect(repair).not.toHaveBeenCalled()
+  })
+
+  it('never discards evidence of a mismatched fence by relabeling it', async () => {
+    const mislabeled = { ...javascript, code: `\`\`\`python\n${python.code}\n\`\`\`` }
+    const repair = vi.fn(async () => JSON.stringify(mislabeled))
+    await expect(analyzeScreen({
+      imageBase64: 'aaaa', language: 'JavaScript', _visionCall: async () => JSON.stringify(mislabeled), _textCall: repair,
+    })).rejects.toMatchObject({ code: 'SCREEN_LANGUAGE_MISMATCH' })
+    expect(repair).toHaveBeenCalledOnce()
+  })
+
+  it('does not start repair if the analysis was cancelled during the vision call', async () => {
+    const controller = new AbortController()
+    const repair = vi.fn(async () => JSON.stringify(javascript))
+    await expect(analyzeScreen({
+      imageBase64: 'aaaa', signal: controller.signal,
+      _visionCall: async () => { controller.abort(); return 'Unstructured vision result.' }, _textCall: repair,
+    })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(repair).not.toHaveBeenCalled()
+  })
+
+  it('discards a mock repair that returns after cancellation', async () => {
+    const controller = new AbortController()
+    const repair = vi.fn(async () => { controller.abort(); return JSON.stringify(javascript) })
+    await expect(analyzeScreen({
+      imageBase64: 'aaaa', language: 'JavaScript', signal: controller.signal,
+      _visionCall: async () => JSON.stringify(python), _textCall: repair,
+    })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(repair).toHaveBeenCalledOnce()
+    expect(repair.mock.calls[0][0].signal).toBe(controller.signal)
+  })
+
+  it('does not accept a coding repair that changes the output to prose-only analysis', async () => {
+    const repair = vi.fn(async () => JSON.stringify({ contentType: 'other', fullAnswer: 'Use the larger number.' }))
+    await expect(analyzeScreen({
+      imageBase64: 'aaaa', language: 'JavaScript', _visionCall: async () => JSON.stringify(python), _textCall: repair,
+    })).rejects.toMatchObject({ code: 'SCREEN_OUTPUT_INVALID' })
+    expect(repair).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a recognized language from a repair when no language was selected', async () => {
+    const repair = vi.fn(async () => JSON.stringify(javascript))
+    const answer = await analyzeScreen({ imageBase64: 'aaaa', _visionCall: async () => 'JavaScript solution in prose.', _textCall: repair })
+    expect(answer).toMatchObject(javascript)
+    expect(repair).toHaveBeenCalledOnce()
+  })
+})
+
 describe('current-turn output and evidence contracts', () => {
+  it('keeps every explicit part of a question in the answer contract', () => {
+    expect(answerRequirementBlock('Explain the queue, compare it to a stack, and give one example.'))
+      .toMatch(/address every explicit part/i)
+  })
+
   it('requires code and prefers the JD language when unspecified', () => {
     const out = answerRequirementBlock(
       'Can you write an asynchronous API test with five concurrent requests?',
@@ -35,6 +129,23 @@ describe('current-turn output and evidence contracts', () => {
     const out = answerRequirementBlock('Write the function in Python', { jobDescription: 'JavaScript' })
     expect(out).toMatch(/Use Python/i)
     expect(out).not.toMatch(/prefer JavaScript/i)
+  })
+
+  it.each(['Can we go over how this function works?', 'What does vertex C store in this graph?'])('keeps the selected language when the question mentions an ambiguous word: %s', question => {
+    const out = answerRequirementBlock(question, { codingLanguage: 'Python' }, { questionType: 'coding' })
+    expect(out).toMatch(/Use Python/)
+    expect(out).not.toMatch(/Use (go|c);/i)
+  })
+
+  it.each(['Go', 'C'])('honors an explicit request for %s', language => {
+    expect(answerRequirementBlock(`Write the function in ${language}`, { codingLanguage: 'Python' }, { questionType: 'coding' }))
+      .toContain(`Use ${language};`)
+  })
+
+  it.each(['Write the function in pseudocode only', 'Explain the algorithm without code'])('respects a request for an explanation or pseudocode: %s', question => {
+    const out = answerRequirementBlock(question, { codingLanguage: 'Python' }, { questionType: 'coding' })
+    expect(out).not.toMatch(/complete runnable code/i)
+    expect(out).not.toMatch(/Use Python;/)
   })
 
   it('forbids invented experience and stale-topic carry-over', () => {
@@ -102,12 +213,20 @@ describe('online compiler harness detection', () => {
     ['Go', 'package main\nimport "fmt"\nfunc main() { fmt.Println(2) }'],
     ['C#', 'class Program { static void Main() { Console.WriteLine(2); } }'],
     ['Ruby', 'def solve(a) a.length end\nputs solve([1,2])'],
+    ['C', '#include <stdio.h>\nint main(void) { printf("%d", 2); }'],
+    ['Rust', 'fn main() { println!("{}", 2); }'],
+    ['Kotlin', 'fun main() { println(2) }'],
+    ['Swift', 'print(2)'],
   ])('accepts a standalone %s example', (language, code) => {
     expect(hasOnlineCompilerHarness(code, language)).toBe(true)
   })
 
   it('rejects a function-only JavaScript answer with no printed invocation', () => {
     expect(hasOnlineCompilerHarness('function solve(a) { return a.length }', 'JavaScript')).toBe(false)
+  })
+
+  it.each(['C', 'Rust', 'Kotlin', 'Swift'])('requires more than arbitrary non-empty output for %s', language => {
+    expect(hasOnlineCompilerHarness('compute a result', language)).toBe(false)
   })
 })
 

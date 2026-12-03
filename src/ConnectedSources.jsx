@@ -1,12 +1,13 @@
 import React, { useState, useEffect, useRef } from 'react'
-import { T } from './auth/tokens'
+import { workspaceTheme as T } from './auth/tokens'
 import { activeAccountScope } from './lib/accountScope'
+import { applyConnectorSyncUpdates } from './lib/connectorSync'
 import { setDocSelected, setKitDocSelected, documentIndexStatus, prepareDocumentIndex } from './lib/docs'
 import { loadInterviewKitState } from './lib/interviewKits'
 import { loadSessionsAsync } from './history'
 import {
   SOURCE_TYPES, listApprovedImports, previewSelectedSource,
-  approveSelectedSource, removeApprovedImport, applyApprovedRemoteUpdate,
+  approveSelectedSource, removeApprovedImport,
 } from './lib/connectedSources'
 import {
   loadProfessionalState, updateProfessionalProfile, addEvidenceQuote,
@@ -61,7 +62,7 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
   const [preview, setPreview] = useState(null)
   const [confirmed, setConfirmed] = useState(false)
   const [importAutoSync, setImportAutoSync] = useState(false)
-  const [busy, setBusy] = useState(false)
+  const [busy, setBusy] = useState(null)
   const [message, setMessage] = useState('')
   const [imports, setImports] = useState(() => listApprovedImports())
   const [professional, setProfessional] = useState(() => loadProfessionalState())
@@ -91,7 +92,15 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
   const [connectorBusy, setConnectorBusy] = useState(false)
   const [indexBusyId, setIndexBusyId] = useState(null)
   const indexAbortRef = useRef(null)
-  useEffect(() => () => indexAbortRef.current?.abort(), [])
+  const mountedRef = useRef(false)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      sourceBrowseSerialRef.current += 1
+      indexAbortRef.current?.abort()
+    }
+  }, [])
 
   // Never show a Kit from a stale workspace/identity after account switching.
   const currentKit = loadInterviewKitState().kits.find(kit => kit.id === activeKit?.id) || null
@@ -99,6 +108,7 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
   const pendingCount = imports.filter(x => x.selectedForLive === false).length
   const reviewQueue = buildProfessionalReviewQueue(professional, imports)
   const evidenceEvaluation = evaluateProfessionalEvidence(professional, imports)
+  const staleQuotes = new Set(graph.nodes.filter(node => node.kind === 'evidence' && node.stale).map(node => node.id))
 
   useEffect(() => {
     let current = true
@@ -110,10 +120,17 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
   }, [auth?.user?.id, auth?.guest])
 
   function change(key, value) {
+    sourceBrowseSerialRef.current += 1
     setDraft(old => ({ ...old, [key]: value }))
     setPreview(null)
     setConfirmed(false)
+    setImportAutoSync(false)
     setMessage('')
+  }
+  function changeImportConsent(update, checked) {
+    if (busy === 'subscribing') return
+    sourceBrowseSerialRef.current += 1
+    update(checked)
   }
   function refresh() {
     setImports(listApprovedImports())
@@ -183,10 +200,15 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
     finally { setConnectorBusy(false) }
   }
   async function changeActive(provider, accountId) {
+    sourceBrowseSerialRef.current += 1
     try {
       const state = await connectorRequest({ op: 'switch', provider, accountId })
       sourceBrowseSerialRef.current += 1
       setConnections(state); setRemoteSources([]); setRemoteCursor(null); setRemotePartial(false); setSourceQuery('')
+      if (draft.provider === provider && draft.connectedAccountId && draft.connectedAccountId !== accountId) {
+        setDraft(old => ({ ...blank(), provider, kitId: old.kitId }))
+        setPreview(null); setConfirmed(false); setImportAutoSync(false)
+      }
       setMessage('Active ' + (SOURCE_TYPES[provider]?.label || provider) + ' account changed.')
     } catch (error) { setMessage('⚠ ' + readableError(error)) }
   }
@@ -201,10 +223,15 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
   }
   async function disconnect(provider, accountId) {
     if (!window.confirm('Disconnect this external account from MockMate? Its automatic sync subscriptions will stop; imported local documents remain.')) return
+    sourceBrowseSerialRef.current += 1
     try {
       const state = await connectorRequest({ op: 'disconnect', provider, accountId })
       sourceBrowseSerialRef.current += 1
       setConnections(state); setRemoteSources([]); setRemoteCursor(null); setRemotePartial(false)
+      if (draft.provider === provider && draft.connectedAccountId === accountId) {
+        setDraft(old => ({ ...blank(), provider, kitId: old.kitId }))
+        setPreview(null); setConfirmed(false); setImportAutoSync(false)
+      }
       setMessage('Account disconnected locally. Revoke its upstream authorization in Google/GitHub settings if needed.')
     } catch (error) { setMessage('⚠ ' + readableError(error)) }
   }
@@ -228,44 +255,45 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
   }
   async function selectRemote(source) {
     const provider = draft.provider, accountId = connections.active?.[provider]
+    if (!accountId) return
+    const scope = activeAccountScope()
+    const serial = ++sourceBrowseSerialRef.current
+    const isCurrent = () => serial === sourceBrowseSerialRef.current && activeAccountScope() === scope
     setConnectorBusy(true); setMessage('')
     try {
       const item = await connectorRequest({ op: 'read-source', provider, accountId, sourceId: source.sourceId })
+      if (!isCurrent()) return
       const acct = connections.accounts.find(x => x.id === accountId)
       setDraft(old => ({ ...old, provider, title: item.title, sourceId: item.sourceId,
         revision: item.revision, accountLabel: acct?.label || accountId,
         connectedAccountId: accountId, text: item.text, selectedByUser: true }))
-      setPreview(null); setConfirmed(false)
+      setPreview(null); setConfirmed(false); setImportAutoSync(false)
       setMessage('Remote source loaded. Review the exact text and approve the local import.')
-    } catch (error) { setMessage('⚠ ' + readableError(error)) }
-    finally { setConnectorBusy(false) }
+    } catch (error) { if (isCurrent()) setMessage('⚠ ' + readableError(error)) }
+    finally { if (mountedRef.current && activeAccountScope() === scope) setConnectorBusy(false) }
   }
-  async function handleSync(result) {
+  async function handleSync(result, canCommit) {
+    if (!canCommit()) return
     if (result?.paused) {
-      setMessage('Synchronization is paused during Live. No source check was started.')
+      setMessage(result.checked > 0
+        ? 'Synchronization paused during Live. Pending source changes can be retried afterward.'
+        : 'Synchronization is paused during Live. No source check was started.')
       return
     }
     if (result?.busy) {
       setMessage('A synchronization pass is already in progress.')
       return
     }
-    const updates = result?.updates || []
     const failures = [...(result?.failures || [])]
-    let applied = 0
-    for (const update of updates) {
-      try {
-        await applyApprovedRemoteUpdate(update)
-        await connectorRequest({ op: 'sync-ack', importId: update.importId, sha256: update.sha256 })
-        applied += 1
-      } catch (error) {
-        failures.push({ importId: update.importId, error: readableError(error) })
-        // Report a sanitized, actionable failure instead of silently leaving
-        // the connector marked healthy after a failed local apply.
-        await connectorRequest({ op: 'sync-apply-failed', importId: update.importId }).catch(() => {})
-      }
-    }
+    const applied = await applyConnectorSyncUpdates(result?.updates || [], {
+      canCommit,
+      request: connectorRequest,
+      onFailure: (error, importId) => failures.push({ importId, error: readableError(error) }),
+    })
+    if (applied === null || !canCommit()) return
     refresh()
     await fetchConnections()
+    if (!canCommit()) return
     const inspected = Number.isFinite(result?.checked) ? result.checked : null
     const deferred = Number.isFinite(result?.deferred) ? result.deferred : 0
     const progress = inspected == null ? '' : ` Checked ${inspected} source(s).`
@@ -277,13 +305,16 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
     window.dispatchEvent(new Event('mm-connected-sync'))
   }
   async function syncNow(importId = null) {
+    const scope = activeAccountScope()
+    const canCommit = () => mountedRef.current && activeAccountScope() === scope
     setConnectorBusy(true)
     try {
       // Explicit user action: include an approved source even when background
       // auto-sync is disabled. Per-source retry never scans unrelated sources.
-      await handleSync(await connectorRequest({ op: 'sync', manual: true, ...(importId ? { importId } : {}) }))
-    } catch (error) { setMessage('⚠ ' + readableError(error)) }
-    finally { setConnectorBusy(false) }
+      const result = await connectorRequest({ op: 'sync', manual: true, ...(importId ? { importId } : {}) })
+      if (!result?.owner || result.owner === scope) await handleSync(result, canCommit)
+    } catch (error) { if (canCommit()) setMessage('⚠ ' + readableError(error)) }
+    finally { if (canCommit()) setConnectorBusy(false) }
   }
   async function buildIndexFor(row) {
     if (indexBusyId || connectorBusy || connections.paused) return
@@ -327,52 +358,63 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
   }
 
   async function makePreview() {
-    setBusy(true)
+    const scope = activeAccountScope()
+    const serial = sourceBrowseSerialRef.current
+    const isCurrent = () => mountedRef.current && activeAccountScope() === scope
+    const canCommit = () => isCurrent() && sourceBrowseSerialRef.current === serial
+    setBusy('previewing')
     setMessage('')
     try {
       const result = await previewSelectedSource(draft)
+      if (!canCommit()) return
       setPreview(result)
       setMessage('Preview ready. Nothing has been saved or shared.')
-    } catch (error) { setMessage('⚠ ' + readableError(error)) }
-    finally { setBusy(false) }
+    } catch (error) { if (canCommit()) setMessage('⚠ ' + readableError(error)) }
+    finally { if (isCurrent()) setBusy(null) }
   }
   async function importApproved() {
     if (!preview || !confirmed) return
-    setBusy(true)
+    const scope = activeAccountScope()
+    const serial = sourceBrowseSerialRef.current
+    const canCommit = () => mountedRef.current && activeAccountScope() === scope && sourceBrowseSerialRef.current === serial
+    setBusy('checking')
     try {
       if (draft.connectedAccountId) {
         const remote = await connectorRequest({ op: 'read-source', provider: draft.provider,
           accountId: draft.connectedAccountId, sourceId: draft.sourceId })
+        if (!canCommit()) return
         if (remote.sha256 !== preview.sha256 || remote.revision !== preview.revision
           || remote.title !== preview.title) {
           throw new Error('Remote source changed after preview; select and review it again before importing')
         }
       }
-      const { record, existing } = await approveSelectedSource(preview, draft, { approved: confirmed })
+      const { record, existing, updated, deferred } = await approveSelectedSource(preview, draft, { approved: confirmed, canCommit })
+      if (deferred || !canCommit()) return
+      refresh()
       if (record.connectedAccountId) {
+        setBusy('subscribing')
         try {
           const state = await connectorRequest({
             op: 'subscribe', importId: record.id, provider: record.provider,
             accountId: record.connectedAccountId, sourceId: record.sourceId, sha256: record.sha256,
             enabled: importAutoSync,
           })
+          if (!canCommit()) return
           setConnections(state)
         } catch (error) {
-          setMessage('⚠ Imported locally, but automatic sync could not start: ' + readableError(error))
-          refresh()
+          if (canCommit()) setMessage('⚠ Saved locally, but sync settings could not be updated. ' + readableError(error))
           return
         }
       }
-      refresh()
       setDraft(blank())
       setPreview(null)
       setConfirmed(false)
       setImportAutoSync(false)
       setMessage(existing
         ? 'This exact source was already imported. No duplicate created.'
-        : `Imported ${record.title} as an unselected document. Enable it explicitly in your document or Kit settings before AI retrieval.`)
-    } catch (error) { setMessage('⚠ ' + readableError(error)) }
-    finally { setBusy(false) }
+        : `${updated ? 'Updated' : 'Imported'} ${record.title}. Enable it explicitly in your document or Kit settings before AI retrieval.`)
+    } catch (error) { if (canCommit()) setMessage('⚠ ' + readableError(error)) }
+    finally { if (mountedRef.current && activeAccountScope() === scope) setBusy(null) }
   }
   async function deleteImport(id) {
     if (!window.confirm('Remove this approved import and its local document? Linked ARCH quotes will also be removed.')) return
@@ -416,19 +458,20 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
     setProfessional(saved)
     setMessage('Professional profile saved locally. It is not automatically injected into Live.')
   }
-  function saveQuote() {
+  function saveQuote(importId, excerpt) {
     try {
-      const { existing } = addEvidenceQuote({ importId: quoteImportId, quote })
-      setQuote('')
+      const { existing, rechecked } = addEvidenceQuote({ importId, quote: excerpt })
       refresh()
-      setMessage(existing ? 'That exact quote is already recorded.' : 'Verbatim evidence quote saved with source provenance.')
-    } catch (error) { setMessage('⚠ ' + readableError(error)) }
+      setMessage(rechecked ? 'Quote confirmed on the current source revision. Claim links were preserved.'
+        : existing ? 'That exact quote is already recorded.' : 'Verbatim evidence quote saved with source provenance.')
+      return true
+    } catch (error) { setMessage('⚠ ' + readableError(error)); return false }
   }
 
   return (
     <div data-mm-connectors style={{ maxWidth: 980, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 14, color: T.text1, fontFamily: T.font }}>
       <div>
-        <h2 style={{ margin: '0 0 5px', fontSize: 24, lineHeight: 1.25 }}>Sources &amp; ARCH</h2>
+        <h1 style={{ margin: '0 0 5px', fontSize: 27, lineHeight: 1.25 }}>Sources &amp; ARCH</h1>
         <p style={{ ...small, margin: 0 }}>Connect accounts, approve individual source imports, and build professional evidence — outside the Live response path.</p>
         <div role="status" aria-label="Sources and ARCH overview"
           style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12, fontSize: 12 }}>
@@ -444,8 +487,12 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
             ['mm-sources-sync', 'Sync & indexing'],
             ['mm-sources-profile', 'Professional profile'],
             ['mm-sources-graph', 'ARCH graph'],
-          ].map(([id, title]) => <button key={id} type="button" style={quiet}
-            onClick={() => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>{title}</button>)}
+          ].map(([id, title]) => <button key={id} type="button" style={quiet} aria-controls={id}
+            onClick={() => {
+              const section = document.getElementById(id)
+              section?.scrollIntoView({ block: 'start' })
+              section?.focus({ preventScroll: true })
+            }}>{title}</button>)}
         </nav>
         <p style={{ ...small, margin: '10px 0 0' }}>GitHub / Google use native read-only OAuth flows. Composio SDK and Activepieces workflow automation are not connected to this desktop build.</p>
       </div>
@@ -455,7 +502,7 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
         <button type="button" style={action} onClick={() => auth?.signIn?.()}>Sign in to connect accounts</button>
       </div>}
       {message && <div role="status" aria-live="polite" style={{ ...panel, padding: '10px 14px', color: message.startsWith('⚠') ? '#fda4af' : '#5eead4' }}>{message}</div>}
-      <section id="mm-sources-connections" style={panel} aria-label="Connection status">
+      <section id="mm-sources-connections" style={panel} aria-label="Connection status" tabIndex={-1}>
         <h3 style={{ fontSize: 17, margin: '0 0 8px' }}>Connected accounts</h3>
         <p style={{ ...small, margin: '0 0 12px' }}>
           Signed-in MockMate account: <strong style={{ color: T.text1 }}>{auth?.user?.email || auth?.user?.name || (auth?.guest ? 'Guest (local)' : 'Current account')}</strong>.
@@ -536,17 +583,29 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
         </div>}
       </section>
 
-      <section id="mm-sources-review" style={panel} aria-label="Review and import source">
+      <section id="mm-sources-review" style={panel} aria-label="Review and import source" tabIndex={-1}>
         <h3 style={{ fontSize: 17, margin: '0 0 6px' }}>Import one selected source</h3>
+        <Field name="Source type">
+          <select style={input} value={draft.provider} onChange={e => {
+              setDraft({ ...blank(), provider: e.target.value, kitId: draft.kitId })
+              sourceBrowseSerialRef.current += 1
+              setPreview(null); setConfirmed(false); setImportAutoSync(false)
+              setSourceQuery(''); setRemoteSources([]); setRemoteCursor(null); setRemotePartial(false)
+            }}>
+            {providerEntries.map(([id, data]) => <option key={id} value={id}>{data.label}</option>)}
+          </select>
+        </Field>
         <div style={{ margin: '12px 0', padding: 12, background: T.surface2, borderRadius: 9 }}>
           <strong style={{ fontSize: 13 }}>Browse your active connected account</strong>
-          <div style={{ ...small, marginTop: 3 }}>
-            GitHub: enter owner/repo. Drive: optional filename filter. Calendar: upcoming primary calendar events.
-          </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 9, marginTop: 10 }}>
-            <input style={{ ...input, flex: '1 1 220px', width: 'auto' }} value={sourceQuery}
-              onChange={e => { sourceBrowseSerialRef.current += 1; setSourceQuery(e.target.value);
-                setRemoteSources([]); setRemoteCursor(null); setRemotePartial(false) }} placeholder="Repository or name filter" />
+          <div style={{ display: 'flex', alignItems: 'end', flexWrap: 'wrap', gap: 9, marginTop: 10 }}>
+            {draft.provider !== 'googlecalendar' && <div style={{ flex: '1 1 220px', minWidth: 0 }}>
+              <Field name={draft.provider === 'github' ? 'Repository owner/name' : 'Filename filter (optional)'}>
+                <input style={input} value={sourceQuery} onChange={e => {
+                  sourceBrowseSerialRef.current += 1; setSourceQuery(e.target.value)
+                  setRemoteSources([]); setRemoteCursor(null); setRemotePartial(false)
+                }} />
+              </Field>
+            </div>}
             <button type="button" style={quiet} onClick={() => browseRemote(false)} disabled={connectorBusy || !connections.active?.[draft.provider]}>
               Browse selected source
             </button>
@@ -561,22 +620,13 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
           {remotePartial && <p role="status" style={small}>This repository listing was truncated. Search a narrower repository or select a specific supported source.</p>}
         </div>
 
-        <p style={{ ...small, margin: '0 0 14px' }}>Source text stays in this account's local document store. Imports begin unselected for Live and Solo. Automatic sync is opt-in per reviewed source. No LLM rewriting or bulk mailbox/Drive imports.</p>
+        <p style={{ ...small, margin: '0 0 14px' }}>Approved text stays in this account’s local documents. Choose it separately for AI retrieval or automatic sync.</p>
+        <h4 style={{ margin: '0 0 8px', fontSize: 14 }}>{draft.connectedAccountId ? 'Review the connected source' : 'Or paste a source you selected'}</h4>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 245px), 1fr))', gap: 12 }}>
-          <Field name="Source type">
-            <select style={input} value={draft.provider} onChange={e => {
-                setDraft({ ...blank(), provider: e.target.value, kitId: draft.kitId })
-                sourceBrowseSerialRef.current += 1
-                setPreview(null); setConfirmed(false); setImportAutoSync(false)
-                setRemoteSources([]); setRemoteCursor(null); setRemotePartial(false)
-              }}>
-              {providerEntries.map(([id, data]) => <option key={id} value={id}>{data.label}</option>)}
-            </select>
-          </Field>
-          <Field name="Source title"><input style={input} maxLength={180} value={draft.title} onChange={e => change('title', e.target.value)} placeholder="e.g. Architecture notes" /></Field>
-          <Field name="Source URL or stable ID"><input style={input} maxLength={512} value={draft.sourceId} onChange={e => change('sourceId', e.target.value)} placeholder="Paste URL or unique source identifier" /></Field>
-          <Field name="Account label (optional; not an OAuth login)"><input style={input} maxLength={140} value={draft.accountLabel} onChange={e => change('accountLabel', e.target.value)} placeholder="e.g. Work GitHub" /></Field>
-          <Field name="Source revision (optional)"><input style={input} maxLength={120} value={draft.revision} onChange={e => change('revision', e.target.value)} placeholder="commit SHA or modification version" /></Field>
+          <Field name="Source title"><input style={input} readOnly={!!draft.connectedAccountId} maxLength={180} value={draft.title} onChange={e => change('title', e.target.value)} placeholder="e.g. Architecture notes" /></Field>
+          <Field name="Source URL or stable ID"><input style={input} readOnly={!!draft.connectedAccountId} maxLength={512} value={draft.sourceId} onChange={e => change('sourceId', e.target.value)} placeholder="Paste URL or unique source identifier" /></Field>
+          <Field name={draft.connectedAccountId ? 'Connected account' : 'Account label (optional)'}><input style={input} readOnly={!!draft.connectedAccountId} maxLength={140} value={draft.accountLabel} onChange={e => change('accountLabel', e.target.value)} placeholder="e.g. Work GitHub" /></Field>
+          <Field name={draft.connectedAccountId ? 'Source revision' : 'Source revision (optional)'}><input style={input} readOnly={!!draft.connectedAccountId} maxLength={120} value={draft.revision} onChange={e => change('revision', e.target.value)} placeholder="commit SHA or modification version" /></Field>
           <Field name="Destination">
             <select style={input} value={draft.kitId || ''} onChange={e => change('kitId', e.target.value || null)}>
               <option value="">Shared documents</option>
@@ -585,10 +635,15 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
           </Field>
         </div>
         <div style={{ marginTop: 12 }}>
-          <Field name="Paste only the chosen document/event text (maximum 250 KiB)">
-            <textarea style={{ ...input, minHeight: 136, resize: 'vertical', lineHeight: 1.5 }} value={draft.text} onChange={e => change('text', e.target.value)} placeholder="The exact Markdown, plain text or event notes you selected…" />
+          <Field name={draft.connectedAccountId ? 'Exact source text' : 'Selected text (up to 250 KiB)'}>
+            <textarea readOnly={!!draft.connectedAccountId} style={{ ...input, minHeight: 136, resize: 'vertical', lineHeight: 1.5 }} value={draft.text} onChange={e => change('text', e.target.value)} placeholder="The Markdown, plain text or event notes you selected…" />
           </Field>
         </div>
+        {draft.connectedAccountId && <button type="button" style={{ ...quiet, marginTop: 10 }} onClick={() => {
+          sourceBrowseSerialRef.current += 1
+          setDraft({ ...blank(), provider: draft.provider, kitId: draft.kitId })
+          setPreview(null); setConfirmed(false); setImportAutoSync(false); setMessage('')
+        }}>Use pasted text instead</button>}
         <label style={{ ...small, display: 'flex', alignItems: 'flex-start', gap: 8, margin: '12px 0' }}>
           <input type="checkbox" checked={draft.selectedByUser} onChange={e => change('selectedByUser', e.target.checked)} />
           I deliberately selected this individual source and approve reviewing it before local import.
@@ -600,19 +655,21 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
             <div style={small}>{preview.title} · {preview.sizeBytes.toLocaleString()} bytes · SHA-256 {preview.sha256.slice(0, 16)}…</div>
             <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 180, overflow: 'auto', fontFamily: T.fontMono, fontSize: 12, color: T.text1, margin: '10px 0' }}>{preview.excerpt}</pre>
             <label style={{ ...small, display: 'flex', alignItems: 'flex-start', gap: 8, marginBottom: 11 }}>
-              <input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />
+              <input type="checkbox" checked={confirmed} disabled={busy === 'subscribing'} onChange={e => changeImportConsent(setConfirmed, e.target.checked)} />
               I reviewed this preview and approve saving it as an unselected local document.
             </label>
             {draft.connectedAccountId && <label style={{ ...small, display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-              <input type="checkbox" checked={importAutoSync} onChange={e => setImportAutoSync(e.target.checked)} />
+              <input type="checkbox" checked={importAutoSync} disabled={busy === 'subscribing'} onChange={e => changeImportConsent(setImportAutoSync, e.target.checked)} />
               Enable 15-minute background sync only for this selected source (paused during Live).
             </label>}
             <button style={action} disabled={busy || !confirmed} type="button" onClick={importApproved}>Approve &amp; import</button>
           </div>
         )}
+        {busy === 'checking' && <p role="status" style={small}>Checking the approved source. You can still change your approval.</p>}
+        {busy === 'subscribing' && <p role="status" style={small}>Source saved locally. Updating its sync settings…</p>}
       </section>
 
-      <section id="mm-sources-sync" style={panel} aria-label="Synchronization and retrieval indexing">
+      <section id="mm-sources-sync" style={panel} aria-label="Synchronization and retrieval indexing" tabIndex={-1}>
         <h3 style={{ margin: '0 0 6px', fontSize: 17 }}>Synchronization &amp; indexing</h3>
         <p style={{ ...small, margin: '0 0 12px' }}>
           Choose individual approved sources to refresh, even if automatic sync is off. Background
@@ -656,7 +713,7 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
         </div>
       </section>
 
-      <section id="mm-sources-approved" style={panel} aria-label="Approved imports">
+      <section id="mm-sources-approved" style={panel} aria-label="Approved imports" tabIndex={-1}>
         <h3 style={{ fontSize: 17, margin: '0 0 8px' }}>Approved imports ({imports.length})</h3>
         <p style={{ ...small, margin: '0 0 10px' }}>{pendingCount} imported source(s) initially excluded from AI retrieval. Turn on selected documents only when you want them used.</p>
         {imports.length === 0 && <p style={small}>No source imports yet.</p>}
@@ -705,9 +762,9 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
         ))}
       </section>
 
-      <section id="mm-sources-profile" style={panel} aria-label="Professional profile and evidence">
+      <section id="mm-sources-profile" style={panel} aria-label="Professional profile and evidence" tabIndex={-1}>
         <h3 style={{ fontSize: 17, margin: '0 0 6px' }}>ARCH professional profile</h3>
-        <p style={{ ...small, margin: '0 0 14px' }}>A versioned, account-scoped evidence workspace. Claims are literal quotations from approved sources, not AI-generated summaries. No automatic editing of your résumé or Live prompts.</p>
+        <p style={{ ...small, margin: '0 0 14px' }}>Save exact quotations from approved sources and attach them to the claims you enter. Review each link to decide whether a quote supports the claim.</p>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 250px), 1fr))', gap: 12 }}>
           <Field name="Professional headline"><input style={input} maxLength={180} value={profileDraft.headline} onChange={e => setProfileDraft(d => ({ ...d, headline: e.target.value }))} placeholder="e.g. Full-stack software engineer" /></Field>
           <Field name="Target roles"><input style={input} maxLength={300} value={profileDraft.targetRoles} onChange={e => setProfileDraft(d => ({ ...d, targetRoles: e.target.value }))} placeholder="Frontend, Full-stack, AI engineering" /></Field>
@@ -733,7 +790,8 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
                   <textarea style={{ ...input, minHeight: 75, resize: 'vertical' }} maxLength={900} value={quote} onChange={e => setQuote(e.target.value)} placeholder="Paste a verifiable excerpt from the selected imported document…" />
                 </Field>
               </div>
-              <button style={{ ...action, marginTop: 10 }} disabled={!quoteImportId || quote.trim().length < 12} type="button" onClick={saveQuote}>Add evidence quote</button>
+              <button style={{ ...action, marginTop: 10 }} disabled={!quoteImportId || quote.trim().length < 12} type="button"
+                onClick={() => { if (saveQuote(quoteImportId, quote)) setQuote('') }}>Add evidence quote</button>
             </>
           ) : <p style={small}>Import and approve one source to start recording evidence.</p>}
           {professional.evidence.map(item => (
@@ -741,19 +799,23 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
               <div style={{ flex: '1 1 250px', minWidth: 0 }}>
                 <div style={{ fontSize: 13, color: T.text1, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>“{item.quote}”</div>
                 <div style={{ ...small, marginTop: 6 }}>Source: {item.title} · {item.provider} · revision {item.sourceRevision || 'unspecified'}</div>
+                {staleQuotes.has(item.id) && <div style={{ ...small, color: T.warn }}>Source quotation needs review.</div>}
               </div>
+              {staleQuotes.has(item.id) && imports.some(row => row.id === item.importId && row.documentPresent) && (
+                <button style={quiet} type="button" onClick={() => saveQuote(item.importId, item.quote)}>Recheck quote</button>
+              )}
               <button style={quiet} type="button" onClick={() => { const saved = removeEvidence(item.id); if (saved) { refresh(); setMessage('Quote removed.') } else setMessage('⚠ Quote could not be deleted.') }}>Remove quote</button>
             </div>
           ))}
         </div>
       </section>
-      <section id="mm-sources-graph" style={panel} aria-label="ARCH professional evidence graph">
+      <section id="mm-sources-graph" style={panel} aria-label="ARCH professional evidence graph" tabIndex={-1}>
         <h3 style={{ fontSize: 17, margin: '0 0 8px' }}>ARCH professional evidence graph</h3>
         <p style={small}>{graph.nodes.length} nodes · {graph.edges.length} relationships · {graph.conflicts.length} unresolved conflict(s)
           · {graph.staleEvidence} stale source quotation(s). Claims and outcomes are user-entered, never invented.</p>
         <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 9, marginBottom: 14 }}>
           <span role="status" style={small}>{reviewQueue.length} evidence-review action(s)</span>
-          <span role="status" style={{ ...small, overflowWrap: 'anywhere' }}>{evidenceEvaluation.supportedClaims}/{evidenceEvaluation.claims} claims supported · {evidenceEvaluation.conflictingClaims} conflicting · {evidenceEvaluation.staleEvidence} stale · {evidenceEvaluation.reviewReady ? 'Review ready' : 'Review incomplete'}</span>
+          <span role="status" style={{ ...small, overflowWrap: 'anywhere' }}>{evidenceEvaluation.supportedClaims}/{evidenceEvaluation.claims} claims linked to current quotes · {evidenceEvaluation.conflictingClaims} conflicting · {evidenceEvaluation.staleEvidence} stale</span>
           <button type="button" style={quiet} onClick={downloadProfessionalGraph}>Export evidence graph JSON</button>
         </div>
         {reviewQueue.length > 0 && <div role="region" aria-label="Professional evidence review queue"

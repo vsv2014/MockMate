@@ -1,8 +1,8 @@
 /**
- * Vision call policy — cooldown, error classification, single-flight, budget.
+ * Vision call policy — cooldown, error classification and retry budget.
  * Used by screen analysis only. Does not affect Solo or Live text routing.
  */
-import { isRateLimit, isQuotaExhausted, isTransient } from '../../shared/llm-errors.js'
+import { getRetryAfterMs, isRateLimit, isQuotaExhausted, isTransient } from '../../shared/llm-errors.js'
 
 export const MANAGED_VISION_RATE_MESSAGE = 'Screen analysis is temporarily rate-limited upstream. Please try again after the provider reset.'
 export const MANAGED_VISION_UNAVAILABLE_MESSAGE = 'Screen analysis is temporarily unavailable. Please try again, or add your own OpenAI/Gemini key in Settings (⚙).'
@@ -13,12 +13,8 @@ export const VISION_TRANSIENT_ATTEMPTS = 2 // per provider for 5xx/timeout only 
 /** @type {Map<string, { last429At: number, cooldownUntil: number, failureCount: number }>} */
 const cooldownByProvider = new Map()
 
-/** @type {Map<string, { requestId: string, promise: Promise<any>, startedAt: number }>} */
-const inflightByKey = new Map()
-
 export function _resetVisionStateForTests() {
   cooldownByProvider.clear()
-  inflightByKey.clear()
 }
 
 export function getVisionCooldown(providerId) {
@@ -30,7 +26,7 @@ export function markVision429(providerId, now = Date.now(), ms = VISION_COOLDOWN
   const prev = cooldownByProvider.get(providerId) || { last429At: 0, cooldownUntil: 0, failureCount: 0 }
   const next = {
     last429At: now,
-    cooldownUntil: now + ms,
+    cooldownUntil: Math.max(prev.cooldownUntil, now + ms),
     failureCount: (prev.failureCount || 0) + 1,
   }
   cooldownByProvider.set(providerId, next)
@@ -40,7 +36,10 @@ export function markVision429(providerId, now = Date.now(), ms = VISION_COOLDOWN
 export function markVisionSuccess(providerId) {
   if (!providerId) return
   const prev = cooldownByProvider.get(providerId)
-  if (prev) cooldownByProvider.set(providerId, { ...prev, failureCount: 0, cooldownUntil: 0 })
+  // A request dispatched before a 429 can complete during the cooldown.
+  if (prev && prev.cooldownUntil <= Date.now()) {
+    cooldownByProvider.set(providerId, { ...prev, failureCount: 0, cooldownUntil: 0 })
+  }
 }
 
 export function isVisionCooling(providerId, now = Date.now()) {
@@ -49,17 +48,22 @@ export function isVisionCooling(providerId, now = Date.now()) {
 }
 
 /** Ban sibling slots that share the same API key (not cross-vendor). */
-export function markVision429Family(providerId, now = Date.now()) {
-  markVision429(providerId, now)
+export function markVision429Family(providerId, error, now = Date.now()) {
+  const ids = new Set([providerId])
   if (String(providerId).startsWith('gemini')) {
-    markVision429('gemini', now)
-    markVision429('gemini_flash_lite', now)
-    markVision429('gemini_3_flash', now)
+    for (const id of ['gemini', 'gemini_flash_lite', 'gemini_3_flash']) ids.add(id)
   }
   if (String(providerId).startsWith('openai')) {
-    markVision429('openai', now)
-    markVision429('openai_mini', now)
+    for (const id of ['openai', 'openai_mini']) ids.add(id)
   }
+  const ms = Math.max(VISION_COOLDOWN_MS, getRetryAfterMs(error, now))
+  for (const id of ids) markVision429(id, now, ms)
+}
+
+export function getVisionRetryAfterMs(providers, now = Date.now()) {
+  const remaining = providers.map(({ id }) => (getVisionCooldown(id)?.cooldownUntil || 0) - now)
+    .filter(ms => ms > 0)
+  return remaining.length ? Math.min(...remaining) : 0
 }
 
 /**
@@ -97,14 +101,16 @@ export function visionError(code, message, status) {
   return e
 }
 
-export function makeVisionRateLimitedError(managed = false) {
-  return visionError(
+export function makeVisionRateLimitedError(managed = false, retryAfterMs = 0) {
+  const error = visionError(
     'VISION_RATE_LIMITED',
     managed
       ? MANAGED_VISION_RATE_MESSAGE
       : 'Your vision provider is temporarily rate-limiting requests. Wait for its reset or configure a separately provisioned vision provider in Settings (⚙). Keys in the same provider account may share limits.',
     429,
   )
+  if (retryAfterMs > 0) error.retryAfterMs = retryAfterMs
+  return error
 }
 
 export function makeVisionUnavailableError(managed = false) {
@@ -125,26 +131,6 @@ export function filterVisionProviders(providers, now = Date.now()) {
   const ready = list.filter(p => p?.id && !isVisionCooling(p.id, now))
   // If every provider is cooling, return empty — caller emits VISION_RATE_LIMITED.
   return ready
-}
-
-/**
- * Single-flight: identical in-flight screen keys share one promise.
- * A newer requestId for the same fingerprint supersedes (caller should abort old work).
- */
-export function runVisionSingleFlight(key, requestId, work) {
-  const k = String(key || 'vision')
-  const existing = inflightByKey.get(k)
-  if (existing && existing.requestId === requestId) return existing.promise
-  // Different request for same fingerprint: let the new one win; old promise continues
-  // until aborted by the client/signal — we replace the map entry.
-  const promise = Promise.resolve()
-    .then(() => work())
-    .finally(() => {
-      const cur = inflightByKey.get(k)
-      if (cur && cur.requestId === requestId) inflightByKey.delete(k)
-    })
-  inflightByKey.set(k, { requestId: requestId || k, promise, startedAt: Date.now() })
-  return promise
 }
 
 export function estimateImageBytes(base64) {

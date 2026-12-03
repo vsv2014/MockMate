@@ -7,13 +7,15 @@ const fs = require('fs')
 const crypto = require('crypto')
 const jwt = require('jsonwebtoken')
 const { createConnectorGateway } = require('./connector-gateway.cjs')
-const net = require('net')
 const { fork } = require('child_process')
 const { createSessionStoreBridge } = require('./session-store-bridge.cjs')
 const { DiagnosticStore } = require('./diagnostics.cjs')
-const { prepareWindowMode, pillDragBounds, expandedOverlaySize, PILL_SIZE } = require('./window-mode.cjs')
+const {
+  prepareWindowMode, pillDragBounds, normalizeOverlaySize, fitOverlayBounds,
+  DEFAULT_OVERLAY_SIZE, MIN_OVERLAY_WIDTH, MIN_OVERLAY_HEIGHT, PILL_SIZE,
+} = require('./window-mode.cjs')
 const { attachRequiredServiceLifecycle, waitForOptionalServiceReady, stopServiceAndWait, classifyRendererLoadFailure } = require('./service-lifecycle.cjs')
-const { makeOwnedLoopbackProbe } = require('./local-service-probe.cjs')
+const { ensurePortFree, makeOwnedLoopbackProbe } = require('./local-service-probe.cjs')
 
 // Crash/error reporting — inert unless SENTRY_DSN is set. beforeSend strips request bodies
 // so a candidate's resume/transcript never leaves the device via Sentry (privacy-first).
@@ -56,8 +58,8 @@ let pinnedState = true
 let suppressBlurUntil = 0
 function suppressBlurHide(ms = 1200) { suppressBlurUntil = Date.now() + ms }
 let lastWindowMode = null
-// Remember Live HUD size so set-window-mode('overlay') never resets a user resize to 300×360.
-let lastOverlaySize = { w: 600, h: 720 }
+// Keep the normal overlay preference independent of camera mode and temporary display constraints.
+let lastOverlaySize = DEFAULT_OVERLAY_SIZE
 // PR #45 review fix: Alt+T/R/Up/Down are registered ONLY while the window is in
 // overlay/teleprompter mode (syncOverlayShortcuts). A permanently registered
 // globalShortcut makes the OS reserve the accelerator for MockMate even when the
@@ -80,15 +82,36 @@ function isOwnWindowFocused() {
   } catch { return false }
 }
 
-function activeDisplayWorkArea(win = mainWindow) {
+function activeDisplayWorkArea(win = mainWindow, bounds) {
   try {
     if (win && !win.isDestroyed()) {
-      const match = screen.getDisplayMatching(win.getBounds())
+      const match = screen.getDisplayMatching(bounds || win.getBounds())
       if (match?.workArea) return match.workArea
     }
   } catch {}
   const primary = screen.getPrimaryDisplay()
   return primary?.workArea || { x: 0, y: 0, width: primary?.workAreaSize?.width || 1280, height: primary?.workAreaSize?.height || 720 }
+}
+
+function applyNormalOverlayGeometry(position = mainWindow.getBounds()) {
+  const area = activeDisplayWorkArea(mainWindow, position)
+  const bounds = fitOverlayBounds(position, lastOverlaySize, area)
+  prepareWindowMode(mainWindow, 'overlay')
+  mainWindow.setBounds(bounds)
+  const { width, height } = mainWindow.getBounds()
+  diag('window', 'overlay_restored', { requested: { width: bounds.width, height: bounds.height }, observed: { width, height } })
+  return { width, height }
+}
+
+function exitTeleprompter(position) {
+  if (!mainWindow || mainWindow.isDestroyed() || lastWindowMode !== 'teleprompter') return
+  try {
+    suppressBlurHide(900)
+    const size = applyNormalOverlayGeometry(position)
+    lastWindowMode = 'overlay'
+    syncOverlayShortcuts()
+    mainWindow.webContents.send('overlay-command', { type: 'teleprompter', active: false, ...size })
+  } catch {}
 }
 
 function applyPillGeometry() {
@@ -232,27 +255,6 @@ function hasApiKeys() {
     || process.env.LLM_API_KEY)
 }
 
-function portInUse(port) {
-  return new Promise(resolve => {
-    const s = net.createServer()
-    s.once('error', () => resolve(true))
-    s.once('listening', () => s.close(() => resolve(false)))
-    try { s.listen(port, '127.0.0.1') } catch { resolve(true) }
-  })
-}
-
-// Never terminate a process merely because it owns one of MockMate's preferred ports.
-// The single-instance lock prevents duplicate MockMate desktop processes, but ports can
-// legitimately belong to unrelated developer tools or services. Fail safely and tell the
-// user which port is occupied instead of guessing ownership and killing another process.
-async function ensurePortFree(port, label) {
-  if (!(await portInUse(port))) return
-  const error = new Error(`${label} port ${port} is already in use. Close the application using that port or configure MockMate to use a different port, then reopen MockMate.`)
-  error.code = 'EADDRINUSE'
-  error.port = port
-  throw error
-}
-
 // Packaged services use Electron's utility process rather than respawning MockMate.exe with
 // child_process.fork(). Development keeps Node fork so local tooling remains unchanged. This
 // removes one Windows child-launch failure path; port conflicts, damaged installs, blocked helpers,
@@ -285,14 +287,26 @@ function startLocalService(modulePath, env, serviceName, developmentCwd) {
   return service
 }
 
-function startApiServer(onReady) {
-  if (quitDrainStarted) return
+function startApiServer(onReady, { recoverable = false } = {}) {
+  const closing = { ok: false, error: 'MockMate is closing.' }
+  if (quitDrainStarted) return Promise.resolve(closing)
   const serverEntry = path.join(app.getAppPath(), 'server-entry.cjs')
   diag('api', 'service_starting', { mode: isProd ? 'utility_process' : 'child_process' })
+  const fail = (error, event, ready = false) => {
+    if (quitDrainStarted) return closing
+    const message = error?.message || 'The local API service could not start.'
+    diag('api', event, { code: error?.code || null, message }, 'error')
+    console.error('[API] service failed:', message)
+    if (!recoverable || ready) {
+      dialog.showErrorBox('MockMate could not start', `${message}\n\nClose MockMate completely and reopen it. If this repeats, reinstall the latest build; your locally saved API keys and history are preserved.`)
+      app.quit()
+    }
+    return { ok: false, error: message }
+  }
   // Refuse to start if :3002 is occupied; never kill an unknown port owner.
-  ensurePortFree(3002, 'API').then(() => {
+  return ensurePortFree(3002, 'API').then(() => {
     // The port probe is async; do not spawn a child after app shutdown has begun.
-    if (quitDrainStarted) return
+    if (quitDrainStarted) return closing
     const service = startLocalService(
       serverEntry,
       { ...process.env, PORT: '3002', NODE_ENV: 'production' },
@@ -304,36 +318,31 @@ function startApiServer(onReady) {
     service.stdout?.on('data', d => console.log('[API]', d.toString().trim()))
     service.stderr?.on('data', d => console.error('[API]', d.toString().trim()))
 
-    attachRequiredServiceLifecycle(service, {
-      timeoutMs: 45_000,
-      timeoutMessage: 'The local UI service did not become ready within 45 seconds. Check the local startup diagnostics and Windows Security protection history.',
-      probeReady: makeOwnedLoopbackProbe(service, { port: 3002, service: 'mockmate-local-ui' }),
-      exitBeforeReadyMessage: code => `The local UI service exited before startup completed (${code ?? 'unknown'}).`,
-      exitAfterReadyMessage: code => `The local UI service stopped unexpectedly (${code ?? 'unknown'}). MockMate will close so it can restart cleanly.`,
-      serverErrorMessage: msg => msg.code === 'EADDRINUSE'
-        ? 'Port 3002 is already in use — another MockMate may still be running. Quit it (or reboot) and reopen MockMate.'
-        : `The local server failed to start: ${msg.message || msg.code || 'unknown error'}`,
-      onReady: message => {
-        diag('api', 'service_ready', { port: message?.port || 3002, readinessSource: message?.source || 'ipc' })
-        onReady?.()
-      },
-      onDiagnostic: row => diagnostics?.ingest(row),
-      onFatal: error => {
-        const message = error?.message || String(error || 'unknown startup error')
-        diag('api', 'service_failed', { message }, 'error')
-        console.error('[API] service failed:', message)
-        dialog.showErrorBox('MockMate could not start', `${message}\n\nClose MockMate completely and reopen it. If this repeats, reinstall the latest build; your locally saved API keys and history are preserved.`)
-        app.quit()
-      },
+    return new Promise(resolve => {
+      let ready = false
+      const lifecycle = attachRequiredServiceLifecycle(service, {
+        timeoutMs: 45_000,
+        timeoutMessage: 'The local UI service did not become ready within 45 seconds. Check the local startup diagnostics and Windows Security protection history.',
+        probeReady: makeOwnedLoopbackProbe(service, { port: 3002, service: 'mockmate-local-ui' }),
+        exitBeforeReadyMessage: code => `The local UI service exited before startup completed (${code ?? 'unknown'}).`,
+        exitAfterReadyMessage: code => `The local UI service stopped unexpectedly (${code ?? 'unknown'}). MockMate will close so it can restart cleanly.`,
+        serverErrorMessage: msg => msg.code === 'EADDRINUSE'
+          ? 'Port 3002 is already in use — another MockMate may still be running. Quit it (or reboot) and reopen MockMate.'
+          : `The local server failed to start: ${msg.message || msg.code || 'unknown error'}`,
+        onReady: message => {
+          ready = true
+          diag('api', 'service_ready', { port: message?.port || 3002, readinessSource: message?.source || 'ipc' })
+          onReady?.()
+          resolve({ ok: true })
+        },
+        onDiagnostic: row => diagnostics?.ingest(row),
+        onFatal: error => resolve(fail(error, 'service_failed', ready)),
+      })
+      service.once('exit', () => {
+        if (service._mockMateIntentionalStop && !lifecycle.hasFailed()) resolve(closing)
+      })
     })
-  }).catch(e => {
-    if (quitDrainStarted) return
-    const message = e?.message || 'The local API port could not be prepared.'
-    diag('api', 'service_start_failed', { code: e?.code || null, message }, 'error')
-    console.error('[API] local UI service startup failed:', message)
-    dialog.showErrorBox('MockMate could not start', message)
-    app.quit()
-  })
+  }).catch(error => fail(error, 'service_start_failed'))
 }
 
 // Persistent per-install JWT secret, handed to the local account service so tokens stay
@@ -491,6 +500,18 @@ function createMainWindow() {
     if (/^https?:\/\//.test(url) && !sameOrigin) { e.preventDefault(); shell.openExternal(url) }
   })
 
+  const captureOwnerWindow = mainWindow
+  mainWindow.webContents.on('did-start-navigation', (details, _url, isInPlace, isMainFrame) => {
+    if ((details.isMainFrame ?? isMainFrame) && !(details.isSameDocument ?? isInPlace)) {
+      clearScreenCaptureSession(captureOwnerWindow)
+    }
+  })
+  mainWindow.webContents.on('render-process-gone', () => clearScreenCaptureSession(captureOwnerWindow))
+  mainWindow.on('show', syncScreenCaptureShortcuts)
+  mainWindow.on('hide', syncScreenCaptureShortcuts)
+  mainWindow.on('minimize', syncScreenCaptureShortcuts)
+  mainWindow.on('restore', syncScreenCaptureShortcuts)
+
   mainWindow.webContents.on('did-finish-load', () => {
     clearTimeout(rendererRetryTimer)
     rendererRetryTimer = null
@@ -519,20 +540,19 @@ function createMainWindow() {
     }, decision.delayMs)
   })
 
-  if (isProd) {
-    startApiServer(() => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.loadURL(isProd ? PROD_URL : DEV_URL) })
-  } else {
-    // Dev still uses Vite for UI, but Electron owns the local AI child exactly as production does.
-    // Provider key changes can therefore restart the real service without killing the dev session.
-    startApiServer(() => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.loadURL(DEV_URL) })
-  }
+  // Electron owns the local AI child in development too. Vite serves the development UI.
+  const apiReady = startApiServer(() => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.loadURL(isProd ? PROD_URL : DEV_URL)
+  })
 
   mainWindow.on('closed', () => {
+    clearScreenCaptureSession(captureOwnerWindow)
     clearTimeout(rendererRetryTimer)
     rendererRetryTimer = null
     mainWindow = null
     app.quit()
   })
+  return apiReady
 }
 
 function launchTrayAndShortcuts() {
@@ -583,10 +603,6 @@ function launchTrayAndShortcuts() {
     }
   } catch {}
 
-  // Screen solve: Ctrl+Shift+U (avoids Zoom/browser stealing lone F-keys) + F7 alias.
-  registerGlobalShortcut('CommandOrControl+Shift+U', captureScreen)
-  registerGlobalShortcut('F7', captureScreen)
-
   // Zero-mouse overlay navigation & Top-Center Camera Anchor (Teleprompter) mode.
   // PR #45 review fix: mode-scoped registration. The shortcuts are registered when the
   // window ENTERS overlay/teleprompter mode and unregistered when it leaves, so the OS
@@ -595,16 +611,12 @@ function launchTrayAndShortcuts() {
   // does NOT give the key back to the foreground app — registration lifetime is what
   // controls that.)
   syncOverlayShortcuts = () => {
+    syncScreenCaptureShortcuts()
     const active = mainWindow && !mainWindow.isDestroyed() && (lastWindowMode === 'overlay' || lastWindowMode === 'teleprompter')
     const shortcuts = [
       ['Alt+T', () => {
-        if (lastWindowMode === 'teleprompter') {
-          lastWindowMode = null
-          ipcMain.emit('set-window-mode', null, 'overlay')
-          try { mainWindow?.webContents?.send('overlay-command', { type: 'teleprompter', active: false, width: lastOverlaySize.w, height: lastOverlaySize.h }) } catch {}
-        } else {
-          applyTeleprompterGeometry()
-        }
+        if (lastWindowMode === 'teleprompter') exitTeleprompter()
+        else applyTeleprompterGeometry()
       }],
       ['Alt+Up', () => { try { mainWindow?.webContents?.send('overlay-command', { type: 'scroll-up' }) } catch {} }],
       ['Alt+Down', () => { try { mainWindow?.webContents?.send('overlay-command', { type: 'scroll-down' }) } catch {} }],
@@ -627,14 +639,95 @@ function launchTrayAndShortcuts() {
   syncOverlayShortcuts()
 }
 
-// Capture the active/selected screen and hand a crisp compressed JPEG to the renderer for vision analysis.
-// Called by the Ctrl+Shift+U shortcut AND by the in-app "Solve it" button (ipc).
-// 1920×1080 JPEG @ quality 82 keeps dense LeetCode/SQL fonts sharp on Windows 1080p/1440p/4K monitors
-// while staying compact enough for fast vision TTFT.
-async function captureScreen(opts = {}) {
+const SCREEN_CAPTURE_ACCELERATORS = ['CommandOrControl+Shift+U', 'F7']
+const registeredScreenCaptureShortcuts = new Set()
+let screenCaptureSession = null
+
+function isScreenCaptureSender(event) {
+  if (!mainWindow || mainWindow.isDestroyed() || !event?.senderFrame) return false
+  try {
+    const contents = mainWindow.webContents
+    return !contents.isDestroyed()
+      && event.sender === contents && event.senderFrame === contents.mainFrame
+      && new URL(event.senderFrame.url).origin === (isProd ? PROD_URL : DEV_URL)
+  } catch { return false }
+}
+
+function isCurrentScreenCapture(session) {
+  if (!session || session !== screenCaptureSession || quitDrainStarted || session.window !== mainWindow) return false
+  return isScreenCaptureSender({ sender: session.contents, senderFrame: session.frame })
+    && mainWindow.isVisible()
+    && !mainWindow.isMinimized()
+    && (lastWindowMode === 'overlay' || lastWindowMode === 'teleprompter')
+}
+
+function syncScreenCaptureShortcuts() {
+  if (process.platform !== 'linux' && isCurrentScreenCapture(screenCaptureSession)) {
+    for (const accelerator of SCREEN_CAPTURE_ACCELERATORS) {
+      if (!registeredScreenCaptureShortcuts.has(accelerator)
+        && registerGlobalShortcut(accelerator, () => { void captureScreen() })) {
+        registeredScreenCaptureShortcuts.add(accelerator)
+      }
+    }
+  } else {
+    // A native request that outlives the visible Live surface cannot be published
+    // when the same window is shown again.
+    if (screenCaptureSession) screenCaptureSession = { ...screenCaptureSession }
+    for (const accelerator of registeredScreenCaptureShortcuts) {
+      try { globalShortcut.unregister(accelerator) }
+      catch (error) { diag('shortcuts', 'unregister_failed', { accelerator, error: error?.message || 'unknown' }, 'warn') }
+    }
+    registeredScreenCaptureShortcuts.clear()
+  }
+}
+
+function clearScreenCaptureSession(ownerWindow) {
+  if (ownerWindow && screenCaptureSession?.window !== ownerWindow) return
+  screenCaptureSession = null
+  lastChosenDisplayId = null
+  syncScreenCaptureShortcuts()
+}
+
+function updateScreenCaptureSession(event, state) {
+  if (!isScreenCaptureSender(event) || quitDrainStarted || !state) return { ok: false }
+  const { action, runId, generation } = state
+  if (typeof runId !== 'string' || !/^[\w-]{1,80}$/.test(runId)) return { ok: false }
+  if (action === 'stop') {
+    if (screenCaptureSession?.runId === runId) clearScreenCaptureSession()
+    return { ok: true }
+  }
+  if (!Number.isSafeInteger(generation) || generation < 1) return { ok: false }
+  if (action === 'start') {
+    lastChosenDisplayId = null
+    screenCaptureSession = { runId, generation, window: mainWindow, contents: event.sender, frame: event.senderFrame }
+  } else if (action === 'invalidate' && screenCaptureSession?.runId === runId
+    && generation > screenCaptureSession.generation) {
+    screenCaptureSession = { ...screenCaptureSession, generation }
+  } else return { ok: false }
+  syncScreenCaptureShortcuts()
+  return { ok: true }
+}
+
+function requestScreenCapture(event, opts) {
+  if (!isScreenCaptureSender(event)) return { ok: false }
+  if (!screenCaptureSession || opts?.runId !== screenCaptureSession.runId
+    || opts?.generation !== screenCaptureSession.generation) return { ok: false, error: 'live_session_required' }
+  const { displayId, continuationMode = 'auto' } = opts
+  if (!['auto', 'continue', 'new'].includes(continuationMode)) return { ok: false, error: 'invalid_capture_mode' }
+  return captureScreen({ displayId: displayId ?? null, continuationMode })
+}
+
+// Capture the active or selected display on an explicit Live action. Shortcut
+// events and button requests share the same session check before acquisition.
+async function captureScreen({ displayId = lastChosenDisplayId, continuationMode = 'auto' } = {}) {
+  const session = screenCaptureSession
+  if (!isCurrentScreenCapture(session)) return { ok: false, error: 'live_session_required' }
   const publish = payload => {
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('screen-captured', payload)
-    return payload
+    if (!isCurrentScreenCapture(session)) return { ok: false, error: 'capture_cancelled' }
+    session.contents.send('screen-captured', {
+      ...payload, runId: session.runId, generation: session.generation, continuationMode,
+    })
+    return payload.error ? { ok: false, error: payload.error } : { ok: true }
   }
   // Linux/Wayland routes desktopCapturer through the pipewire ScreenCast portal, which is
   // unreliable/absent here and can HANG or crash the process (SIGKILL). The screenshot-solve
@@ -643,32 +736,29 @@ async function captureScreen(opts = {}) {
     try { if (Notification.isSupported()) new Notification({ title: 'Screen capture unavailable on Linux', body: 'The screenshot-solve feature needs Windows or macOS (Wayland blocks it).' }).show() } catch {}
     return publish({ error: 'linux_unsupported' })
   }
+  if (displayId != null && (typeof displayId !== 'string' || !displayId || displayId.length > 120)) {
+    return publish({ error: 'display_unavailable' })
+  }
   suppressBlurHide(2500)
   try {
     const MAX_SCREEN_JPEG_BYTES = 210 * 1024
     const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1440, height: 810 } })
-    if (!sources.length) return publish({ error: 'no_sources' })
+    if (!isCurrentScreenCapture(session)) return { ok: false, error: 'capture_cancelled' }
+    if (!sources.length) return publish({ error: displayId == null ? 'no_sources' : 'display_unavailable' })
     const activeDisplay = (() => {
       try {
-        if (mainWindow && !mainWindow.isDestroyed()) return screen.getDisplayMatching(mainWindow.getBounds())
+        return screen.getDisplayMatching(session.window.getBounds())
       } catch {}
       return screen.getPrimaryDisplay()
     })()
     const primaryId = String((activeDisplay || screen.getPrimaryDisplay()).id)
-    const preferredId = opts.displayId != null ? String(opts.displayId) : null
-    // Display selection precedence (PR #45 review fix):
-    //   1. explicit displayId from the display picker ("Solve it" UI),
-    //   2. the display last captured/selected on this run (F7 repeatability on the
-    //      interview monitor even though MockMate lives on another monitor),
-    //   3. the display containing the MockMate window, 4. first source.
-    // Note: without 1–2 the default is the monitor containing MockMate — NOT
-    // foreground-window detection (which is not portable across Win/macOS).
-    const findSource = id => id != null && sources.find(s => String(s.display_id) === String(id) || s.id === String(id))
-    const chosen = findSource(preferredId)
-      || findSource(lastChosenDisplayId)
-      || sources.find(s => String(s.display_id) === primaryId)
-      || sources[0]
-    lastChosenDisplayId = chosen.display_id || chosen.id || lastChosenDisplayId
+    // A picked or remembered display can disappear during native enumeration.
+    // Only automatic selection can substitute a different display.
+    const chosen = displayId == null
+      ? sources.find(s => String(s.display_id) === primaryId) || sources[0]
+      : sources.find(s => String(s.display_id) === displayId || s.id === displayId)
+    if (!chosen) return publish({ error: 'display_unavailable' })
+    lastChosenDisplayId = String(chosen.display_id || chosen.id)
     let payload
     try {
       let img = chosen.thumbnail.resize({ width: 1440, quality: 'better' })
@@ -702,10 +792,12 @@ async function captureScreen(opts = {}) {
       }
     }
     return publish(payload)
-  } catch (e) {
-    console.error('Screen capture failed:', e.message)
-    return publish({ error: e.message || 'capture_failed' })
-  } finally { suppressBlurHide(800) }
+  } catch {
+    if (!isCurrentScreenCapture(session)) return { ok: false, error: 'capture_cancelled' }
+    return publish({ error: 'capture_failed' })
+  } finally {
+    if (isCurrentScreenCapture(session)) suppressBlurHide(800)
+  }
 }
 
 async function listScreenDisplays() {
@@ -717,15 +809,9 @@ async function listScreenDisplays() {
       bounds: d.bounds,
       primary: d.id === screen.getPrimaryDisplay().id,
     }))
-    // Cross-check capturer source ids (display_id may be empty on some platforms).
-    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } })
-    return {
-      displays,
-      sources: sources.map(s => ({ id: s.id, displayId: s.display_id || null, name: s.name })),
-      // Abstraction note: when display_id is missing, UI should fall back to source.id.
-    }
-  } catch (e) {
-    return { displays: [], error: e.message }
+    return { displays }
+  } catch {
+    return { displays: [], error: 'display_list_failed' }
   }
 }
 
@@ -968,8 +1054,9 @@ ipcMain.handle('get-audio-sources', async () => {
   const sources = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } })
   return sources.map(s => ({ id: s.id, name: s.name }))
 })
-ipcMain.handle('capture-screen', (_, opts) => captureScreen(opts || {}))   // "Solve it" button trigger
-ipcMain.handle('list-screen-displays', () => listScreenDisplays())
+ipcMain.handle('screen-capture-session', updateScreenCaptureSession)
+ipcMain.handle('capture-screen', requestScreenCapture)
+ipcMain.handle('list-screen-displays', event => isScreenCaptureSender(event) ? listScreenDisplays() : { displays: [] })
 // PiP windows are auto-protected by the browser-window-created listener above.
 // This confirms it to the renderer so it can warn honestly on Linux (no protection).
 ipcMain.handle('set-content-protection', (_e, on) => {
@@ -1069,7 +1156,7 @@ ipcMain.handle('session-store', async (event, payload = {}) => {
     if (!sub || scope !== String(sub)) return { ok:false, code:'scope_not_authorized' }
   }
   if (Buffer.byteLength(JSON.stringify(payload)) > 32*1024*1024) return { ok:false,code:'payload_too_large' }
-  if (!['list','get','save','append','import','delete','purge'].includes(payload.op)) return { ok:false,code:'unsupported_operation' }
+  if (!['list','get','save','replace-evaluation','append','import','delete','purge'].includes(payload.op)) return { ok:false,code:'unsupported_operation' }
   try {
     if (!sessionStoreBridge) sessionStoreBridge = createSessionStoreBridge({ directory:app.getPath('userData'),safeStorage })
     return { enabled:true,ok:true,value:await sessionStoreBridge.request(payload) }
@@ -1079,27 +1166,48 @@ ipcMain.handle('session-store', async (event, payload = {}) => {
   }
 })
 
+function readAuthToken() {
+  const bytes = fs.readFileSync(AUTH_TOKEN_FILE())
+  return safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(bytes) : bytes.toString('utf8')
+}
+
+function isUnchangedCaptureAccount(nextToken) {
+  try {
+    const currentToken = readAuthToken()
+    if (currentToken === nextToken) return true
+    // Only locally signed renewals can prove identity continuity in main.
+    const secret = getJwtSecret()
+    const current = jwt.verify(currentToken, secret, { algorithms: ['HS256'] })
+    const next = jwt.verify(nextToken, secret, { algorithms: ['HS256'] })
+    return typeof current.sub === 'string' && current.sub !== '' && current.sub === next.sub && current.tv === next.tv
+  } catch { return false }
+}
+
 ipcMain.handle('auth-get-token', () => {
   try {
-    const f = AUTH_TOKEN_FILE()
-    if (!fs.existsSync(f)) return null
-    const buf = fs.readFileSync(f)
-    if (safeStorage.isEncryptionAvailable()) { try { return safeStorage.decryptString(buf) } catch { return null } }
-    return buf.toString('utf8')
+    return readAuthToken()
   } catch { return null }
 })
 ipcMain.handle('auth-set-token', (_, token) => {
   try {
     const f = AUTH_TOKEN_FILE()
     fs.mkdirSync(path.dirname(f), { recursive: true })
+    const nextToken = String(token)
+    const preserveCapture = screenCaptureSession && isUnchangedCaptureAccount(nextToken)
     const data = safeStorage.isEncryptionAvailable()
-      ? safeStorage.encryptString(String(token))
-      : Buffer.from(String(token), 'utf8')
+      ? safeStorage.encryptString(nextToken)
+      : Buffer.from(nextToken, 'utf8')
     fs.writeFileSync(f, data, { mode: 0o600 })
+    if (!preserveCapture) clearScreenCaptureSession()
     return { ok: true }
   } catch (e) { return { ok: false, error: e.message } }
 })
-ipcMain.handle('auth-clear-token', () => { try { fs.rmSync(AUTH_TOKEN_FILE(), { force: true }) } catch {} ; return { ok: true } })
+ipcMain.handle('auth-clear-token', () => {
+  clearScreenCaptureSession()
+  try { fs.rmSync(AUTH_TOKEN_FILE(), { force: true }) }
+  catch { return { ok: false, code: 'auth_token_remove_failed' } }
+  return { ok: true }
+})
 // Secure connected-account gateway. Every connector action is bound to the
 // server-signed MockMate account identity, never a renderer-supplied user ID.
 let connectorGateway
@@ -1113,8 +1221,7 @@ function getConnectorGateway() {
 }
 async function connectorOwner() {
   const tokenBytes = fs.readFileSync(AUTH_TOKEN_FILE())
-  const token = safeStorage.isEncryptionAvailable()
-    ? safeStorage.decryptString(tokenBytes) : tokenBytes.toString('utf8')
+  const token = safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(tokenBytes) : tokenBytes.toString('utf8')
   // Host-managed JWTs are NOT local-account tokens. Fail closed rather than
   // accepting the unverified 'sub' claim. A trusted hosted connector service
   // will require a separate backend-mediated authorization implementation.
@@ -1171,8 +1278,8 @@ ipcMain.handle('connector-request', async (event, payload = {}) => {
       case 'unsubscribe': data = gateway.unsubscribe(owner, importId); break
       case 'sync': {
         const startedAt = Date.now()
-        data = await gateway.syncNow(owner, { manual: manual === true,
-          importId: typeof importId === 'string' && importId ? importId : null })
+        data = { ...await gateway.syncNow(owner, { manual: manual === true,
+          importId: typeof importId === 'string' && importId ? importId : null }), owner }
         diag('connectors', 'sync_pass_completed', {
           checked: data.checked || 0, failures: data.failures?.length || 0,
           updates: data.updates?.length || 0, deferred: data.deferred || 0,
@@ -1181,7 +1288,7 @@ ipcMain.handle('connector-request', async (event, payload = {}) => {
         break
       }
       case 'sync-ack': data = gateway.acknowledgeSync(owner, importId, sha256); break
-      case 'sync-apply-failed': data = gateway.reportApplyFailure(owner, importId); break
+      case 'sync-apply-failed': data = gateway.reportApplyFailure(owner, importId, sha256); break
       case 'purge': data = gateway.purgeOwner(owner); break
       default: throw new Error('Unsupported connector operation')
     }
@@ -1278,12 +1385,13 @@ ipcMain.on('get-window-size', event => {
   const bounds = mainWindow && !mainWindow.isDestroyed() ? mainWindow.getBounds() : null
   event.returnValue = bounds ? { width: bounds.width, height: bounds.height } : null
 })
-ipcMain.on('window-drag', (_, { dx, dy }) => {
+ipcMain.on('window-drag', (_, delta) => {
   if (!mainWindow || mainWindow.isDestroyed()) return
-  const moveX = Math.round(Number(dx) || 0)
-  const moveY = Math.round(Number(dy) || 0)
+  const moveX = Number.isFinite(delta?.dx) ? Math.round(delta.dx) : 0
+  const moveY = Number.isFinite(delta?.dy) ? Math.round(delta.dy) : 0
   if (!moveX && !moveY) return
   if (lastWindowMode === 'pill') {
+    // A pill remains a pill while it is repositioned, so late resize events are still ignored.
     // The badge stays exactly PILL_SIZE while it is dragged. Never move with
     // setPosition here: on Windows a non-resizable window re-applies min/max from its
     // observed bounds on every move, so a phantom strip would accumulate into a
@@ -1292,57 +1400,53 @@ ipcMain.on('window-drag', (_, { dx, dy }) => {
     if (drifted) diag('window', 'pill_geometry_corrected', { observed, target: PILL_SIZE }, 'warn')
     try { mainWindow.setBounds(bounds) } catch {}
   } else if (moveX || moveY) {
-    const [x, y] = mainWindow.getPosition()
-    mainWindow.setPosition(x + moveX, y + moveY)
-  }
-  // Dragging out of the top-center teleprompter dock exits teleprompter mode.
-  // IMPORTANT (PR review fix): notify the renderer in the same transition — otherwise
-  // Electron thinks 'overlay' while React still renders teleprompter typography/state,
-  // and Alt+T / the Cam control desynchronize.
-  if (lastWindowMode === 'teleprompter') {
-    lastWindowMode = 'overlay'
-    try { mainWindow.webContents.send('overlay-command', { type: 'teleprompter', active: false, width: lastOverlaySize.w, height: lastOverlaySize.h }) } catch {}
-  } else if (lastWindowMode == null) {
-    // A pill remains a pill while it is repositioned. Changing its mode to overlay
-    // here allowed stale renderer resize events to expand its transparent OS window.
-    lastWindowMode = 'overlay'
+    const bounds = mainWindow.getBounds()
+    const x = bounds.x + moveX, y = bounds.y + moveY
+    // Moving out of the camera dock also restores the normal size in the same native update.
+    if (lastWindowMode === 'teleprompter') {
+      exitTeleprompter({ ...bounds, x, y })
+      return
+    }
+    try { mainWindow.setPosition(x, y) } catch {}
+    if (lastWindowMode == null) lastWindowMode = 'overlay'
   }
   syncOverlayShortcuts()
 })
-ipcMain.on('window-resize', (_, { w, h, dx = 0, dy = 0 } = {}) => {
+ipcMain.on('window-resize', (_, size) => {
   if (!mainWindow || mainWindow.isDestroyed()) return
   // The pill has fixed geometry. A stale pointer-resize event must never turn the
   // 72×72 badge into an expanding transparent/black window while it is dragged.
   if (lastWindowMode === 'pill') return
-  const nw = Math.max(240, Math.round(Number(w) || 280))
-  const nh = Math.max(180, Math.round(Number(h) || 200))
+  if (!Number.isFinite(size?.w) || !Number.isFinite(size?.h)) return
+  const w = Math.max(MIN_OVERLAY_WIDTH, Math.round(size.w))
+  const h = Math.max(MIN_OVERLAY_HEIGHT, Math.round(size.h))
+  const dx = Number.isFinite(size.dx) ? Math.round(size.dx) : 0
+  const dy = Number.isFinite(size.dy) ? Math.round(size.dy) : 0
   try {
-    if (dx || dy) {
-      const [x, y] = mainWindow.getPosition()
-      mainWindow.setBounds({ x: x + Math.round(dx), y: y + Math.round(dy), width: nw, height: nh })
-    } else {
-      mainWindow.setSize(nw, nh)
+    const current = mainWindow.getBounds()
+    const position = { x: current.x + dx, y: current.y + dy }
+    if (lastWindowMode === 'app') {
+      if (dx || dy) mainWindow.setBounds({ ...position, width: w, height: h })
+      else mainWindow.setSize(w, h)
+      return
+    }
+    const bounds = fitOverlayBounds(position, { w, h }, activeDisplayWorkArea(mainWindow, current))
+    mainWindow.setBounds(bounds)
+    if (lastWindowMode !== 'teleprompter') {
+      lastWindowMode = 'overlay'
+      if (lastOverlaySize.w !== bounds.width || lastOverlaySize.h !== bounds.height) {
+        lastOverlaySize = { w: bounds.width, h: bounds.height }
+        mainWindow.webContents.send('overlay-command', { type: 'overlay-size', width: bounds.width, height: bounds.height })
+      }
     }
   } catch {}
-  // Persist HUD size whenever the user resizes (overlay or restoring from pill) and keep
-  // lastWindowMode = 'overlay' so Alt+T / Alt+R / Alt+Up / Alt+Down continue working after resize.
-  if (lastWindowMode === 'overlay' || lastWindowMode === 'teleprompter' || lastWindowMode === 'pill' || lastWindowMode == null) {
-    if (nw < 900 && nh < 900) {
-      lastOverlaySize = { w: nw, h: nh }
-      // Resizing the teleprompter KEEPS teleprompter mode (React already agrees, so
-      // both sides stay in sync); other modes normalize to 'overlay'.
-      if (lastWindowMode !== 'app' && lastWindowMode !== 'teleprompter') lastWindowMode = 'overlay'
-    }
-  }
   syncOverlayShortcuts()
 })
 // Switch between the full windowed dashboard ('app'), compact overlay ('overlay'),
 // top-center camera anchor ('teleprompter'), and minimized badge ('pill').
 ipcMain.on('set-window-mode', (_, mode, requestedSize) => {
-  if (mode === 'overlay' && Number.isFinite(requestedSize?.w) && Number.isFinite(requestedSize?.h)) {
-    lastOverlaySize = expandedOverlaySize(requestedSize, activeDisplayWorkArea(mainWindow))
-  }
   if (!mainWindow || mainWindow.isDestroyed()) return
+  if (mode === 'overlay' && requestedSize != null) lastOverlaySize = normalizeOverlaySize(requestedSize)
   // Reassert expanded constraints without resetting user bounds on page navigation.
   if (mode === 'app') {
     clickThroughForcedOff = true
@@ -1356,28 +1460,19 @@ ipcMain.on('set-window-mode', (_, mode, requestedSize) => {
   lastWindowMode = mode
   syncOverlayShortcuts()
   try {
-    const area = activeDisplayWorkArea(mainWindow)
     if (mode === 'pill') {
       applyPillGeometry()
     } else if (mode === 'teleprompter') {
       applyTeleprompterGeometry()
     } else if (mode === 'app') {
       prepareWindowMode(mainWindow, 'app')
+      const area = activeDisplayWorkArea(mainWindow)
       const w = Math.min(1200, area.width - 80), h = Math.min(760, area.height - 80)
       const x = area.x + Math.max(0, Math.round((area.width - w) / 2))
       const y = area.y + Math.max(0, Math.round((area.height - h) / 2))
       mainWindow.setBounds({ x, y, width: w, height: h })
     } else {
-      prepareWindowMode(mainWindow, 'overlay')
-      // Restore the user's last HUD size on the current display — never hard-reset to primary monitor.
-      const { w, h } = expandedOverlaySize(lastOverlaySize, area)
-      lastOverlaySize = { w, h }
-      const [cx, cy] = mainWindow.getPosition()
-      const x = Math.min(Math.max(area.x, cx), Math.max(area.x, area.x + area.width - w))
-      const y = Math.min(Math.max(area.y, cy), Math.max(area.y, area.y + area.height - h))
-      mainWindow.setBounds({ x, y, width: w, height: h })
-      const observed = mainWindow.getBounds()
-      diag('window','overlay_restored',{ requested: { width:w,height:h }, observed:{ width:observed.width,height:observed.height } })
+      applyNormalOverlayGeometry()
     }
   } catch {}
 })
@@ -1407,7 +1502,8 @@ ipcMain.handle('append-session-metrics', async (_, row) => {
 
 // General production diagnostics: renderer sends metadata-only batches; main performs another
 // redaction pass, buffers writes, rotates at 5 MB, and never blocks the interview path.
-ipcMain.handle('append-diagnostics', (_, rows) => {
+ipcMain.handle('append-diagnostics', (event, rows) => {
+  if (!connectorSender(event)) return { ok: false, error: 'Untrusted diagnostics writer' }
   try { diagnostics?.ingest(rows); return { ok: true } }
   catch (e) { return { ok: false, error: e.message } }
 })
@@ -1437,13 +1533,19 @@ ipcMain.handle('read-operations-summary', async (event, payload = {}) => {
   if (!/^[a-zA-Z0-9._-]{1,160}$/.test(scope))
     return { ok: false, error: 'Invalid account scope' }
   try {
+    let tokenBytes
     if (scope !== 'guest') {
       // Cross-account isolation comes from the signed and live-verified identity,
       // never from a renderer-provided scope or an obsolete sessionStorage value.
+      tokenBytes = fs.readFileSync(AUTH_TOKEN_FILE())
       const verified = await connectorOwner()
       if (scope !== verified) return { ok: false, error: 'Account switched; reload this view' }
     }
-    return { ok: true, data: await diagnostics?.readOperations(scope) }
+    const data = await diagnostics?.readOperations(scope)
+    if (!connectorSender(event) || (tokenBytes && !tokenBytes.equals(fs.readFileSync(AUTH_TOKEN_FILE())))) {
+      return { ok: false, error: 'Account switched; reload this view' }
+    }
+    return { ok: true, data }
   } catch {
     return { ok: false, error: 'Verify your current sign-in to view account-specific operational history' }
   }
@@ -1547,26 +1649,38 @@ ipcMain.handle('remove-provider-key', (_, provider) => {
 // It also races the single-instance lock in prod. Instead we transition live:
 // writeEnv already pushed the keys into process.env, so we just open the overlay
 // (first run) or restart the API server (keys changed while running).
-ipcMain.handle('apply-keys', async () => {
+let keyApplyQueue = Promise.resolve()
+async function applySavedKeys() {
+  if (quitDrainStarted) return { ok: false, error: 'MockMate is closing.' }
   loadEnv()   // safety net: make sure file values are in process.env
   if (!mainWindow || mainWindow.isDestroyed()) {
-    createMainWindow()
+    const ready = createMainWindow()
     launchTrayAndShortcuts()
     setupAutoUpdate()
+    const result = await ready
+    if (!result.ok) return result
   } else if (apiServer) {
     // The local service read its environment at launch. Wait for the old process
     // to exit and release :3002 before probing that port for its replacement.
     const previousApiServer = apiServer
-    apiServer = null
     const stopped = await stopServiceAndWait(previousApiServer, { timeoutMs: 5_000 })
-    diag('api', 'service_stopped_for_key_reload', { result: stopped?.type || 'unknown' }, stopped?.type === 'exited' || stopped?.type === 'not_running' ? 'info' : 'warn')
+    const released = stopped.type === 'exited' || stopped.type === 'not_running'
+    diag('api', 'service_stopped_for_key_reload', { result: stopped.type }, released ? 'info' : 'warn')
     if (quitDrainStarted) return { ok: false, error: 'MockMate is closing.' }
-    startApiServer(() => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.loadURL(isProd ? PROD_URL : DEV_URL) })
+    if (!released) return { ok: false, error: 'The local API service did not stop cleanly. Retry or reopen MockMate.' }
+    // Keep the renderer mounted so it can receive the result and refresh provider status.
+    const result = await startApiServer(undefined, { recoverable: true })
+    if (!result.ok) return result
   } else {
     mainWindow.webContents.reload()   // dev: server is separate; just refresh providers
   }
   if (setupWindow && !setupWindow.isDestroyed()) setupWindow.close()
   return { ok: true }
+}
+ipcMain.handle('apply-keys', () => {
+  const applied = keyApplyQueue.then(applySavedKeys)
+  keyApplyQueue = applied.catch(() => {})
+  return applied
 })
 // Kept for compatibility; no longer used by the setup flow.
 ipcMain.handle('relaunch-app', () => { app.relaunch(); app.exit(0) })

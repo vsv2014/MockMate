@@ -67,6 +67,32 @@ describe('Track B ARCH professional evidence', () => {
       .some(a => a.type === 'unverified_claim')).toBe(true)
   })
 
+  it('rechecks a verbatim quote on a newer source revision without breaking its claim links', async () => {
+    const original = { ...source, connectedAccountId: 'github:fixture-user' }
+    const { record } = await approveSelectedSource(await previewSelectedSource(original), original, { approved: true })
+    const quote = 'reliable offline-first application'
+    const evidence = addEvidenceQuote({ importId: record.id, quote }).state.evidence[0]
+    const claim = addProfessionalClaim({ key: 'Architecture', value: 'Offline-first', evidenceIds: [evidence.id] })
+    const revised = { ...original, revision: 'rev-b', text: original.text + '\nIncludes an offline sync plan.' }
+    const updated = await approveSelectedSource(await previewSelectedSource(revised), revised, { approved: true })
+    expect(updated.record.id).toBe(record.id)
+    expect(buildProfessionalGraph().staleEvidence).toBe(1)
+
+    const rechecked = addEvidenceQuote({ importId: record.id, quote })
+    expect(rechecked).toMatchObject({ existing: false, rechecked: true })
+    expect(rechecked.state.evidence).toEqual([expect.objectContaining({ id: evidence.id, sourceRevision: 'rev-b' })])
+    expect(rechecked.state.claims[0]).toMatchObject({ id: claim.id, evidenceIds: [evidence.id] })
+    expect(buildProfessionalGraph().staleEvidence).toBe(0)
+    expect(buildProfessionalReviewQueue()).toEqual([])
+    expect(addEvidenceQuote({ importId: record.id, quote }).existing).toBe(true)
+
+    const removed = { ...revised, revision: 'rev-c', text: 'The source removed the original quotation.' }
+    await approveSelectedSource(await previewSelectedSource(removed), removed, { approved: true })
+    expect(() => addEvidenceQuote({ importId: record.id, quote })).toThrow(/verbatim/)
+    expect(loadProfessionalState().evidence[0].sourceRevision).toBe('rev-b')
+    expect(buildProfessionalGraph().staleEvidence).toBe(1)
+  })
+
 
   it('imports a user-approved saved interview without inventing a score or duplicating its history link', async () => {
     const saved = saveSession({

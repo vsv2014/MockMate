@@ -1,6 +1,6 @@
 # Deploying MockMate's hosted backend
 
-This is the canonical deployment guide. Keep deployment details here rather than creating separate phase/runbook files.
+This guide covers the hosted Express service and its deployment checks. [Architecture](ARCHITECTURE.md) · [Release process](RELEASE.md)
 
 ## Deployment shape
 
@@ -9,12 +9,13 @@ MockMate supports two runtime shapes:
 - **Desktop/local BYOK** — Electron can use the local backend and locally stored provider keys.
 - **Hosted Managed AI** — the Express backend provides accounts, Mongo-backed state, billing, managed LLM/STT usage and shared APIs. Vercel hosts selected serverless/web endpoints.
 
-Deploy the **whole repository** for the Express service because `backend/server.js` imports shared `api/_lib/*` modules.
+Deploy from the repository root on Node.js 24. The Express service imports `api/_lib/` and `shared/` modules, and the root and backend each have a lockfile. These commands match the [Railway configuration](../railway.toml).
 
 ```text
-Root Directory: <blank>
-Build Command:  npm install
-Start Command:  node backend/server.js
+Root Directory: repository root
+Build Command:  npm ci && npm --prefix backend ci
+Start Command:  npm --prefix backend start
+Health Check:   /health
 ```
 
 ## Required hosted configuration
@@ -22,8 +23,9 @@ Start Command:  node backend/server.js
 At minimum, configure:
 
 - `MONGO_URI`
-- stable `JWT_SECRET`
+- stable `JWT_SECRET` of at least 32 characters
 - `HOST=0.0.0.0`
+- `MOCKMATE_HOSTED=1`
 - explicit production `CORS_ORIGIN` (include `http://localhost:3002` and `http://127.0.0.1:3002` for installed Electron desktop clients, plus the web app HTTPS origin)
 - the provider credentials used by Managed AI
 - `DEEPGRAM_API_KEY` for managed voice
@@ -32,7 +34,7 @@ Never package Mongo credentials or platform provider keys in the desktop applica
 
 ### Email verification / recovery
 
-If hosted email verification is enabled, `validateHostedConfig()` requires its mail-delivery prerequisites, including `RESEND_API_KEY` and an HTTPS `VERIFY_URL_BASE` plus sender configuration. Password-reset configuration is separate.
+For hosted email verification, set `REQUIRE_EMAIL_VERIFICATION=1`, `RESEND_API_KEY` and an HTTPS `VERIFY_URL_BASE`. Set `RESET_FROM` to a sender authorized by Resend for the recipients you intend to reach. Startup checks the key and URL configuration. Verify actual delivery separately. Setting `RESEND_API_KEY` also triggers hosted password-reset configuration checks, including an HTTPS `RESET_URL_BASE`. [Secret rotation](SECRET_ROTATION.md)
 
 Signup has two valid contracts:
 
@@ -48,11 +50,9 @@ The Hobby deployment is intentionally kept at **12 Serverless Functions**. Four 
 - `/api/resume-latex`
 - `/api/tailor-resume`
 
-Adding any top-level `api/*.js` file, including a test or helper, can push the deployment
-back over Hobby's limit. Keep tests and shared code under `api/_lib/`; the automated
-function-budget regression must remain at exactly 12 deployable entries.
+`/api/models` also uses a rewrite to `/api/providers?only=models`. Keep tests and shared code under `api/_lib/` so the automated function-budget check stays at exactly 12 deployable entries.
 
-Public Vercel AI access remains default-deny unless explicitly enabled.
+The standalone Vercel AI proxy denies requests by default. Its exact `MOCKMATE_ALLOW_PUBLIC_API=1` opt-in is for private testing with access controls. Use the authenticated Express backend for hosted Managed AI.
 
 ## Managed usage and billing
 
@@ -85,7 +85,7 @@ The backend is authoritative for plan enforcement:
 - Mongo release operations clamp counters at zero.
 - Stripe checkout/webhook/portal/reconciliation code is available when Stripe is configured; the signed webhook and authoritative reconciliation path determine entitlement state.
 
-For Stripe deployment, configure the values documented in `.env.example` / `backend/.env.example` and validate test-mode checkout → webhook → entitlement → portal → cancellation before enabling production billing.
+For Stripe deployment, configure the values documented in [backend/.env.example](../backend/.env.example) and validate test-mode checkout → webhook → entitlement → portal → cancellation before enabling production billing.
 
 ## Managed text routing
 
@@ -101,6 +101,12 @@ provider failover, JSON repair and compatibility retries. A Live stream can
 switch providers before emitting answer text. Vision and speech have separate
 routing and usage paths. BYOK keeps its own credentials and routing.
 
+The authenticated `GET /api/providers` reports the readiness of explicitly
+configured Managed lanes as `configured`, `cooling`, or `unavailable`. Settings
+shows this status. Ready Room can recheck it without inference, or run a separate
+end-to-end Live answer test when the route is configured. The status query uses
+the same allowlist and cooldown rules as inference.
+
 For provider comparison, replay the same synthetic behavioral, coding and
 system-design questions from the target deployment region. Compare p50 and p95
 time to visible text, completion rate, grounded answer quality, and actual
@@ -115,6 +121,7 @@ Run the repository verification first:
 
 ```bash
 npm ci
+npm --prefix backend ci
 npm test
 npm run smoke:api
 npm run build
@@ -147,7 +154,7 @@ Complete signup/login (and email verification when enabled), then verify:
 
 ## Client configuration
 
-Desktop public builds use `MOCKMATE_API_BASE`; release CI validates it as a non-loopback HTTPS URL and exposes it to the renderer as `VITE_API_BASE`.
+For a signed desktop build with Hosted Managed AI, set the optional Actions variable `MOCKMATE_API_BASE` to the public HTTPS Express endpoint. Release CI writes it into the desktop package and exposes it to the renderer as `VITE_API_BASE`. Leaving it unset keeps the signed build local/BYOK. Unsigned personal previews are BYOK-only. [Release process](RELEASE.md)
 
 Mobile beta/production uses HTTPS `EXPO_PUBLIC_API_BASE`.
 

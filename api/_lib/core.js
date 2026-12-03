@@ -1,12 +1,14 @@
 import { REPORT_JSON_FIELDS } from '../../shared/reportSchema.js'
-import { currentRequestTrace } from './traceContext.js'
+import { currentRequestTrace, markManagedVisionAttempt, emitRequestDiagnostic } from './traceContext.js'
 import { MODEL_CATALOG, MODEL_PRIORITIES, EMBEDDING_MODELS, configuredModel, usesCompletionTokenBudget, claudeLowLatencyThinking, isThinkingModel, modelDisplayName, modelPreferenceScore, preferredEfficientModel, OPENROUTER_FREE_ROUTE } from '../../shared/modelRegistry.js'
 // Shared logic for the serverless functions (api/*.js) and the local dev server
 // (server.js). Files prefixed with _ are not treated as routes by Vercel.
 import OpenAI from 'openai'
 import { isCurrentChatModel, isDiscoveredChatModel, isCurrentProviderChoice, isActiveModelRecord, isModelUnavailableError } from '../../shared/currentModels.js'
 import { analyze } from '../../shared/delivery.js'
+import { isEnabledEnvValue } from '../../shared/envFlags.js'
 import { fetchWithTimeout } from './http.js'
+import { observeStreamTermination } from './streamTermination.js'
 import { getRetryAfterMs, isRateLimit, isQuotaExhausted, isTransient } from '../../shared/llm-errors.js'
 import { LIVE_PROVIDER_ATTEMPT_TIMEOUT_MS, LIVE_STREAM_STALL_TIMEOUT_MS, LIVE_SDK_CONNECT_TIMEOUT_MS } from '../../shared/liveTiming.js'
 import {
@@ -20,33 +22,23 @@ import {
   shouldFailoverVision,
   makeVisionRateLimitedError,
   makeVisionUnavailableError,
-  runVisionSingleFlight,
   estimateImageBytes,
   visionTelemetry,
   isVisionCooling,
   getVisionCooldown,
+  getVisionRetryAfterMs,
 } from './visionPolicy.js'
 
 // Forward metadata-only provider events to Electron's local diagnostic store when running in
 // its local API service (Node fork in development, utility process in packaged builds).
 // Hosted/serverless runtimes have no IPC channel and simply skip it.
 
-// Single truth table for the hosted flag — 1/true/yes/on, trimmed, case-insensitive
-// (mirrors backend/src/hostedConfig.js envFlag). Divergent parsers previously meant a
-// MOCKMATE_HOSTED=true deploy counted as hosted for /api/arch but silently lost all
-// provider diagnostics here (=== '1'), and the Deepgram raw-key gate was case-sensitive.
 export function isHostedDeploy(env = process.env) {
-  return ['1', 'true', 'yes', 'on'].includes(String(env.MOCKMATE_HOSTED || '').trim().toLowerCase())
+  return isEnabledEnvValue(env.MOCKMATE_HOSTED)
 }
 
 function providerDiagnostic(event, fields = {}, level = 'info') {
-  const row = { component: 'llm', event, level, ...fields,
-    ...(currentRequestTrace()?.requestId ? { requestId: currentRequestTrace().requestId } : {}) }
-  try {
-    if (typeof process.send === 'function') process.send({ type: 'diagnostic', row })
-    else if (process.parentPort) process.parentPort.postMessage({ type: 'diagnostic', row })
-    else if (isHostedDeploy()) console.log(JSON.stringify({ ts: new Date().toISOString(), ...row }))
-  } catch {}
+  emitRequestDiagnostic('llm', event, fields, level)
 }
 
 let providerAttemptSequence = 0
@@ -67,7 +59,10 @@ const CATALOG = Object.fromEntries(Object.entries(MODEL_CATALOG).map(([id, recor
 // truth once it succeeds; catalog defaults are only cold-start candidates.
 // A confirmed model-specific retirement 400/404 quarantines JUST that model,
 // not the entire API-key family. Never abort an already-streaming answer.
-const discoveredModels = new Map()
+const modelCatalogs = new Map()
+const discoveryStatuses = new WeakMap()
+let discoveryGeneration = 0
+let lastDiscoveryStatusGeneration = 0
 let lastSuccessfulDiscoveries = new Set()
 const quarantinedModels = new Map()
 // Per-process proof of a successful blocking AND end-to-end streaming probe.
@@ -76,6 +71,8 @@ const verifiedRoutes = new Map()
 const VERIFIED_ROUTE_TTL_MS = 30 * 60 * 1000
 const MODEL_QUARANTINE_MS = 6 * 60 * 60 * 1000
 const MODEL_REFRESH_INTERVAL_MS = 15 * 60 * 1000
+const MODEL_DISCOVERY_TIMEOUT_MS = 6500
+const MODEL_DISCOVERY_MAX_PAGES = 5
 let nextModelDiscoveryAt = 0
 
 function modelFamily(id) {
@@ -85,6 +82,20 @@ function modelFamily(id) {
   if (base.startsWith('gemini')) return 'gemini'
   if (base === 'openrouter') return 'openrouter'
   return base
+}
+
+function catalogCredential(family) {
+  const envKey = CATALOG[family]?.envKey
+  return envKey && process.env[envKey]
+}
+
+function knownModelCatalog(family) {
+  const catalog = modelCatalogs.get(family)
+  if (catalog && catalog.credential !== catalogCredential(family)) {
+    modelCatalogs.delete(family)
+    return undefined
+  }
+  return catalog
 }
 
 function isQuarantinedModel(family, model, now = Date.now()) {
@@ -101,7 +112,7 @@ function quarantineModel(providerId, model, error) {
   quarantinedModels.set(`${family}::${model}`, Date.now() + MODEL_QUARANTINE_MS)
   // A key can access other active models. Re-discover in the background rather
   // than benching every sibling because one model was retired or unavailable.
-  const known = discoveredModels.get(family)
+  const known = knownModelCatalog(family)?.models
   known?.delete(model)
   nextModelDiscoveryAt = 0
   providerDiagnostic('model_quarantined', { provider: family, model, reason: 'model_unavailable' }, 'warn')
@@ -112,13 +123,13 @@ function selectActiveModel(alias, { vision = false } = {}) {
   const catalog = CATALOG[alias]
   if (!catalog || !process.env[catalog.envKey]) return null
   const family = modelFamily(alias)
-  const known = discoveredModels.get(family)
+  const known = knownModelCatalog(family)?.models
   const suggested = [
     catalog.model(),
     ...Object.entries(CATALOG)
       .filter(([other]) => modelFamily(other) === family && other !== alias)
       .map(([, p]) => p.model()),
-    ...(known ? [...known].sort().reverse() : []),
+    ...(known ? [...known.keys()].sort().reverse() : []),
   ]
   return suggested.find(model =>
     (known ? known.has(model) : isCurrentChatModel(family, model))
@@ -133,14 +144,12 @@ function selectActiveModel(alias, { vision = false } = {}) {
 // preserves the last successfully confirmed models; it does not mark them retired.
 function scheduleModelDiscovery() {
   if (process.env.NODE_ENV === 'test') return
-  const now = Date.now()
-  if (now < nextModelDiscoveryAt) return
-  nextModelDiscoveryAt = now + MODEL_REFRESH_INTERVAL_MS
+  if (Date.now() < nextModelDiscoveryAt) return
   void listModels().catch(() => {})
 }
 
 function newestDiscovered(provider, orderedIds) {
-  const known = discoveredModels.get(provider)
+  const known = knownModelCatalog(provider)?.models
   const found = orderedIds.find(id => known?.has(id) && !isQuarantinedModel(provider, id))
   return found ? `${provider}::${found}` : null
 }
@@ -151,10 +160,16 @@ export function searchConfigured() {
 
 // Which providers are actually configured (have a key) — used for default selection + fallback.
 export function availableProviders() {
-  const list = Object.entries(CATALOG)
-    .filter(([id, p]) => process.env[p.envKey] && selectActiveModel(id))
-    .map(([id, p]) => ({ id, label: p.label }))
-  if (process.env.LLM_API_KEY) list.push({ id: 'custom', label: process.env.LLM_MODEL || 'Custom model' })
+  const list = []
+  for (const [id, provider] of Object.entries(CATALOG)) {
+    if (!process.env[provider.envKey]) continue
+    const model = selectActiveModel(id)
+    if (model) list.push({ id, label: model === provider.defaultModel ? provider.label : modelDisplayName(model), model })
+  }
+  if (process.env.LLM_API_KEY) {
+    const model = process.env.LLM_MODEL
+    list.push({ id: 'custom', label: model || 'Custom model', ...(model ? { model } : {}) })
+  }
   return list
 }
 
@@ -228,7 +243,7 @@ export async function testProviderConnection(providerId, { optimize = false } = 
   try {
     for (let attempt = 0; attempt < 2; attempt++) {
       const family = modelFamily(id)
-      const discovered = [...(discoveredModels.get(family) || [])].filter(model => !isQuarantinedModel(family, model))
+      const discovered = [...(knownModelCatalog(family)?.models.keys() || [])].filter(model => !isQuarantinedModel(family, model))
       const selectedModel = optimize ? preferredEfficientModel(family, discovered) : null
       const provider = resolveProvider(selectedModel ? `${id}::${selectedModel}` : id)
       const attemptStartedAt = Date.now()
@@ -255,20 +270,27 @@ export async function testProviderConnection(providerId, { optimize = false } = 
           streamParams.stream_options = { include_usage: true }
         }
         // Probe the same compatible request shape Live will use.
-        const stream = await createWithThinkingFallback(llm, streamParams, options)
-        // Do not mark a provider ready on its first token: the stream may fail
-        // before completion. Consume through DONE to verify the Live transport.
+        const termination = observeStreamTermination()
+        const stream = await createWithThinkingFallback(clientFor(provider, termination.fetch), streamParams, options)
+        // Read to a provider completion signal before marking the route ready.
         let sawText = false
+        let sawStop = false
         for await (const chunk of stream) {
-          assertProbeCompletion(chunk?.choices?.[0]?.finish_reason)
+          const reason = chunk?.choices?.[0]?.finish_reason
+          assertProbeCompletion(reason)
+          sawStop ||= reason === 'stop'
           if (String(chunk?.choices?.[0]?.delta?.content || '').trim()) {
             sawText = true
           }
         }
+        controller.signal.throwIfAborted()
         if (!sawText) {
           const error = new Error('Streaming provider request completed without answer text.')
           error.status = 502
           throw error
+        }
+        if (!sawStop && !termination.done) {
+          throw Object.assign(new Error('Streaming provider request closed before it completed.'), { status: 502 })
         }
         clearTextProviderBan(id)
         lastWorkingTextProvider = baseOf(id)
@@ -315,7 +337,7 @@ function preferredVerifiedRoute(lane) {
   const eligible = [...verifiedRoutes.values()].filter(record => {
     if (now - record.checkedAt > VERIFIED_ROUTE_TTL_MS) return false
     if (!automaticRouteUsable(record.family) || isQuarantinedModel(record.family, record.model)) return false
-    const known = discoveredModels.get(record.family)
+    const known = knownModelCatalog(record.family)?.models
     return !known || known.has(record.model)
   })
   const preference = record => {
@@ -354,7 +376,7 @@ export function describeAutomaticRouting() {
       const record = verifiedRoutes.get(family)
       const verified = Boolean(record && id === `${family}::${record.model}` && provider.model === record.model
         && Date.now() - record.checkedAt <= VERIFIED_ROUTE_TTL_MS
-        && (!discoveredModels.has(family) || discoveredModels.get(family).has(record.model))
+        && (knownModelCatalog(family)?.models.has(record.model) ?? true)
         && !isQuarantinedModel(family, record.model) && automaticRouteUsable(family))
       return { id, model: provider.model, label: modelDisplayName(provider.model), ...(verified ? { verified: true } : {}) }
     } catch { return null }
@@ -382,7 +404,10 @@ export function pickBestProvider() {
 }
 
 export function _setDiscoveredModelsForTests(provider, models = []) {
-  discoveredModels.set(provider, new Set(models))
+  modelCatalogs.set(provider, {
+    credential: catalogCredential(provider), generation: 0,
+    models: new Map(models.map(model => [model, { id: `${provider}::${model}`, provider, model, label: model }])),
+  })
 }
 
 // EVERY model in the catalog, each flagged whether it has a key — for the UI dropdown.
@@ -396,89 +421,137 @@ export function allProviders() {
   }))
 }
 
+async function readModelCatalog(endpoint, { headers, signal, field = 'data', cursorParam, nextCursor } = {}) {
+  const url = new URL(endpoint)
+  const idField = field === 'models' ? 'name' : 'id'
+  const models = new Map()
+  const seenCursors = new Set()
+  for (let page = 0; page < MODEL_DISCOVERY_MAX_PAGES; page++) {
+    signal?.throwIfAborted()
+    const response = await fetch(url.href, { headers, signal })
+    if (!response.ok) throw new Error('Model discovery unavailable')
+    const data = await response.json()
+    signal?.throwIfAborted()
+    const rows = data?.[field]
+    if (!Array.isArray(rows) || rows.some(row => typeof row?.[idField] !== 'string' || !row[idField].trim())) {
+      throw new Error('Invalid model discovery response')
+    }
+    for (const row of rows) {
+      const id = row[idField]
+      // If duplicate records disagree on lifecycle, keep the explicit exclusion.
+      if (!models.has(id) || !isActiveModelRecord(row)) models.set(id, row)
+    }
+    const cursor = nextCursor?.(data)
+    if (cursor == null || cursor === '') return [...models.values()]
+    if (typeof cursor !== 'string' || !cursor.trim() || seenCursors.has(cursor)) throw new Error('Invalid model discovery cursor')
+    seenCursors.add(cursor)
+    url.searchParams.set(cursorParam, cursor)
+  }
+  throw new Error('Model discovery exceeded its page budget')
+}
+
 // Ask each CONFIGURED provider what models its key can ACTUALLY use — so the picker is always
 // current and never 400s on a stale/unavailable model id (the Gemini-2.5 trap). Returns
 // [{ id:'provider::model', provider, model, label }]. Per-provider failures are swallowed
 // (best-effort discovery) so one bad key can't break the whole list.
 export async function listModels() {
-  const out = []
+  const generation = ++discoveryGeneration
+  nextModelDiscoveryAt = Date.now() + MODEL_REFRESH_INTERVAL_MS
+  const signal = AbortSignal.timeout(MODEL_DISCOVERY_TIMEOUT_MS)
   const staged = new Map()
   const successful = new Set()
   const push = (provider, model, label, record = {}) => {
     if (!isDiscoveredChatModel(provider, model, record) || isQuarantinedModel(provider, model)) return
-    if (!staged.has(provider)) staged.set(provider, new Set())
-    staged.get(provider).add(model)
-    out.push({ id: `${provider}::${model}`, provider, model, label })
+    if (!staged.has(provider)) staged.set(provider, new Map())
+    staged.get(provider).set(model, { id: `${provider}::${model}`, provider, model, label })
   }
   // Replace a provider's known-good set only after that provider was queried successfully.
   // A transient discovery outage must not erase models already proven usable mid-interview.
   const settle = async (provider, fn) => {
+    const credential = catalogCredential(provider)
+    if (!credential) return
     try {
-      await fn()
+      await fn(credential)
+      if (credential !== catalogCredential(provider) || (knownModelCatalog(provider)?.generation || 0) > generation) return
       successful.add(provider)
-      discoveredModels.set(provider, new Set(staged.get(provider) || []))
+      modelCatalogs.set(provider, { credential, generation, models: staged.get(provider) || new Map() })
     } catch {}
   }
 
   await Promise.all([
     // OpenAI — chat models only (skip audio/image/embedding/etc.)
-    process.env.OPENAI_API_KEY && settle('openai', async () => {
-      const r = await fetchWithTimeout('https://api.openai.com/v1/models', { headers: { Authorization: `Bearer ${process.env.OPENAI_API_KEY}` } })
-      if (!r.ok) throw new Error('Model discovery unavailable')
-      ;((await r.json())?.data || []).filter(isActiveModelRecord)
+    settle('openai', async credential => {
+      const models = await readModelCatalog('https://api.openai.com/v1/models', { signal, headers: { Authorization: `Bearer ${credential}` } })
+      models.filter(isActiveModelRecord)
         .forEach(m => push('openai', m.id, `OpenAI · ${m.id}`, m))
     }),
     // Anthropic (Claude) — the base id 'claude_sonnet' just carries the shared key/endpoint.
-    process.env.ANTHROPIC_API_KEY && settle('claude_sonnet', async () => {
-      const r = await fetchWithTimeout('https://api.anthropic.com/v1/models?limit=100', { headers: { 'x-api-key': process.env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' } })
-      if (!r.ok) throw new Error('Model discovery unavailable')
-      ;((await r.json())?.data || []).filter(isActiveModelRecord).forEach(m => push('claude_sonnet', m.id, `Claude · ${m.display_name || m.id}`, m))
+    settle('claude_sonnet', async credential => {
+      const models = await readModelCatalog('https://api.anthropic.com/v1/models?limit=100', {
+        signal, headers: { 'x-api-key': credential, 'anthropic-version': '2023-06-01' },
+        cursorParam: 'after_id',
+        nextCursor: data => {
+          if (data.has_more == null || data.has_more === false) return null
+          if (data.has_more !== true || !data.last_id) throw new Error('Invalid Anthropic model discovery cursor')
+          return data.last_id
+        },
+      })
+      models.filter(isActiveModelRecord).forEach(m => push('claude_sonnet', m.id, `Claude · ${m.display_name || m.id}`, m))
     }),
     // Google Gemini — models that support generateContent.
-    process.env.GEMINI_API_KEY && settle('gemini', async () => {
-      const r = await fetchWithTimeout(`https://generativelanguage.googleapis.com/v1beta/models?key=${process.env.GEMINI_API_KEY}&pageSize=100`)
-      if (!r.ok) throw new Error('Model discovery unavailable')
-      ;((await r.json())?.models || [])
-        .filter(m => isActiveModelRecord(m) && (m.supportedGenerationMethods || []).includes('generateContent') && /gemini/i.test(m.name || ''))
+    settle('gemini', async credential => {
+      const models = await readModelCatalog('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100', {
+        signal, headers: { 'x-goog-api-key': credential },
+        field: 'models', cursorParam: 'pageToken', nextCursor: data => data.nextPageToken,
+      })
+      models.filter(m => isActiveModelRecord(m) && (m.supportedGenerationMethods || []).includes('generateContent') && /gemini/i.test(m.name || ''))
         .forEach(m => { const id = (m.name || '').replace(/^models\//, ''); push('gemini', id, `Gemini · ${m.displayName || id}`, m) })
     }),
     // Groq (OpenAI-compatible).
-    process.env.GROQ_API_KEY && settle('groq', async () => {
-      const r = await fetchWithTimeout('https://api.groq.com/openai/v1/models', { headers: { Authorization: `Bearer ${process.env.GROQ_API_KEY}` } })
-      if (!r.ok) throw new Error('Model discovery unavailable')
-      ;((await r.json())?.data || []).filter(isActiveModelRecord)
+    settle('groq', async credential => {
+      const models = await readModelCatalog('https://api.groq.com/openai/v1/models', { signal, headers: { Authorization: `Bearer ${credential}` } })
+      models.filter(isActiveModelRecord)
         .forEach(m => push('groq', m.id, `Groq · ${m.id}`, m))
     }),
     // Cerebras (OpenAI-compatible).
-    process.env.CEREBRAS_API_KEY && settle('cerebras', async () => {
-      const r = await fetchWithTimeout('https://api.cerebras.ai/v1/models', { headers: { Authorization: `Bearer ${process.env.CEREBRAS_API_KEY}` } })
-      if (!r.ok) throw new Error('Model discovery unavailable')
-      ;((await r.json())?.data || []).filter(isActiveModelRecord)
+    settle('cerebras', async credential => {
+      const models = await readModelCatalog('https://api.cerebras.ai/v1/models', { signal, headers: { Authorization: `Bearer ${credential}` } })
+      models.filter(isActiveModelRecord)
         .forEach(m => push('cerebras', m.id, `Cerebras · ${m.id}`, m))
     }),
     // OpenRouter — multi-model gateway. Models endpoint returns { data: [{ id, ... }] }.
     // Uses provider/model naming (e.g. anthropic/claude-sonnet-5.5).
-    process.env.OPENROUTER_API_KEY && settle('openrouter', async () => {
-      const r = await fetchWithTimeout('https://openrouter.ai/api/v1/models', {
-        headers: { Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}` },
+    settle('openrouter', async credential => {
+      const models = await readModelCatalog('https://openrouter.ai/api/v1/models', {
+        signal, headers: { Authorization: `Bearer ${credential}` },
       })
-      if (!r.ok) throw new Error('Model discovery unavailable')
-      ;((await r.json())?.data || []).filter(isActiveModelRecord)
+      models.filter(isActiveModelRecord)
         .forEach(m => push('openrouter', m.id, `OpenRouter · ${m.name || m.id}`, m))
     }),
-  ].filter(Boolean))
-  lastSuccessfulDiscoveries = successful
+  ])
+  // A slower family can keep this response pending after another refresh has
+  // replaced one of its earlier results. Do not publish that stale family.
+  const confirmed = new Set([...successful].filter(provider => knownModelCatalog(provider)?.generation === generation))
+  const models = [...confirmed].flatMap(provider => [...(staged.get(provider)?.values() || [])])
+  const cachedModels = [...modelCatalogs.keys()].filter(provider => !confirmed.has(provider))
+    .flatMap(provider => [...(knownModelCatalog(provider)?.models.values() || [])])
+  discoveryStatuses.set(models, { discoveredProviders: [...confirmed], ...(cachedModels.length ? { cachedModels } : {}) })
+  if (generation > lastDiscoveryStatusGeneration) {
+    lastDiscoveryStatusGeneration = generation
+    lastSuccessfulDiscoveries = confirmed
+  }
   providerDiagnostic('model_discovery_completed', {
-    modelCount: out.length,
-    providerCount: new Set(out.map(m => m.provider)).size,
+    modelCount: models.length,
+    providerCount: new Set(models.map(m => m.provider)).size,
   })
-  return out
+  return models
 }
 
 // Metadata lets the UI distinguish a successfully checked provider with no
 // active models from an offline endpoint; no API key or credential is exposed.
-export function getModelDiscoveryStatus() {
-  return { discoveredProviders: [...lastSuccessfulDiscoveries] }
+export function getModelDiscoveryStatus(models) {
+  if (models === undefined) return { discoveredProviders: [...lastSuccessfulDiscoveries] }
+  return discoveryStatuses.get(models) || { discoveredProviders: [] }
 }
 
 // A provider id may be a plain CATALOG key ('openai') OR an encoded dynamic-model pick
@@ -498,11 +571,12 @@ function resolveProvider(id, { strict = false } = {}) {
     const base = id.slice(0, id.indexOf('::')), model = id.slice(id.indexOf('::') + 2)
     const cc = CATALOG[base]
     const family = modelFamily(base)
-    const known = discoveredModels.get(family)
+    const known = knownModelCatalog(family)?.models
     if (cc && process.env[cc.envKey] && (known ? known.has(model) : isCurrentChatModel(family, model))
       && !isQuarantinedModel(family, model) && (!known || known.has(model))) {
       return { key: process.env[cc.envKey], baseURL: cc.baseURL, model }
     }
+    if (strict) throw aiError('model_unavailable', 503)
     id = base   // base unusable → fall through to normal resolution
   }
   const c = CATALOG[id]
@@ -521,8 +595,8 @@ function resolveProvider(id, { strict = false } = {}) {
   throw aiError('no_provider', 402)
 }
 
-function clientFor(prov) {
-  return new OpenAI({ apiKey: prov.key, ...(prov.baseURL ? { baseURL: prov.baseURL } : {}) })
+function clientFor(prov, fetch) {
+  return new OpenAI({ apiKey: prov.key, ...(prov.baseURL ? { baseURL: prov.baseURL } : {}), ...(fetch ? { fetch } : {}) })
 }
 
 // GPT-6 Chat Completions rejects the old max_tokens field; other providers
@@ -675,15 +749,36 @@ function noteTextProviderFailure(provId, e, model = null) {
   else if (isTransient(e)) banTextProvider(provId, TRANSIENT_BAN_MS, 'transient')
 }
 
-function activeTextCooldowns(now = Date.now()) {
-  return availableProviders()
-    .map(({ id }) => ({ id, until: textBannedUntil[id], reason: textBannedReason[id] || 'unknown' }))
+function managedTextCandidates(aliases, configured, now) {
+  const eligible = aliases.filter(id => configured.includes(id))
+  const available = eligible.filter(id => !textBannedUntil[id] || textBannedUntil[id] < now)
+  return { eligible, available }
+}
+
+export function describeManagedTextAvailability(aliases) {
+  const { eligible, available } = managedTextCandidates(aliases, availableProviders().map(provider => provider.id), Date.now())
+  if (!eligible.length) return 'unavailable'
+  return available.length ? 'configured' : 'cooling'
+}
+
+function managedTextUnavailableError() {
+  return Object.assign(new Error('Managed AI has no eligible model configured for this operation. Check the hosted configuration or choose BYOK in Settings.'), {
+    status: 503, code: 'managed_route_unavailable',
+  })
+}
+
+function activeTextCooldowns(ids, now) {
+  return ids.map(id => ({ id, until: textBannedUntil[id], reason: textBannedReason[id] || 'unknown' }))
     .filter(row => Number.isFinite(row.until) && row.until > now)
 }
 
-function textProviderCoolingError() {
+function textProviderCoolingError(primary) {
   const now = Date.now()
-  const active = activeTextCooldowns(now)
+  const configured = availableProviders().map(provider => provider.id)
+  const aliases = currentRequestTrace()?.managedText?.aliases
+  const eligible = aliases ? managedTextCandidates(aliases, configured, now).eligible : primary ? [primary] : configured
+  if (aliases && !eligible.length) return managedTextUnavailableError()
+  const active = activeTextCooldowns(eligible, now)
   const reasons = new Set(active.map(row => row.reason))
   const retryAfterMs = active.length ? Math.max(0, Math.min(...active.map(row => row.until)) - now) : 0
   let kind = 'provider_cooling'
@@ -712,7 +807,8 @@ function textProviderCoolingError() {
 export function _resetProviderHealthForTests() {
   lastWorkingTextProvider = null
   lastWorkingVisionProvider = null
-  discoveredModels.clear()
+  modelCatalogs.clear()
+  lastDiscoveryStatusGeneration = discoveryGeneration
   lastSuccessfulDiscoveries = new Set()
   quarantinedModels.clear()
   verifiedRoutes.clear()
@@ -832,10 +928,13 @@ function aiError(kind, status) {
 // Throw a clear, distinct error when the user simply hasn't added any key yet — so callers don't
 // get a misleading "all providers rate-limited" (429) when nothing is configured at all.
 export function assertProviderConfigured() {
-  if (availableProviders().length === 0) throw aiError('no_provider', 402)
+  scheduleModelDiscovery()
+  if (availableProviders().length) return
+  if (currentRequestTrace()?.managedText?.aliases) throw managedTextUnavailableError()
+  throw aiError('no_provider', 402)
 }
 
-export function getFallbackProviders(requestedId) {
+export function getFallbackProviders(requestedId, { primaryOnly = false } = {}) {
   if (requestedId === OPENROUTER_FREE_ROUTE) {
     if (!process.env.OPENROUTER_API_KEY) throw aiError('no_provider', 402)
     return [OPENROUTER_FREE_ROUTE]
@@ -854,17 +953,23 @@ export function getFallbackProviders(requestedId) {
   const now = Date.now()
   const managedAliases = currentRequestTrace()?.managedText?.aliases
   if (managedAliases) {
-    return managedAliases.filter(id => configured.includes(id) && (!textBannedUntil[id] || textBannedUntil[id] < now))
+    return managedTextCandidates(managedAliases, configured, now).available
   }
   const requestedParts = String(requestedId || '').split('::')
-  const discoveredChoice = requestedParts.length === 2 && discoveredModels.get(modelFamily(requestedParts[0]))?.has(requestedParts[1])
+  const discoveredChoice = requestedParts.length === 2 && knownModelCatalog(modelFamily(requestedParts[0]))?.models.has(requestedParts[1])
   const candidateChoice = isCurrentProviderChoice(requestedId) || discoveredChoice ? requestedId : ''
   const requestedFamily = modelFamily(candidateChoice)
   const requestedModel = String(candidateChoice).includes('::') ? String(candidateChoice).split('::').slice(1).join('::') : null
+  const requestedCatalog = knownModelCatalog(requestedFamily)
   const safeRequestedId = requestedModel && (isQuarantinedModel(requestedFamily, requestedModel)
-    || (discoveredModels.has(requestedFamily) && !discoveredModels.get(requestedFamily).has(requestedModel)))
+    || (requestedCatalog && !requestedCatalog.models.has(requestedModel)))
     ? '' : candidateChoice
   const reqBase = baseOf(safeRequestedId)
+  if (primaryOnly) {
+    if (!configured.includes(reqBase)) throw aiError('model_unavailable', 503)
+    if (textBannedUntil[reqBase] > now) throw textProviderCoolingError(reqBase)
+    return [safeRequestedId]
+  }
   const encoded = !!safeRequestedId && safeRequestedId !== reqBase   // 'provider::model' dynamic pick
   // Filter out recently banned text providers (bans are keyed by the base provider id).
   const candidates = [...new Set([reqBase, lastWorkingTextProvider, ...order, ...configured])]
@@ -973,10 +1078,10 @@ function createTextCompletion(llm, params, options) {
   return llm.chat.completions.create(params, { timeout: 20000, ...options, maxRetries: 0 })
 }
 
-export async function completeJSON({ messages, maxTokens = 1600, provider, thinkingTokenFloor = 0, signal }) {
+export async function completeJSON({ messages, maxTokens = 1600, provider, primaryOnly = false, thinkingTokenFloor = 0, signal }) {
   signal?.throwIfAborted()
   if (provider !== OPENROUTER_FREE_ROUTE) assertProviderConfigured()
-  const providerQueue = getFallbackProviders(provider)
+  const providerQueue = getFallbackProviders(provider, { primaryOnly })
   if (!providerQueue.length) throw textProviderCoolingError()
   let lastError, sawQuota = false, sawRate = false, sawTransient = false, retryAfterMs = 0
 
@@ -985,7 +1090,7 @@ export async function completeJSON({ messages, maxTokens = 1600, provider, think
     signal?.throwIfAborted()
     const provId = providerQueue[queueIndex]
     let prov
-    try { prov = resolveProvider(provId, { strict: !!currentRequestTrace()?.managedText }) } catch { continue }
+    try { prov = resolveProvider(provId, { strict: primaryOnly || !!currentRequestTrace()?.managedText }) } catch { continue }
     const llm = clientFor(prov), model = prov.model
     const providerStartedAt = Date.now()
     const attemptId = newProviderAttemptId()
@@ -1063,7 +1168,7 @@ export async function completeJSON({ messages, maxTokens = 1600, provider, think
     } catch (e) {
       if (signal?.aborted || e?.name === 'AbortError' || e?.name === 'APIUserAbortError' || ['output_truncated', 'managed_attempt_limit'].includes(e?.code)) throw e
       lastError = e
-      if (quarantineModel(provId, model, e)) {
+      if (quarantineModel(provId, model, e) && !primaryOnly) {
         enqueueActiveModelRecovery(providerQueue, queueIndex, provId, model, e, recoveredFamilies)
       }
       providerDiagnostic('attempt_failed', { attemptId, operation: 'json', provider: provId, model, status: e?.status || 0, durationMs: Date.now() - providerStartedAt, class: isQuotaExhausted(e) ? 'quota' : isRateLimit(e) ? 'rate_limit' : isTransient(e) ? 'transient' : 'hard_failure' }, 'warn')
@@ -1139,9 +1244,8 @@ export function listVisionProviders() {
   return list
 }
 
-function visionProviders(now = Date.now()) {
-  const list = listVisionProviders()
-  const ready = filterVisionProviders(list, now)
+function visionProviders(configured) {
+  const ready = filterVisionProviders(configured)
   if (!ready.length) return []
   // Prefer last-working VISION provider among ready (do not resurrect a cooling provider).
   if (lastWorkingVisionProvider) {
@@ -1168,42 +1272,24 @@ function visionDataUrl(imageBase64, mime = 'image/png') {
  * @param {number} [opts.maxTokens]
  * @param {string} [opts.detail]
  * @param {string} [opts.mime]
- * @param {string} [opts.requestId] — stable screen/request id for single-flight + telemetry
- * @param {string} [opts.fingerprint] — image fingerprint for single-flight key
+ * @param {string} [opts.requestId] — diagnostic correlation only
  * @param {AbortSignal} [opts.signal]
  * @param {{ width?: number, height?: number }} [opts.imageDimensions]
  * @param {function} [opts._callProvider] — test inject
- * @param {boolean} [opts._skipSingleFlight]
  */
-export async function visionComplete(opts = {}) {
-  const {
-    imageBase64, prompt, maxTokens = 1500, detail = 'low', mime = 'image/png',
-    requestId, fingerprint, signal, imageDimensions,
-    _callProvider, _skipSingleFlight,
-  } = opts
-
+export async function visionComplete({
+  imageBase64, prompt, maxTokens = 1500, detail = 'low', mime = 'image/png',
+  requestId = 'vision-unidentified', signal, imageDimensions, _callProvider,
+} = {}) {
+  // Each HTTP request owns its result and cancellation. Exact deduplication
+  // happens in the renderer's session cache.
+  signal?.throwIfAborted()
   const managed = process.env.MOCKMATE_MANAGED === '1'
-  const providersAll = listVisionProviders()
-  if (!providersAll.length) throw makeVisionUnavailableError(managed)
-
-  // Without a caller-provided identity, independent screenshots must not share
-  // the same single-flight key (the old 'vision-default' key mixed requests).
-  const key = fingerprint || requestId || null
-  const rid = requestId || key || 'vision-unidentified'
-  const run = () => visionCompleteOnce({
-    imageBase64, prompt, maxTokens, detail, mime, requestId: rid, signal, imageDimensions, _callProvider, managed,
-  })
-  if (_skipSingleFlight || !key) return run()
-  return runVisionSingleFlight(key, rid, run)
-}
-
-async function visionCompleteOnce({
-  imageBase64, prompt, maxTokens, detail, mime, requestId, signal, imageDimensions, _callProvider, managed,
-}) {
-  const providers = visionProviders()
+  const configured = listVisionProviders()
+  const providers = visionProviders(configured)
   if (!providers.length) {
     // All configured providers are in cooldown.
-    if (listVisionProviders().length) throw makeVisionRateLimitedError(managed)
+    if (configured.length) throw makeVisionRateLimitedError(managed, getVisionRetryAfterMs(configured))
     throw makeVisionUnavailableError(managed)
   }
 
@@ -1216,40 +1302,41 @@ async function visionCompleteOnce({
 
   const callOne = _callProvider || (async (prov) => {
     const llm = clientFor(prov)
-    const resp = await llm.chat.completions.create({
+    const params = {
       model: prov.model, ...completionBudget(prov, maxTokens),
       messages: [{ role: 'user', content: [
         { type: 'image_url', image_url: { url: dataUrl, detail } },
         { type: 'text', text: prompt },
       ] }],
-    }, { ...(signal ? { signal } : {}), timeout: 25000, maxRetries: 0 })
+    }
+    markManagedVisionAttempt()
+    const resp = await llm.chat.completions.create(params, { ...(signal ? { signal } : {}), timeout: 25000, maxRetries: 0 })
     return resp.choices?.[0]?.message?.content
   })
 
   for (let pi = 0; pi < providers.length; pi++) {
     const prov = providers[pi]
-    if (signal?.aborted) {
-      const e = new Error('Screen analysis cancelled'); e.name = 'AbortError'; throw e
-    }
+    signal?.throwIfAborted()
     if (isVisionCooling(prov.id)) continue
     if (pi > 0) failover = true
 
     for (let attempt = 0; ; attempt++) {
       // A cancellation may arrive while waiting between transient retries.
       // Never start another provider request after the caller has aborted.
-      if (signal?.aborted) {
-        const cancelled = new Error('Screen analysis cancelled')
-        cancelled.name = 'AbortError'
-        throw cancelled
-      }
+      signal?.throwIfAborted()
       const t0 = Date.now()
+      const traceAttempt = { attemptId: newProviderAttemptId(), operation: 'vision',
+        provider: prov.id, model: prov.model, attemptIndex: pi, requestIndex: attempt }
+      providerDiagnostic('attempt_started', traceAttempt)
       try {
         const raw = await callOne(prov)
+        signal?.throwIfAborted()
         if (!raw) {
           const e = new Error('No response from vision model'); e.status = 502; throw e
         }
         markVisionSuccess(prov.id)
         lastWorkingVisionProvider = prov.id
+        providerDiagnostic('attempt_succeeded', { ...traceAttempt, status: 200, durationMs: Date.now() - t0 })
         if (debug) {
           console.info('[vision]', visionTelemetry({
             screenRequestId: requestId, provider: prov.id, attempt, imageBytes,
@@ -1258,9 +1345,17 @@ async function visionCompleteOnce({
         }
         return raw
       } catch (e) {
+        const kind = classifyVisionError(e)
+        if (signal?.aborted || kind === 'cancelled') {
+          providerDiagnostic('attempt_cancelled', { ...traceAttempt, durationMs: Date.now() - t0 }, 'info')
+          signal?.throwIfAborted()
+          throw e
+        }
         lastError = e
         quarantineModel(prov.id, prov.model, e)
-        const kind = classifyVisionError(e)
+        providerDiagnostic('attempt_failed', { ...traceAttempt, class: kind, status: Number(e?.status) || null,
+          durationMs: Date.now() - t0 }, 'warn')
+        if (kind === 'rate') markVision429Family(prov.id, e)
         if (debug) {
           console.info('[vision]', visionTelemetry({
             screenRequestId: requestId, provider: prov.id, attempt, imageBytes,
@@ -1269,9 +1364,7 @@ async function visionCompleteOnce({
             failover, cancelled: kind === 'cancelled',
           }))
         }
-        if (kind === 'cancelled') throw e
         if (kind === 'rate') {
-          markVision429Family(prov.id)
           // Vision lane only — do not ban text providers for a screen 429.
           break // never re-hit this provider for this request
         }
@@ -1281,7 +1374,7 @@ async function visionCompleteOnce({
           break
         }
         if (shouldRetryVisionAttempt(kind, attempt)) {
-          await sleep(400 * (attempt + 1))
+          await abortableSleep(400 * (attempt + 1), signal)
           continue
         }
         if (!shouldFailoverVision(kind)) break
@@ -1293,7 +1386,9 @@ async function visionCompleteOnce({
   if (isQuotaExhausted(lastError)) throw aiError('vision_quota', 402)
   // Report the last attempted provider's concrete failure. A previous 429
   // must not mask a later 401, 400, or transport error from a fallback vendor.
-  if (classifyVisionError(lastError) === 'rate') throw makeVisionRateLimitedError(managed)
+  if (classifyVisionError(lastError) === 'rate') {
+    throw makeVisionRateLimitedError(managed, getVisionRetryAfterMs(configured))
+  }
   if (classifyVisionError(lastError) === 'auth') {
     const e = aiError('vision_none', 401); e.code = 'VISION_AUTH'; throw e
   }
@@ -1302,13 +1397,14 @@ async function visionCompleteOnce({
 
 /** Text-only repair — do NOT re-send the screenshot (avoids a second vision 429). */
 export async function completeTextQuick({ prompt, maxTokens = 1200, signal, requestId } = {}) {
+  signal?.throwIfAborted()
   assertProviderConfigured()
   const providerQueue = getFallbackProviders('auto')
   if (!providerQueue.length) throw textProviderCoolingError()
   let lastError
   const debug = process.env.MOCKMATE_DEBUG_VISION === '1'
   for (const provId of providerQueue) {
-    if (signal?.aborted) { const e = new Error('cancelled'); e.name = 'AbortError'; throw e }
+    signal?.throwIfAborted()
     let prov
     try { prov = resolveProvider(provId) } catch { continue }
     const t0 = Date.now()
@@ -1318,6 +1414,7 @@ export async function completeTextQuick({ prompt, maxTokens = 1200, signal, requ
         model: prov.model, ...completionBudget(prov, maxTokens),
         messages: [{ role: 'user', content: prompt }],
       }, { ...(signal ? { signal } : {}), timeout: 15000, maxRetries: 0 })
+      signal?.throwIfAborted()
       const raw = resp.choices?.[0]?.message?.content
       if (raw) {
         lastWorkingTextProvider = baseOf(provId)
@@ -1330,13 +1427,14 @@ export async function completeTextQuick({ prompt, maxTokens = 1200, signal, requ
         return raw
       }
     } catch (e) {
+      signal?.throwIfAborted()
       lastError = e
       const kind = classifyVisionError(e)
       if (kind === 'cancelled') throw e
       if (kind === 'rate') {
         noteTextProviderFailure(provId, e, prov.model)
         // Same API key is rate-limited — cool vision siblings for this repair path only.
-        markVision429Family(baseOf(provId))
+        markVision429Family(baseOf(provId), e)
         continue
       }
       if (kind === 'quota') {
@@ -1355,7 +1453,10 @@ export async function completeTextQuick({ prompt, maxTokens = 1200, signal, requ
     }
   }
   if (isQuotaExhausted(lastError)) throw aiError('vision_quota', 402)
-  if (isRateLimit(lastError)) throw makeVisionRateLimitedError(process.env.MOCKMATE_MANAGED === '1')
+  if (isRateLimit(lastError)) {
+    const retryAfterMs = getVisionRetryAfterMs(listVisionProviders()) || getRetryAfterMs(lastError)
+    throw makeVisionRateLimitedError(process.env.MOCKMATE_MANAGED === '1', retryAfterMs)
+  }
   throw lastError || new Error('Could not repair screen-analysis response')
 }
 
@@ -1431,17 +1532,19 @@ async function createWithThinkingFallback(llm, params, requestOpts, onRejected) 
   }
 }
 
-export async function streamText({ messages, maxTokens = 700, provider, thinkingTokenFloor = 0, onToken, onUsage, onProviderEvent, signal }) {
+export async function streamText({ messages, maxTokens = 700, provider, primaryOnly = false, thinkingTokenFloor = 0, onToken, onUsage, onProviderEvent, signal }) {
+  signal?.throwIfAborted()
   if (provider !== OPENROUTER_FREE_ROUTE) assertProviderConfigured()
-  const providerQueue = getFallbackProviders(provider)
+  const providerQueue = getFallbackProviders(provider, { primaryOnly })
   if (!providerQueue.length) throw textProviderCoolingError()
   let lastError, emitted = false, sawQuota = false, sawRate = false, sawTransient = false, retryAfterMs = 0
   const recoveredFamilies = new Set()
   for (let attemptIndex = 0; attemptIndex < providerQueue.length; attemptIndex++) {
     const provId = providerQueue[attemptIndex]
     let prov
-    try { prov = resolveProvider(provId, { strict: !!currentRequestTrace()?.managedText }) } catch { continue }
-    const llm = clientFor(prov), model = prov.model
+    try { prov = resolveProvider(provId, { strict: primaryOnly || !!currentRequestTrace()?.managedText }) } catch { continue }
+    const termination = observeStreamTermination()
+    const llm = clientFor(prov, termination.fetch), model = prov.model
     const providerStartedAt = Date.now()
     let firstTokenAt = null
     const attemptId = newProviderAttemptId()
@@ -1474,6 +1577,7 @@ export async function streamText({ messages, maxTokens = 700, provider, thinking
       // caused an extra 400 and an avoidable round-trip on nearly every hint.
       const stream = await createWithThinkingFallback(llm, params, requestOpts, recordThinkingRejection)
       for await (const chunk of stream) {
+        deadline.signal.throwIfAborted()
         if (chunk?.usage) usage = chunk.usage
         if (chunk?.choices?.[0]?.finish_reason) finishReason = chunk.choices[0].finish_reason
         const tok = chunk?.choices?.[0]?.delta?.content || ''
@@ -1484,14 +1588,25 @@ export async function streamText({ messages, maxTokens = 700, provider, thinking
           onToken?.(tok)
         }
       }
+      signal?.throwIfAborted()
+      const completed = finishReason === 'stop' || termination.done
       if (finishReason === 'length') {
         if (usage && onUsage) onUsage({ model,input:usage.prompt_tokens || 0,output:usage.completion_tokens || 0 })
         throw Object.assign(new Error('The model reached its output limit. Partial answer retained; retry for a complete answer.'),{ code:'output_truncated',status:502 })
       }
+      if (finishReason === 'content_filter') {
+        if (usage && onUsage) onUsage({ model, input: usage.prompt_tokens || 0, output: usage.completion_tokens || 0 })
+        throw Object.assign(new Error('The provider content filter stopped this answer.'), { code: 'output_filtered', status: 422 })
+      }
+      if (!completed) deadline.signal.throwIfAborted()
       if (!firstTokenAt) {
         const error = new Error('Provider closed the stream without any answer text.')
         error.status = 502
         throw error
+      }
+      if (!completed) {
+        if (usage && onUsage) onUsage({ model, input: usage.prompt_tokens || 0, output: usage.completion_tokens || 0 })
+        throw Object.assign(new Error('Provider closed the stream before the answer completed.'), { status: 502 })
       }
       lastWorkingTextProvider = baseOf(provId)
       if (usage && onUsage) onUsage({ model, input: usage.prompt_tokens || 0, output: usage.completion_tokens || 0 })
@@ -1508,7 +1623,7 @@ export async function streamText({ messages, maxTokens = 700, provider, thinking
       }
       if (e?.code === 'managed_attempt_limit') throw e
       lastError = e
-      if (quarantineModel(provId, model, e) && !emitted) {
+      if (quarantineModel(provId, model, e) && !emitted && !primaryOnly) {
         enqueueActiveModelRecovery(providerQueue, attemptIndex, provId, model, e, recoveredFamilies)
       }
       const timedOut = deadline.timedOut() || /timed? ?out|ETIMEDOUT/i.test(e?.message || '')
@@ -1658,7 +1773,8 @@ export function resolveEmbeddingProvider() {
   const e = new Error('Document search needs an OpenAI or Gemini key (for embeddings).'); e.status = 501; throw e
 }
 
-export async function embed(input) {
+export async function embed(input, { signal } = {}) {
+  signal?.throwIfAborted()
   const list = (Array.isArray(input) ? input : [input]).filter(t => t && String(t).trim())
   if (!list.length) return []
   const candidates = []
@@ -1667,13 +1783,14 @@ export async function embed(input) {
   if (!candidates.length) return resolveEmbeddingProvider() // throws the existing actionable 501
   let lastError
   for (const prov of candidates) {
+    signal?.throwIfAborted()
     const llm = clientFor(prov)
     const attemptId = newProviderAttemptId()
     const startedAt = Date.now()
     const provider = /googleapis/i.test(prov.baseURL) ? 'gemini' : 'openai'
     providerDiagnostic('embedding_started', { attemptId, provider, model: prov.model, inputCount: list.length })
     try {
-      const r = await llm.embeddings.create({ model: prov.model, input: list.map(t => String(t).slice(0, 8000)) })
+      const r = await llm.embeddings.create({ model: prov.model, input: list.map(t => String(t).slice(0, 8000)) }, { signal })
       const vectors = r.data.map(d => d.embedding)
       Object.defineProperties(vectors, {
         provider: { value: provider, enumerable: false },
@@ -1683,6 +1800,10 @@ export async function embed(input) {
       providerDiagnostic('embedding_succeeded', { attemptId, provider, model: prov.model, inputCount: list.length, vectorCount: vectors.length, dimensions: vectors[0]?.length || 0, durationMs: Date.now() - startedAt })
       return vectors
     } catch (e) {
+      if (signal?.aborted) {
+        providerDiagnostic('embedding_cancelled', { attemptId, provider, model: prov.model, durationMs: Date.now() - startedAt })
+        throw signal.reason
+      }
       lastError = e
       providerDiagnostic('embedding_failed', { attemptId, provider, model: prov.model, inputCount: list.length, status: e?.status || 0, durationMs: Date.now() - startedAt }, 'warn')
     }
@@ -1692,7 +1813,8 @@ export async function embed(input) {
 
 
 // ── Shared AI feedback report (peer mocks) ──────────────────────────────────
-export async function makeReport({ transcript = [], candidateName = 'the candidate', provider } = {}) {
+export async function makeReport({ transcript = [], candidateName = 'the candidate', provider, signal } = {}) {
+  signal?.throwIfAborted()
   const candidateText = transcript.filter(t => t.role === 'candidate').map(t => t.text).join('\n')
   const delivery = analyze(candidateText)
   const convo = transcript.map(t => `${(t.role || 'speaker').toUpperCase()} (${t.speaker || ''}): ${t.text}`).join('\n\n')
@@ -1702,9 +1824,10 @@ Return ONE JSON object, no prose, with this shape:
 ${REPORT_JSON_FIELDS}
   "summary": "<3-5 sentences; the single most important thing to improve>" }`
   const report = await completeJSON({
-    maxTokens: 2600, provider,
+    maxTokens: 2600, provider, signal,
     messages: [{ role: 'system', content: system }, { role: 'user', content: `Candidate: ${candidateName}\n\nTranscript:\n${convo}` }]
   })
+  signal?.throwIfAborted()
   report._delivery = delivery
   return report
 }

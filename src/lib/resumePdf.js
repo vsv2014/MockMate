@@ -3,6 +3,7 @@
  * Uses the same applyTailorToResume text the user already sees (no invented content).
  */
 import { jsPDF } from 'jspdf'
+import { downloadBlob } from './clipboard.js'
 import { applyTailorToResume } from './profile.js'
 
 const MARGIN = 14 // mm
@@ -98,14 +99,6 @@ export function buildTailoredResumePdf({ resume = '', tailor = null, targetRole 
 
 export function downloadTailoredResumePdf(opts) {
   const { blob, filename, pages } = buildTailoredResumePdf(opts)
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  a.rel = 'noopener'
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 2000)
+  downloadBlob(filename, blob)
   return { filename, pages }
 }

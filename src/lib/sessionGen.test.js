@@ -31,6 +31,29 @@ describe('createGeneration (stale finalize soak)', () => {
     expect(a).not.toBe(b)
     expect(a.startsWith('s_')).toBe(true)
   })
+
+  it('aborts superseded requests and ignores cleanup from a stale request', () => {
+    const lane = createGeneration('turn')
+    const first = lane.start()
+    const second = lane.start()
+    expect(first.signal.aborted).toBe(true)
+    expect(first.isCurrent()).toBe(false)
+    expect(second.isCurrent()).toBe(true)
+
+    first.finish()
+    lane.bump()
+    expect(second.signal.aborted).toBe(true)
+    expect(second.isCurrent()).toBe(false)
+  })
+
+  it('releases a completed request when its lane is invalidated', () => {
+    const lane = createGeneration('turn')
+    const turn = lane.start()
+    turn.finish()
+    lane.bump()
+    expect(turn.signal.aborted).toBe(false)
+    expect(turn.isCurrent()).toBe(false)
+  })
 })
 
 describe('hasEnoughAnswerLength (CJK-safe)', () => {

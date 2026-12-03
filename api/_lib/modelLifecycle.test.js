@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   listModels, getModelDiscoveryStatus, availableProviders, getFallbackProviders,
-  completeJSON, _resetProviderHealthForTests, _getProviderHealthForTests,
+  assertProviderConfigured, completeJSON, _resetProviderHealthForTests, _getProviderHealthForTests,
 } from './core.js'
 
-const KEYS = ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GROQ_API_KEY', 'CEREBRAS_API_KEY', 'LLM_API_KEY']
+const KEYS = ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GROQ_API_KEY', 'CEREBRAS_API_KEY', 'OPENROUTER_API_KEY', 'LLM_API_KEY']
 const SAVED = Object.fromEntries(KEYS.map(key => [key, process.env[key]]))
 const reply = (body, status = 200) => new Response(JSON.stringify(body), {
   status, headers: { 'Content-Type': 'application/json' },
@@ -67,11 +67,178 @@ describe('automatic model retirement across runtime and picker', () => {
         { id: 'gpt-6-luna', status: 'deprecated' },
       ] })))
     expect((await listModels()).map(m => m.model)).toEqual(['gpt-6.1-sol'])
+    expect(availableProviders().find(row => row.id === 'gpt_6_astra')).toMatchObject({
+      model: 'gpt-6.1-sol',
+      label: expect.not.stringMatching(/astra/i),
+    })
     fail = true
     expect(await listModels()).toEqual([])
     expect(getModelDiscoveryStatus().discoveredProviders).toEqual([])
     expect(availableProviders().some(p => p.id === 'openai')).toBe(true)
     expect(availableProviders().some(p => p.id === 'openai_mini')).toBe(true)
+  })
+
+  it.each([
+    { provider: 'openai', key: 'OPENAI_API_KEY', field: 'data', model: { id: 'gpt-6.1-sol' } },
+    { provider: 'gemini', key: 'GEMINI_API_KEY', field: 'models', model: { name: 'models/gemini-4.0-flash', supportedGenerationMethods: ['generateContent'] } },
+  ])('preserves the $provider catalog when a successful HTTP response has a malformed envelope', async ({ provider, key, field, model }) => {
+    process.env[key] = 'test-model-list-key'
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(reply({ [field]: [model] }))
+      .mockResolvedValueOnce(reply({ error: 'Unexpected gateway response' }))
+      .mockResolvedValueOnce(reply({ [field]: null }))
+      .mockResolvedValueOnce(reply({ [field]: [] }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    expect(await listModels()).toHaveLength(1)
+    expect(getModelDiscoveryStatus().discoveredProviders).toEqual([provider])
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(await listModels()).toEqual([])
+      expect(getModelDiscoveryStatus().discoveredProviders).toEqual([])
+      expect(availableProviders().some(row => row.id === provider)).toBe(true)
+    }
+
+    expect(await listModels()).toEqual([])
+    expect(getModelDiscoveryStatus().discoveredProviders).toEqual([provider])
+    expect(availableProviders()).toEqual([])
+  })
+
+  it('preserves known models when a successful response contains malformed records', async () => {
+    process.env.GROQ_API_KEY = 'test-groq-key'
+    const id = 'openai/gpt-oss-120b'
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(reply({ data: [{ id, active: true }] }))
+      .mockResolvedValueOnce(reply({ data: [{}] }))
+      .mockResolvedValueOnce(reply({ data: [] })))
+
+    const verified = await listModels()
+    const malformed = await listModels()
+    expect(malformed).toEqual([])
+    expect(getModelDiscoveryStatus(malformed).discoveredProviders).toEqual([])
+    expect(availableProviders()).toContainEqual(expect.objectContaining({ id: 'groq', model: id }))
+    expect(getModelDiscoveryStatus(verified).discoveredProviders).toEqual(['groq'])
+
+    const empty = await listModels()
+    expect(empty).toEqual([])
+    expect(getModelDiscoveryStatus(empty).discoveredProviders).toEqual(['groq'])
+    expect(availableProviders()).toEqual([])
+  })
+
+  it('ignores an older refresh after a newer catalog for the same provider is committed', async () => {
+    process.env.GROQ_API_KEY = 'test-groq-key'
+    const old = Promise.withResolvers()
+    const recent = Promise.withResolvers()
+    vi.stubGlobal('fetch', vi.fn()
+      .mockReturnValueOnce(old.promise).mockReturnValueOnce(recent.promise))
+
+    const pendingOlder = listModels()
+    const pendingNewer = listModels()
+    recent.resolve(reply({ data: [{ id: 'openai/gpt-oss-20b' }] }))
+    const newest = await pendingNewer
+    old.resolve(reply({ data: [{ id: 'openai/gpt-oss-120b' }] }))
+    const stale = await pendingOlder
+
+    expect(newest.map(m => m.model)).toEqual(['openai/gpt-oss-20b'])
+    expect(stale).toEqual([])
+    expect(getModelDiscoveryStatus(stale).discoveredProviders).toEqual([])
+    expect(getModelDiscoveryStatus(newest).discoveredProviders).toEqual(['groq'])
+    expect(availableProviders()).toContainEqual(expect.objectContaining({ id: 'groq', model: 'openai/gpt-oss-20b' }))
+  })
+
+  it('walks Gemini pages, deduplicates model IDs and retains the last complete catalog if a later page fails', async () => {
+    process.env.GEMINI_API_KEY = 'test-gemini-key'
+    const carbon = { name: 'models/gemini-4-carbon', supportedGenerationMethods: ['generateContent'] }
+    const neon = { name: 'models/gemini-4-neon', supportedGenerationMethods: ['generateContent'] }
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(reply({ models: [carbon], nextPageToken: 'next+page' }))
+      .mockResolvedValueOnce(reply({ models: [carbon, neon] }))
+      .mockResolvedValueOnce(reply({ models: [carbon], nextPageToken: 'broken' }))
+      .mockResolvedValueOnce(reply({ error: 'temporarily unavailable' }, 503))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const complete = await listModels()
+    expect(new URL(fetchMock.mock.calls[1][0]).searchParams.get('pageToken')).toBe('next+page')
+    expect(complete.map(row => row.model)).toEqual(['gemini-4-carbon', 'gemini-4-neon'])
+    expect(getFallbackProviders('gemini::gemini-4-neon', { primaryOnly: true })).toEqual(['gemini::gemini-4-neon'])
+
+    const failed = await listModels()
+    expect(failed).toEqual([])
+    expect(getModelDiscoveryStatus(failed)).toMatchObject({
+      discoveredProviders: [], cachedModels: complete,
+    })
+    expect(getFallbackProviders('gemini::gemini-4-neon', { primaryOnly: true })).toEqual(['gemini::gemini-4-neon'])
+  })
+
+  it('follows Anthropic cursors and admits a general model with affirmative capability data', async () => {
+    process.env.ANTHROPIC_API_KEY = 'test-claude-key'
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(reply({ data: [{ id: 'claude-sonnet-5' }], has_more: true, last_id: 'claude-sonnet-5' }))
+      .mockResolvedValueOnce(reply({ data: [{
+        id: 'claude-wordmark-fixture', type: 'model', line: 'mythos', lifecycle: 'active',
+        capabilities: { structured_outputs: { supported: true } },
+      }], has_more: false }))
+    vi.stubGlobal('fetch', fetchMock)
+    expect((await listModels()).map(row => row.model)).toEqual(['claude-sonnet-5', 'claude-wordmark-fixture'])
+    expect(new URL(fetchMock.mock.calls[1][0]).searchParams.get('after_id')).toBe('claude-sonnet-5')
+  })
+
+  it('never publishes or reuses a catalog fetched with a replaced provider key', async () => {
+    process.env.GEMINI_API_KEY = 'test-previous-key'
+    const id = 'gemini-4-neon'
+    const data = () => reply({ models: [{ name: `models/${id}`, supportedGenerationMethods: ['generateContent'] }] })
+    const pending = Promise.withResolvers()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(data()).mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(reply({ error: 'unavailable' }, 503)))
+    await listModels()
+    expect(availableProviders().find(row => row.id === 'gemini').model).toBe(id)
+    const oldRefresh = listModels()
+    process.env.GEMINI_API_KEY = 'test-replacement-key'
+    expect(availableProviders().find(row => row.id === 'gemini').model).not.toBe(id)
+    pending.resolve(data())
+    expect(await oldRefresh).toEqual([])
+    expect(getModelDiscoveryStatus(await listModels()).cachedModels || []).toEqual([])
+  })
+
+  it('keeps the last complete catalog when pagination exhausts one bounded traversal', async () => {
+    process.env.GEMINI_API_KEY = 'test-gemini-key'
+    const id = 'gemini-4-neon'
+    const record = { name: `models/${id}`, supportedGenerationMethods: ['generateContent'] }
+    const fetchMock = vi.fn(async (_url, { signal }) => reply({
+      models: [record], nextPageToken: 'page-' + fetchMock.mock.calls.length,
+    })).mockResolvedValueOnce(reply({ models: [record] }))
+    vi.stubGlobal('fetch', fetchMock)
+    const verified = await listModels()
+    const capped = await listModels()
+    expect(capped).toEqual([])
+    expect(getModelDiscoveryStatus(capped)).toMatchObject({ discoveredProviders: [], cachedModels: verified })
+    const traversal = fetchMock.mock.calls.slice(1)
+    expect(traversal).toHaveLength(5)
+    expect(new Set(traversal.map(([, opts]) => opts.signal)).size).toBe(1)
+  })
+
+  it('can refresh a verified-empty catalog once the opportunistic refresh interval expires', async () => {
+    process.env.GROQ_API_KEY = 'test-groq-key'
+    const now = vi.spyOn(Date, 'now').mockReturnValue(100)
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(reply({ data: [] }))
+      .mockResolvedValueOnce(reply({ data: [{ id: 'openai/gpt-oss-120b' }] }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubEnv('NODE_ENV', 'production')
+    try {
+      await listModels()
+      expect(() => assertProviderConfigured()).toThrow()
+      expect(fetchMock).toHaveBeenCalledOnce()
+
+      now.mockReturnValue(100 + 15 * 60_000)
+      expect(() => assertProviderConfigured()).toThrow()
+      await new Promise(resolve => setImmediate(resolve))
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(availableProviders()).toContainEqual(expect.objectContaining({ id: 'groq' }))
+    } finally {
+      now.mockRestore()
+      vi.unstubAllEnvs()
+    }
   })
 
   it('quarantines only the rejected model and uses one alternative on the same key immediately', async () => {

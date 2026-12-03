@@ -7,31 +7,14 @@ import { interviewerTurn, evaluateSolo, generateHint, analyzeScreen, streamHint 
 import { findJobs } from './jobs.js'
 import { atsScore, tailorResume, referralMessage, resumeLatex } from './career.js'
 import { archRuntimeSummary, recordArchMetric, reasoningPolicy as defaultReasoningPolicy } from '../../backend/src/arch.js'
-import { isQuotaExhausted, isRateLimit, isTransient } from '../../shared/llm-errors.js'
-import { withRequestTrace, currentRequestTrace } from './traceContext.js'
+import { applyArchReasoningPolicy, isProviderFailureError, OPERATION_BY_PATH } from './routePolicy.js'
+import { errorPayload, setRetryAfterHeader } from './http.js'
+import { withRequestTrace, currentRequestTrace, emitRequestDiagnostic, attemptedManagedTextCompletion, attemptedManagedCompletion } from './traceContext.js'
 
-export function isProviderFailureError(e, { closed = false, signal = null } = {}) {
-  if (closed || signal?.aborted || e?.name === 'AbortError' || e?.message === 'client_disconnected') return false
-  if (['output_truncated','code_missing','code_unfinished'].includes(e?.code)) return false
-  if (e?.code === 'SCREEN_EMPTY' || e?.status === 400 || e?.statusCode === 400) return false
-  const status = Number(e?.status ?? e?.statusCode ?? 0)
-  if (status === 401 || status === 402 || status === 403 || status === 408 || status === 429 || status >= 500) return true
-  return isQuotaExhausted(e) || isRateLimit(e) || isTransient(e)
-}
+export { applyArchReasoningPolicy, isProviderFailureError, OPERATION_BY_PATH } from './routePolicy.js'
 
-function errorPayload(error) {
-  const payload = { error: error?.message || 'The request failed.' }
-  if (error?.code || error?.kind) payload.code = error.code || error.kind
-  const retryAfterMs = Number(error?.retryAfterMs)
-  if (Number.isFinite(retryAfterMs) && retryAfterMs > 0) payload.retryAfterMs = Math.ceil(retryAfterMs)
-  return payload
-}
-
-function setRetryAfterHeader(res, error) {
-  const retryAfterMs = Number(error?.retryAfterMs)
-  if (Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
-    res.setHeader('Retry-After', String(Math.max(1, Math.ceil(retryAfterMs / 1000))))
-  }
+function responseClosed(res) {
+  return res.destroyed || res.writableEnded
 }
 
 export const API_ROUTE_CONTRACT = [
@@ -50,40 +33,21 @@ export const LOCAL_ONLY_API_ROUTE_CONTRACT = [
   { method: 'POST', path: '/api/providers/test' },
 ]
 
-export const OPERATION_BY_PATH = {
-  '/api/interview': 'interview',
-  '/api/hint': 'hint',
-  '/api/hint-stream': 'hint',
-  '/api/evaluate': 'evaluate',
-  '/api/report': 'evaluate',
-  '/api/analyze-screen': 'screen',
-  '/api/jobs': 'career',
-  '/api/ats-score': 'career',
-  '/api/tailor-resume': 'career',
-  '/api/referral': 'career',
-  '/api/resume-latex': 'career',
-}
-const STRATEGY_BY_LANE = { fast: 'fast', balanced: 'balanced', strong: 'quality', vision: 'quality' }
-
-export function applyArchReasoningPolicy(path, raw = {}, resolveReasoningPolicy = defaultReasoningPolicy) {
-  const body = { ...(raw || {}) }
-  if (!resolveReasoningPolicy) return body
-  const policy = resolveReasoningPolicy(OPERATION_BY_PATH[path] || 'default', { adaptive: true })
-  if (!policy) return body
-  body.archPolicy = {
-    lane: policy.lane,
-    noDoubleRetry: policy.noDoubleRetry === true,
-    ...(policy.adaptivePromotion ? { adaptivePromotion: policy.adaptivePromotion } : {}),
-  }
-  const strategy = STRATEGY_BY_LANE[policy.lane]
-  if (strategy && !body.profile?.modelStrategy) body.profile = { ...(body.profile || {}), modelStrategy: strategy }
-  return body
-}
-
 export function registerApiRoutes(app, opts = {}) {
   // Preserve renderer -> API -> provider correlation for every Express route.
   // The provider's AsyncLocalStorage stays isolated across concurrent requests.
-  app.use('/api', (req, _res, next) => withRequestTrace(req, next))
+  app.use('/api', (req, res, next) => withRequestTrace(req, () => {
+    if (opts.enableLifecycleDiagnostics) {
+      const trace = currentRequestTrace()
+      const startedAt = performance.now()
+      emitRequestDiagnostic('service', 'request_received')
+      const finish = (event, status) => emitRequestDiagnostic('service', event,
+        { requestId: trace.requestId, status, durationMs: Math.round(performance.now() - startedAt) })
+      res.once('finish', () => finish('response_finished', res.statusCode))
+      res.once('close', () => { if (!res.writableFinished) finish('response_disconnected') })
+    }
+    return next()
+  }))
   const guard = opts.auth ? [].concat(opts.auth) : []
   const guardLight = opts.authLight ? [].concat(opts.authLight) : guard
   // STT quota enforcement is injected by the server (round-5/6 review): the Express
@@ -107,7 +71,15 @@ export function registerApiRoutes(app, opts = {}) {
 
   const bodyWithPolicy = (path, raw = {}) => applyArchReasoningPolicy(path, raw, resolveReasoningPolicy)
 
-  app.get('/api/providers', ...guardLight, (req, res) => res.json({ providers: availableProviders(), allProviders: allProviders(), routing: describeAutomaticRouting(), deepgram: deepgramConfigured(), search: searchConfigured() }))
+  app.get('/api/providers', ...guardLight, (req, res) => {
+    const providers = {
+      providers: availableProviders(), allProviders: allProviders(), routing: describeAutomaticRouting(),
+      deepgram: deepgramConfigured(), search: searchConfigured(),
+    }
+    const managedTextRouting = opts.describeManagedTextRouting?.()
+    if (managedTextRouting) providers.managedTextRouting = managedTextRouting
+    res.json(providers)
+  })
   if (opts.enableLocalProviderTest === true) {
     app.post('/api/providers/test', ...guardLight, async (req, res) => {
       try {
@@ -122,7 +94,7 @@ export function registerApiRoutes(app, opts = {}) {
     })
   }
   app.get('/api/models', ...guardLight, async (req, res) => {
-    try { const models = await listModels(); res.json({ models, ...getModelDiscoveryStatus() }) }
+    try { const models = await listModels(); res.json({ models, ...getModelDiscoveryStatus(models) }) }
     catch (e) { console.error('[api] GET /api/models:', e.message); res.json({ models: [], discoveredProviders: [] }) }
   })
   app.get('/api/arch', ...guardLight, (req, res) => {
@@ -166,39 +138,67 @@ export function registerApiRoutes(app, opts = {}) {
   // Embeddings consume a provider request too. Managed deployments use the full guard so document
   // indexing/retrieval cannot become an unlimited paid-provider side channel.
   app.post('/api/embed', ...guard, async (req, res) => {
+    const controller = new AbortController()
+    const { signal } = controller
+    const abort = () => controller.abort()
+    if (res.destroyed) abort()
+    else res.once('close', abort)
+    const release = () => runMeter(onLlmFailure, req, '/api/embed', 'release')
     try {
       const raw = (req.body || {}).input
       const input = (Array.isArray(raw) ? raw : [raw]).filter(Boolean)
-      if (input.length > 64) return res.status(413).json({ error: 'Too many embedding inputs in one request.' })
-      const vectors = await embed(input)
-      await runMeter(onLlm, req, '/api/embed', 'consume')
-      res.json({
+      if (input.length > 64) {
+        await release()
+        if (!signal.aborted) res.status(413).json({ error: 'Too many embedding inputs in one request.' })
+        return
+      }
+      let vectors
+      try {
+        vectors = await embed(input, { signal })
+      } catch (e) {
+        await release()
+        if (signal.aborted) return
+        report(e); setRetryAfterHeader(res, e); res.status(e.status || 500).json(errorPayload(e))
+        return
+      }
+      if (vectors.length) await runMeter(onLlm, req, '/api/embed', 'consume')
+      else await release()
+      if (!signal.aborted) res.json({
         vectors,
         provider: vectors?.provider || null,
         model: vectors?.model || null,
         embeddingModel: vectors?.embeddingModel || null,
       })
-    } catch (e) {
-      await runMeter(onLlmFailure, req, '/api/embed', 'release')
-      report(e); setRetryAfterHeader(res, e); res.status(e.status || 500).json(errorPayload(e))
+    } finally {
+      res.removeListener('close', abort)
     }
   })
 
   const post = (path, fn, key) => app.post(path, ...guard, async (req, res) => {
+    if (responseClosed(res)) {
+      await runMeter(onLlmFailure, req, path, 'release')
+      return
+    }
     const startedAt = Date.now()
     const ac = new AbortController()
     let closed = false
+    let reservationSettled = false
     res.on('close', () => { closed = true; try { ac.abort(new Error('client_disconnected')) } catch {} })
     try {
       const out = await fn({ ...bodyWithPolicy(path, req.body || {}), signal: ac.signal })
       // Operation-scoped latency: adaptive routing must see THIS operation's p95,
       // not a global bucket contaminated by unrelated slow operations.
       recordArchMetric(`turn_latency_ms:${OPERATION_BY_PATH[path] || 'default'}`, Date.now() - startedAt)
+      reservationSettled = true
       await runMeter(onLlm, req, path, 'consume')
-      if (!closed) res.json(key ? { [key]: out } : out)
+      if (!closed && !responseClosed(res)) res.json(key ? { [key]: out } : out)
     } catch (e) {
-      await runMeter(onLlmFailure, req, path, 'release')
-      if (closed || ac.signal.aborted || e?.name === 'AbortError') return
+      // The provider may have received the request before cancellation or invalid output.
+      if (!reservationSettled) {
+        if (attemptedManagedCompletion()) await runMeter(onLlm, req, path, 'consume')
+        else await runMeter(onLlmFailure, req, path, 'release')
+      }
+      if (closed || responseClosed(res) || ac.signal.aborted || e?.name === 'AbortError') return
       if (isProviderFailureError(e, { closed, signal: ac.signal })) {
         recordArchMetric('provider_failure_count', 1)
       }
@@ -212,29 +212,7 @@ export function registerApiRoutes(app, opts = {}) {
   post('/api/interview', interviewerTurn, 'turn')
   post('/api/evaluate', evaluateSolo, 'report')
   post('/api/hint', generateHint, 'hint')
-
-  app.post('/api/analyze-screen', ...guard, async (req, res) => {
-    const startedAt = Date.now()
-    const ac = new AbortController()
-    let closed = false
-    res.on('close', () => { closed = true; try { ac.abort() } catch {} })
-    try {
-      const out = await analyzeScreen({ ...bodyWithPolicy('/api/analyze-screen', req.body || {}), signal: ac.signal })
-      recordArchMetric('turn_latency_ms:screen', Date.now() - startedAt)
-      await runMeter(onLlm, req, '/api/analyze-screen', 'consume')
-      if (!ac.signal.aborted) res.json({ analysis: out })
-    } catch (e) {
-      await runMeter(onLlmFailure, req, '/api/analyze-screen', 'release')
-      if (closed || ac.signal.aborted || e?.name === 'AbortError') return
-      if (isProviderFailureError(e, { closed, signal: ac.signal })) {
-        recordArchMetric('provider_failure_count', 1)
-      }
-      report(e)
-      console.error(`[api] POST /api/analyze-screen → ${e.status || 500}: ${e.message}`)
-      setRetryAfterHeader(res, e); res.status(e.status || 500).json(errorPayload(e))
-    }
-  })
-
+  post('/api/analyze-screen', analyzeScreen, 'analysis')
   post('/api/jobs', findJobs)
   post('/api/ats-score', atsScore)
   post('/api/tailor-resume', tailorResume)
@@ -258,17 +236,12 @@ export function registerApiRoutes(app, opts = {}) {
 // the request never reached a provider.
 export async function streamHintOverSse(req, res, body, { onConsume = null, onRelease = null, report = () => {} } = {}) {
   const startedAt = Date.now()
-  res.setHeader('Content-Type', 'text/event-stream')
-  res.setHeader('Cache-Control', 'no-cache, no-transform')
-  res.setHeader('Connection', 'keep-alive')
-  res.flushHeaders?.()
   let closed = false
   let providerStarted = false
   let emittedToken = false
   let reservationSettled = false
   const ac = new AbortController()
-  res.on('close', () => { closed = true; try { ac.abort() } catch {} })
-  const ended = () => closed || res.writableEnded
+  const ended = () => closed || responseClosed(res)
   const send = (event, data) => { if (!ended()) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`) }
   const settleReservation = async (fn, kind) => {
     if (reservationSettled) return
@@ -279,6 +252,16 @@ export async function streamHintOverSse(req, res, body, { onConsume = null, onRe
   }
   const consumeReservation = () => settleReservation(onConsume, 'consume')
   const releaseReservation = () => settleReservation(onRelease, 'release')
+
+  if (ended()) {
+    await releaseReservation()
+    return
+  }
+  res.on('close', () => { closed = true; try { ac.abort() } catch {} })
+  res.setHeader('Content-Type', 'text/event-stream')
+  res.setHeader('Cache-Control', 'no-cache, no-transform')
+  res.setHeader('Connection', 'keep-alive')
+  res.flushHeaders?.()
 
   try {
     const out = await streamHint(body, {
@@ -299,7 +282,7 @@ export async function streamHintOverSse(req, res, body, { onConsume = null, onRe
       signal: ac.signal,
     })
     recordArchMetric('turn_latency_ms:hint', Date.now() - startedAt)
-    if (out?.skipped) await releaseReservation()
+    if (out?.skipped && !attemptedManagedTextCompletion()) await releaseReservation()
     else await consumeReservation()
     if (out?.emptyOutput) {
       recordArchMetric('empty_output_count', 1)

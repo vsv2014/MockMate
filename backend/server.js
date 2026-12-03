@@ -11,7 +11,7 @@ import { initStore, storeMode, storeReady, closeStore, store, currentPeriod } fr
 import authRoutes from './src/routes/auth.js'
 import meRoutes from './src/routes/me.js'
 import { requireAuth } from './src/middleware/auth.js'
-import { checkCap, reserveSttLease, recordLlm, releaseLlm, enforceManagedModelPolicy } from './src/middleware/meter.js'
+import { checkCap, reserveSttLease, recordLlm, releaseLlm, enforceManagedModelPolicy, describeManagedTextRouting } from './src/middleware/meter.js'
 import { registerApiRoutes } from '../api/_lib/apiRoutes.js'
 import billingRoutes, { stripeWebhook } from './src/routes/billing.js'
 import { assertHostedConfig, envFlag, isPublicBind, parseCorsOrigins } from './src/hostedConfig.js'
@@ -124,6 +124,7 @@ app.use('/billing', billingRoutes)
 registerApiRoutes(app, {
   auth: [requireAuth, checkCap, enforceManagedModelPolicy],
   authLight: [requireAuth],
+  ...(hostedConfig?.hosted && process.env.MONGO_URI ? { describeManagedTextRouting } : {}),
   // Managed STT quota enforcement (round-5/6 review): the streaming lease is
   // reserved ATOMICALLY before the Deepgram grant is minted (no concurrent overrun,
   // no unmetered grants), and released again if minting fails. /transcribe keeps

@@ -1,6 +1,46 @@
 # Validation status
 
-## v1.6.9 unsigned Personal Preview (2026-11-09; Live transcript/scoring status)
+## December 2, 2026 review
+
+### Published GitHub release
+
+The latest published prerelease recorded in this review was `personal-v1.6.15-1`, published at 02:24:39 UTC on November 11, 2026 from `c705c0d`. The listing contained three assets. [Published Personal Preview](https://github.com/vsv2014/MockMate/releases/tag/personal-v1.6.15-1)
+
+- `MockMate-Personal-Preview-1.6.15-personal.1-UNSIGNED.exe`
+- `PERSONAL-PREVIEW-NOTICE.txt`
+- `SHA256SUMS.txt`
+
+GitHub’s Latest release endpoint returned `v1.6.0` with zero assets. The source manifest version is `1.6.15`. Later on December 2, #174 and #175 merged into `main` at `3a2e831`, leaving zero open PRs at the check. [GitHub Latest release API](https://api.github.com/repos/vsv2014/MockMate/releases/latest) · [Post-merge PR record](../PR_REVIEW_SEQUENCE_2026-12-02.md)
+
+### Local follow-up candidate 17ade6d
+
+The local follow-up passed 1,447 tests, eight API smoke checks, the production build and platform verification. Chromium with mocked services preserved Kit edits through Ready Room and verified that a Solo retry reused the original answer before feedback was saved and reopened. `npm run doctor` was blocked by the Linux workspace sandbox. Native and real-provider acceptance remain open. [Exact cases and remaining gaps](../LIFECYCLE_BUG_HUNT_2026-12-02.md#post-merge-feature-and-architecture-audit)
+
+### Local candidate f7f9b30
+
+| Check | Status | Observed evidence and limits |
+| --- | --- | --- |
+| Automated suite and build | Local pass | 1,425 tests across 164 files, eight API smoke checks, the Vite production build and output check, platform verification and the Personal Preview contract passed. The root production dependency audit reported zero vulnerabilities in this run. |
+| Workspace UI | Mocked pass | Chromium with mocked services exercised Kit → Solo → saved History after reload, Settings actions, and Live setup through Notes. |
+| SQLite in portable ASAR | Node-mode fixture pass | Electron 44 in Node mode loaded the shared scoring policy through the SQLite worker. The fixture verified stale transcript rejection and persistence. |
+| Mobile beta source | Local pass | TypeScript, eight domain tests, iOS/Android offline Expo exports, and 19 mocked hosted config, upload and transcription tests passed. Signed build and device acceptance remain open. [Mobile verification](../MOBILE_BETA.md#run-source-checks) |
+| Electron GUI bootstrap | Blocked locally | `npm run doctor` stopped because the Linux workspace could not use Chromium’s SUID sandbox helper. |
+| Packaged Live dry-run record | Open | `npm run check:dry-run` warned that `docs/evidence/v1.6.15.md` was missing. Running with `MOCKMATE_REQUIRE_DRY_RUN=1` correctly failed on the missing record. |
+| Physical Windows and macOS acceptance | Open | Run the applicable native audio and permissions checks, multi-monitor overlay and capture checks, session/History workflows and meeting share previews on exact packaged builds. |
+| Signed installer and updater | Open | Verify Authenticode and publisher trust for the exact Windows package. Record clean install, upgrade, rollback and retention from a prior trusted signed build. Native macOS package and notarization evidence also remains open. |
+| Real provider, connector and Managed acceptance | Open | Exercise authorized real provider streaming, vision and connector account flows. If configured for release, validate hosted HTTPS/WSS, quota, and usage reconciliation. |
+
+The local evidence supports review and test-artifact planning. Production readiness remains open pending the physical, signing and applicable hosted gates. [Candidate review](../PR_REVIEW_SEQUENCE_2026-12-02.md) · [Release guide](../RELEASE.md) · [Release checklist](../RELEASE_CHECKLIST.md)
+
+## Historical version evidence
+
+The records below apply to their named versions and commits. Their findings and CI runs are retained for regression comparisons.
+
+### v1.6.10 unsigned preview preparation
+
+The earlier release guide recorded passing Linux and Windows CI for the provider-readiness and stream-recovery change at `c05e37c`. The local `v1.6.10` tag points to the unsigned preview preparation at `1b49454`. Physical Windows audio, quota and streaming, screenshot vision, and 90-minute endurance remained open in this record. [PR #134](https://github.com/vsv2014/MockMate/pull/134) · [PR #135](https://github.com/vsv2014/MockMate/pull/135)
+
+### v1.6.9 unsigned Personal Preview (2026-11-09; Live transcript/scoring status)
 
 **Evidence is version-specific. This is NOT physical device certification.**
 
@@ -12,7 +52,7 @@
 - **Unresolved other findings:** five `VISION_UNAVAILABLE` screenshot requests [#130](https://github.com/vsv2014/MockMate/issues/130); nine preflight `/api/hint` HTTP 502 [#132](https://github.com/vsv2014/MockMate/issues/132). Future explicit opt-in two-source candidate scoring is [#131](https://github.com/vsv2014/MockMate/issues/131). None is claimed fixed by v1.6.9.
 
 
-## v1.6.8 unsigned Personal Preview (2026-11-09; Ready Room fixes)
+### v1.6.8 unsigned Personal Preview (2026-11-09; Ready Room fixes)
 
 **Evidence is commit- and version-specific. This is NOT a physically certified release.**
 
@@ -24,7 +64,7 @@
 - **Follow-up:** [#125 desktop-wide typography audit](https://github.com/vsv2014/MockMate/issues/125) tracks similar potential clipping in Jobs, Resume Studio, Settings, Solo and Duo.
 
 
-## v1.6.5 unsigned personal preview (2026-10-13, v1.6.4 hotfix)
+### v1.6.5 unsigned personal preview (2026-10-13, v1.6.4 hotfix)
 
 **Evidence is version- and commit-specific. Do not infer a physical PASS from unit tests, code review or an unsigned CI installer.**
 
@@ -50,7 +90,7 @@
   - the Gate 0 session (`docs/EVALS.md`)
 - **Production readiness:** **NOT CERTIFIED.**
 
-## v1.6.3 unsigned personal preview (2026-10-13)
+### v1.6.3 unsigned personal preview (2026-10-13)
 
 **Evidence is version- and commit-specific. Do not infer a physical PASS from unit tests, code review or an unsigned CI installer.**
 
@@ -71,7 +111,7 @@
   - the Gate 0 session (`docs/EVALS.md`)
 - **Production readiness:** **NOT CERTIFIED.**
 
-## v1.6.0 release candidate (historical)
+### v1.6.0 release candidate (historical)
 
 
 **As of 2026-10-11. Evidence is version- and commit-specific; do not infer a physical PASS from unit tests, code review, or an unsigned CI installer.**
@@ -108,6 +148,6 @@
 | macOS/Linux public installers | NOT IN CURRENT RELEASE WORKFLOW | Public workflow builds signed Windows NSIS only; do not claim macOS DMG or Linux AppImage publication. |
 | Release freeze | OPEN | Candidate is unmerged and untagged. Complete all checklist/evidence gates on reviewed `main` before creating a v1.6.0 tag or publishing. |
 
-**Release decision: BLOCKED pending physical Windows checks and trusted signing, plus hosted WSS/Mongo/Deepgram reconciliation if Managed AI is shipped. CI passes but does not satisfy these production gates.**
+**Historical v1.6.0 decision.** Physical Windows checks, trusted signing and any applicable hosted WSS/Mongo/Deepgram reconciliation remained open.
 
 Evidence templates: [Live dry run](LIVE_DRY_RUN_TEMPLATE.md), [Live audit](LIVE_BUG_AUDIT.md), [release checklist](../RELEASE_CHECKLIST.md), [screen-share matrix](../STEALTH_BROWSER_MATRIX.md).

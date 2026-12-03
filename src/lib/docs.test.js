@@ -6,7 +6,7 @@ import {
   getSelectedDocIds, getKitSelectedDocIds, setDocSelected, setKitDocSelected,
   setDocType, setKitDocType, filterDocsForRetrieve, DOC_TYPES,
   sampleChunksForIndex, retrieveContext, canReuseSpeculativeRag,
-  documentIndexStatus, prepareDocumentIndex,
+  documentIndexStatus, prepareDocumentIndex, warmDocs,
 } from './docs.js'
 
 const store = new Map()
@@ -269,6 +269,60 @@ describe('RAG privacy race: delete/replace while embed in flight (blast-radius B
   const okEmbedResponse = input => ({
     ok: true,
     json: async () => ({ vectors: input.map(() => [1, 0]), embeddingModel: 'openai:text-embedding-3-small' }),
+  })
+
+  it('excludes unselected imports from retrieval and warming even with a saved ID', async () => {
+    const doc = addDoc({ name: 'Reviewed architecture notes', type: 'knowledge',
+      text: 'Architecture deployment documentation with a rollout checklist.', source: 'reviewed-import', selected: false })
+    apiFetchMock.mockImplementation(async (_path, options) => okEmbedResponse(JSON.parse(options.body).input))
+
+    expect(await retrieveContext('Architecture deployment', { minScore: 0 })).toBe('')
+    expect(await retrieveContext('Architecture deployment', { docIds: [doc.id], minScore: 0 })).toBe('')
+    warmDocs([doc.id])
+    expect(apiFetchMock).not.toHaveBeenCalled()
+    expect((await prepareDocumentIndex(doc.id)).state).toBe('ready')
+  })
+
+  it('checks the current selection again before sending document text to the embedder', async () => {
+    const doc = addDoc({ name: 'Approved notes', type: 'knowledge', text: 'Deployment and database migration.' })
+    let finishQuery
+    apiFetchMock.mockImplementation(async (_path, options) => okEmbedResponse(JSON.parse(options.body).input))
+    apiFetchMock.mockImplementationOnce(() => new Promise(resolve => { finishQuery = resolve }))
+
+    const result = retrieveContext('Database migration', { docIds: [doc.id], minScore: 0 })
+    setDocSelected(doc.id, false)
+    finishQuery(okEmbedResponse(['Database migration']))
+
+    expect(await result).toBe('')
+    expect(apiFetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not send a later document that becomes unselected during an earlier document index', async () => {
+    const first = addDoc({ name: 'First notes', type: 'knowledge', text: 'Initial deployment plan.' })
+    const second = addDoc({ name: 'Second notes', type: 'knowledge', text: 'Release incident analysis.' })
+    let finishFirstDocument
+    apiFetchMock.mockImplementation(async (_path, options) => okEmbedResponse(JSON.parse(options.body).input))
+    apiFetchMock.mockImplementationOnce(async () => okEmbedResponse(['Deployment review']))
+    apiFetchMock.mockImplementationOnce(() => new Promise(resolve => { finishFirstDocument = resolve }))
+    const result = retrieveContext('Deployment review', { docIds: [first.id, second.id], minScore: 0 })
+    await vi.waitFor(() => expect(finishFirstDocument).toBeTypeOf('function'))
+    setDocSelected(second.id, false)
+    finishFirstDocument(okEmbedResponse(['Initial deployment plan.']))
+    expect(await result).toContain('First notes')
+    expect(apiFetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('omits a deleted document if a provider failure triggers lexical fallback', async () => {
+    const text = 'Kubernetes deployment rollback uses revision history.'
+    const doc = addDoc({ name: 'Deployment notes', type: 'knowledge', text })
+    let failQuery
+    apiFetchMock.mockImplementationOnce(() => new Promise((_resolve, reject) => { failQuery = reject }))
+
+    const result = retrieveContext('Kubernetes deployment rollback', { docIds: [doc.id], minScore: 0 })
+    removeDoc(doc.id)
+    failQuery(new Error('Embedding unavailable'))
+
+    expect(await result).toBe('')
   })
 
   it('never resurrects persisted chunk text after removeDoc (stale embed resolves late)', async () => {

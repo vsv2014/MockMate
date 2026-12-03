@@ -22,6 +22,29 @@ function fakeService() {
   return child
 }
 
+function applyKeysHarness({ ensurePortFree = vi.fn(async () => {}), stopServiceAndWait = vi.fn(async () => ({ type: 'exited' })) } = {}) {
+  const child = fakeService()
+  const dependencies = {
+    path, isProd: false, quitDrainStarted: false, setupWindow: null,
+    diagnostics: null, DEV_URL: 'http://localhost:5174', PROD_URL: 'http://localhost:3002',
+    attachRequiredServiceLifecycle, ensurePortFree, stopServiceAndWait,
+    makeOwnedLoopbackProbe: () => () => false,
+    fork: vi.fn(() => child), diag: vi.fn(), loadEnv: vi.fn(),
+    app: { getAppPath: () => root, quit: vi.fn() }, dialog: { showErrorBox: vi.fn() },
+    mainWindow: { isDestroyed: () => false, loadURL: vi.fn(), webContents: { reload: vi.fn() } },
+  }
+  const serviceSource = main.slice(main.indexOf('function startLocalService('), main.indexOf('// Persistent per-install JWT secret'))
+  const applyKeysSource = main.slice(main.indexOf('// Apply freshly-saved keys'), main.indexOf('// Kept for compatibility; no longer used by the setup flow.'))
+  const compile = new Function(...Object.keys(dependencies), `
+    let apiServer = {}, handler
+    const ipcMain = { handle(_name, next) { handler = next } }
+    ${serviceSource}
+    ${applyKeysSource}
+    return { apply: handler, beginShutdown() { quitDrainStarted = true } }
+  `)
+  return { ...dependencies, child, ...compile(...Object.values(dependencies)) }
+}
+
 describe('packaged desktop service startup', () => {
   it('uses Electron utility processes instead of respawning MockMate.exe', () => {
     expect(main).toContain('utilityProcess.fork(modulePath')
@@ -98,5 +121,63 @@ describe('packaged desktop service startup', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('acknowledges changed keys only after the replacement responds, keeping the renderer mounted', async () => {
+    const h = applyKeysHarness()
+    let acknowledged = false
+    const pending = h.apply().then(result => { acknowledged = true; return result })
+    await new Promise(setImmediate)
+    expect(h.fork).toHaveBeenCalledOnce()
+    const acknowledgedTooEarly = acknowledged
+    h.child.emit('message', { type: 'ready' })
+
+    await expect(pending).resolves.toEqual({ ok: true })
+    expect(acknowledgedTooEarly).toBe(false)
+    expect(h.mainWindow.loadURL).not.toHaveBeenCalled()
+    expect(h.mainWindow.webContents.reload).not.toHaveBeenCalled()
+  })
+
+  it('returns a recoverable start error to the key form if the replacement cannot bind', async () => {
+    const ensurePortFree = vi.fn(async () => {}).mockRejectedValueOnce(
+      Object.assign(new Error('API port is occupied'), { code: 'EADDRINUSE' }),
+    )
+    const h = applyKeysHarness({ ensurePortFree })
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const result = await h.apply()
+      await new Promise(setImmediate)
+      expect(result).toEqual({ ok: false, error: 'API port is occupied' })
+      expect(h.fork).not.toHaveBeenCalled()
+      expect(h.app.quit).not.toHaveBeenCalled()
+
+      const retried = h.apply()
+      await new Promise(setImmediate)
+      expect(h.fork).toHaveBeenCalledOnce()
+      h.child.emit('message', { type: 'ready' })
+      await expect(retried).resolves.toEqual({ ok: true })
+    } finally { errorLog.mockRestore() }
+  })
+
+  it('settles without spawning a replacement when shutdown begins during its port check', async () => {
+    const probing = Promise.withResolvers()
+    const h = applyKeysHarness({ ensurePortFree: vi.fn(() => probing.promise) })
+    const pending = h.apply()
+    await new Promise(setImmediate)
+    expect(h.ensurePortFree).toHaveBeenCalledOnce()
+    h.beginShutdown()
+    probing.resolve()
+
+    await expect(pending).resolves.toEqual({ ok: false, error: 'MockMate is closing.' })
+    expect(h.fork).not.toHaveBeenCalled()
+  })
+
+  it('does not probe or spawn a replacement while the previous service may still own the port', async () => {
+    const h = applyKeysHarness({ stopServiceAndWait: vi.fn(async () => ({ type: 'timeout' })) })
+
+    await expect(h.apply()).resolves.toMatchObject({ ok: false, error: expect.stringMatching(/did not stop cleanly/) })
+    expect(h.ensurePortFree).not.toHaveBeenCalled()
+    expect(h.fork).not.toHaveBeenCalled()
+    expect(h.app.quit).not.toHaveBeenCalled()
   })
 })

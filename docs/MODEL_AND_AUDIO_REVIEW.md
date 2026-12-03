@@ -1,6 +1,8 @@
-# Model routing and Live audio review
+# Model routing and Live audio review for v1.6.2–v1.6.3
 
-## Implemented
+This October 2026 review records the routing, audio, and desktop changes in `b4941e2` and `9785c95`. Its model recommendations, token budgets, endpoint timings, and cost estimates apply to that review. See the [architecture map](ARCHITECTURE.md) for the current implementation, the [model registry](../shared/modelRegistry.js) and [model lifecycle policy](../shared/currentModels.js) for source defaults, and the [validation status](evidence/VALIDATION_STATUS.md) and [Live acceptance protocol](LIVE_60_MIN_ACCEPTANCE.md) for testing.
+
+## Implementation reviewed
 
 - Provider defaults, environment override precedence, model priorities, embedding defaults and compact-picker scores live in `shared/modelRegistry.js`. `shared/currentModels.js` applies lifecycle and capability policy. ARCH continues to select operation lanes; `api/_lib/core.js` owns execution and recovery.
 - Live discovery can admit newer compatible chat generations without adding them to the compact picker. Provider-published deprecation and retirement flags still exclude them. Unfamiliar endpoints require compatible family/capability evidence; they are not assumed to support vision.
@@ -9,7 +11,7 @@
 - Microphone mode requires explicit Answer this. Inferred speaker identity cannot authorize automatic question generation, revision or refinement. System playback retains automatic questions.
 - Deepgram uses supported streaming `diarize_model=v1`; managed gateway validation rejects conflicting, duplicate and batch-only values.
 
-## Verification and remaining device checks
+## Verification and device checks recorded in the review
 
 Automated tests use mocked providers; no user keys were available for a real AI request. Build and platform dependency checks are local checks, not a signed installer or desktop validation.
 
@@ -71,9 +73,9 @@ Streamed (`/api/hint-stream`, `streamHint`) and blocking (`/api/hint`, `generate
 
 Compared with the previous streaming caps, strong-tier and coach-mode requests rose from 900/650/1,100; simple answer-mode caps are unchanged. Blocking requests previously used 700 (simple) or 900 (strong/coach) regardless of the concise setting, and 1,100 for detailed. They now follow the table: blocking concise simple answers drop from 700 to 380 tokens inside the JSON envelope, while strong-tier and coach-mode blocking caps rise to 1,800–2,400. The concise directive limits simple answers to the direct answer plus at most two sentences, but requires complete code or architecture and the essential trade-offs for coding/design. Definition answers start with what the term means, then give a concrete example.
 
-## Personal BYOK recommendation and cost estimate
+## Historical BYOK recommendation and cost estimate
 
-Checked 2026-10-13 for one occasional personal user. This is a recommendation and an estimate, not a bill or spending authorization; it does not change the provider registry or enable billing.
+The review estimated costs on 2026-10-13 for one occasional personal user. The figures below preserve the assumptions and pricing used in that estimate. Current model availability, provider rates, and data-handling terms require fresh verification against the provider sources cited below.
 
 **Recommendation.** Keep direct BYOK with the user's own Gemini and Deepgram keys. Do not add managed hosting or require any other paid account; other AI providers stay optional. Use a billing-enabled (paid-tier) Gemini project, because MockMate sends the resume, job description and interview transcript with each request. Google uses free-tier content to improve its products and does not use paid-tier content that way, but it still logs paid-tier prompts and responses for a limited period for abuse monitoring, so the paid tier is not zero data retention. Screenshot solving must keep a vision-capable route; Gemini provides one. New Deepgram pay-as-you-go accounts start with a $200 credit and need no card, which covers the usage below many times over.
 
@@ -95,7 +97,7 @@ Measured input per request (system prompt plus user message) used a synthetic �
 
 Retrieved documents, web results and screen context add to these figures.
 
-| Item (four 90-minute sessions) | Promotional rates (today) | Regular rates |
+| Item (four 90-minute sessions) | Promotional rates checked 2026-10-13 | Regular rates used in the estimate |
 |---|---|---|
 | LLM, every request priced at Gemini 3.8 Flash (upper bound for Gemini-only routing) | $0.78 | $1.55 |
 | STT: Nova-3 streaming + diarization + keyterm prompting | $2.92 | $3.96 |
@@ -112,10 +114,10 @@ Rates used:
 
 Sensitivities:
 
-- Gemini-only routing sends simple questions to Flash-Lite, so the LLM line above is an upper bound. If 30% of requests are strong-tier, it is ≈ $0.49 at today's rates and ≈ $0.72 from 2027.
-- With an Anthropic key and the same 30% strong-tier share, those requests move to Claude Sonnet 5.5 and the LLM line becomes ≈ $0.87: about $0.39 more than Gemini-only routing today, or $0.16 more from 2027. Token counts are not portable between providers; Anthropic notes that its 4.7-and-later models produce about 30% more tokens for the same text than its previous tokenizer, which would put this case near $1.06.
+- Gemini-only routing sends simple questions to Flash-Lite, so the LLM line above is an upper bound. If 30% of requests are strong-tier, the estimate is ≈ $0.49 at the October promotional rates and ≈ $0.72 at the regular rates used for 2027.
+- With an Anthropic key and the same 30% strong-tier share, those requests move to Claude Sonnet 5.5 and the estimated LLM cost is ≈ $0.87, about $0.39 more than Gemini-only routing at the October rates or $0.16 more at the 2027 rates used in the estimate. Token counts differ across providers. Anthropic noted that its 4.7-and-later models produce about 30% more tokens for the same text than its previous tokenizer, which would put this case near $1.06.
 - With only an Anthropic key and the same split, quick answers use Claude Haiku 5.5 and the LLM line is ≈ $0.69, or ≈ $0.90 allowing for the larger Claude token counts.
-- The early answer start occasionally discards a request when the interviewer keeps talking. Each discard costs roughly that request's input, about $0.003 on Gemini 3.8 Flash today or $0.009 on Claude Sonnet 5.5. At one discard in five questions this adds about $0.10–$0.30 over the four sessions.
+- The early answer start occasionally discards a request when the interviewer keeps talking. Using the October rates, each discard was estimated at roughly the cost of that request's input, about $0.003 on Gemini 3.8 Flash or $0.009 on Claude Sonnet 5.5. At one discard in five questions this adds about $0.10–$0.30 over the four sessions.
 - Longer answers, retries, extra add-ons or a second simultaneous audio stream raise these totals. INR exchange rates and tax treatment are not verified here.
 - The in-app session cost gauge (`src/cost.js`) is approximate and not a billing source. It prices Claude Sonnet 5.5 and Haiku 5.5 at list price and keeps the older Sonnet 5 at a conservative $3/$15. It prices Gemini 3.8 Flash at the promotional $0.75/$3.75, so it will understate Gemini 3.8 Flash cost from 2027-01-01 unless updated.
 - Replace the assumptions with measured `inputTokens`/`outputTokens` from diagnostics after the §4b replay, and recalculate when either promotion ends.

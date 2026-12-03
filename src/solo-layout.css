@@ -1,0 +1,154 @@
+.mm-solo-setup {
+  max-inline-size: 760px;
+  margin-inline: auto;
+  padding-block-end: 20px;
+  display: grid;
+  gap: 12px;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.mm-solo-section {
+  min-inline-size: 0;
+  padding: 12px 14px;
+}
+
+.mm-solo-section-content {
+  display: grid;
+  gap: 12px;
+  min-inline-size: 0;
+  margin-block-start: 12px;
+}
+
+.mm-solo-setup-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 192px), 1fr));
+  gap: 10px;
+}
+
+.mm-solo-section > summary,
+.mm-solo-practice-options > summary {
+  cursor: pointer;
+  padding-block: 4px;
+}
+
+.mm-solo-section > summary:focus-visible,
+.mm-solo-practice-options > summary:focus-visible {
+  outline: 2px solid var(--mm-focus, #b8ddff);
+  outline-offset: 3px;
+}
+
+.mm-solo-interview {
+  container: solo-interview / inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.mm-solo-session-header,
+.mm-solo-session-meta,
+.mm-solo-session-actions,
+.mm-solo-setup-actions,
+.mm-solo-turn-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+}
+
+.mm-solo-session-context {
+  flex: 1 1 230px;
+  min-inline-size: 0;
+}
+
+.mm-solo-session-actions {
+  margin-inline-start: auto;
+}
+
+.mm-solo-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: 'composer' 'conversation';
+  gap: 12px;
+  min-inline-size: 0;
+}
+
+.mm-solo-composer {
+  grid-area: composer;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-inline-size: 0;
+}
+
+.mm-solo-practice-question {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-inline-size: 0;
+  margin-block-start: 6px;
+}
+
+.mm-solo-feedback {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-inline-size: 900px;
+  min-inline-size: 0;
+  margin-inline: auto;
+  padding-block-end: 24px;
+  overflow-wrap: anywhere;
+}
+
+.mm-solo-feedback-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mm-solo-feedback-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 12px;
+}
+
+.mm-solo-conversation {
+  grid-area: conversation;
+  min-inline-size: 0;
+  align-self: start;
+}
+
+.mm-solo-conversation-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-block-size: 0;
+  padding: 14px;
+}
+
+.mm-solo-conversation-scroll > * {
+  flex: none;
+}
+
+.mm-solo-conversation-scroll:focus-visible {
+  outline: 2px solid #14B8A6;
+  outline-offset: -2px;
+}
+
+@container solo-interview (min-width: 720px) {
+  .mm-solo-grid {
+    grid-template-columns: minmax(240px, 0.9fr) minmax(0, 1.4fr);
+    grid-template-areas: 'conversation composer';
+  }
+
+  .mm-solo-conversation-scroll {
+    max-block-size: clamp(180px, 100dvh - 210px, 620px);
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+  }
+}

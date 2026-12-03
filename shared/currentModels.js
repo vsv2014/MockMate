@@ -29,6 +29,7 @@ export function isCurrentProviderChoice(value) {
 // imply deprecation (several providers return only { id }).
 export function isActiveModelRecord(record) {
   if (!record || typeof record !== 'object') return false
+  if (record.active === false) return false
   const lifecycle = String(record.lifecycle || record.status || '').toLowerCase()
   if (['deprecated', 'retired', 'sunset', 'sunsetted', 'disabled', 'inactive'].includes(lifecycle)) return false
   if (record.deprecated === true || record.is_deprecated === true || record.retired === true || record.is_retired === true) return false
@@ -51,13 +52,33 @@ export function isModelUnavailableError(error) {
 
 // Discovery is distinct from the compact curated picker. Future generations of
 // supported chat families can recover a retired default without a new release.
-// Reject specialized/preview endpoints even if the provider lists them.
+// Persisted IDs have already passed backend discovery, but can still be retired.
+export function isEligibleDiscoveredModelId(provider, model) {
+  return typeof model === 'string' && /^[a-z0-9][a-z0-9._/-]{0,159}$/i.test(model)
+    && !isExcludedModel(provider, model)
+    && !/preview|experimental/i.test(model)
+    // Argon redirects to Carbon at Carbon rates.
+    && !(provider === 'gemini' && model.toLowerCase() === 'gemini-4-argon')
+}
+
 export function isDiscoveredChatModel(provider, model, record = {}) {
-  if (isExcludedModel(provider, model) || !isActiveModelRecord(record) || typeof model !== 'string') return false
-  if (/audio|realtime|transcrib|tts|image|embedding|moderation|search|guard|preview|experimental|live|omni|dall|whisper/i.test(model)) return false
+  if (!isEligibleDiscoveredModelId(provider, model) || !isActiveModelRecord(record)) return false
+  if (provider === 'openrouter') {
+    const { input_modalities: input, output_modalities: output } = record.architecture || {}
+    if ((Array.isArray(input) && !input.includes('text')) ||
+        (Array.isArray(output) && !output.includes('text'))) return false
+    if (Array.isArray(input) && Array.isArray(output)) return isCurrentChatModel(provider, model)
+  }
+  if (provider === 'claude_sonnet' && record.type === 'model' && typeof record.line === 'string' && record.line
+      && record.capabilities?.structured_outputs?.supported === true) return true
+  if (/audio|realtime|transcrib|tts|image|embedding|moderation|search|guard|live|omni|dall|whisper/i.test(model)) return false
+  if (provider === 'gemini' && Array.isArray(record.supportedGenerationMethods) &&
+      !record.supportedGenerationMethods.includes('generateContent')) return false
   if (isCurrentChatModel(provider, model)) return true
-  if (provider === 'openai') return /^gpt-(?:[6-9]|[1-9]\d+)(?:\.\d+)?-(?:astra|sol|luna)(?:-\d{4}-\d{2}-\d{2})?$/i.test(model)
-  if (provider === 'gemini') return /^gemini-(?:3\.(?:[5-9]|[1-9]\d+)|[4-9](?:\.\d+)?|[1-9]\d+(?:\.\d+)?)-(?:flash|flash-lite|pro)$/i.test(model)
+  if (provider === 'openai') return /^gpt-6\.1-terra$/i.test(model)
+    || /^gpt-(?:[6-9]|[1-9]\d+)(?:\.\d+)?-(?:astra|sol|luna)(?:-\d{4}-\d{2}-\d{2})?$/i.test(model)
+  if (provider === 'gemini') return /^gemini-4-(?:hydrogen|neon|carbon)$/i.test(model)
+    || /^gemini-(?:3\.(?:[5-9]|[1-9]\d+)|[4-9](?:\.\d+)?|[1-9]\d+(?:\.\d+)?)-(?:flash|flash-lite|pro)$/i.test(model)
   if (provider === 'claude_sonnet') return /^claude-(?:fable|opus|sonnet|haiku)-(?:[5-9]|[1-9]\d+)(?:-\d+)*$/i.test(model)
   // Other providers require positive chat-capability metadata for unfamiliar ids.
   const capabilities = record.capabilities || {}

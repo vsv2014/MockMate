@@ -209,12 +209,20 @@ export function createInterviewState(opts = {}) {
     q.ts = q.committedAt
     currentQuestionId = q.id
 
-    // Speech history — one interviewer turn per committed question (update text if revise-before-answer)
-    const existingTurn = speechTurns.find(t => t.questionId === q.id && t.role === 'interviewer')
-    if (existingTurn) existingTurn.text = q.text
-    else {
-      speechTurns.push({ id: nid('t'), role: 'interviewer', text: q.text, ts: q.ts, questionId: q.id })
-      // Keep the full in-session conversation authoritative; final evaluation must not silently drop opening turns.
+    // Screen questions remain available for follow-ups. Only the separately
+    // captured speech of a refinement belongs in the journal and scoring input.
+    const isScreenQuestion = q.source === 'screen_f7'
+    const spokenRefinement = isScreenQuestion && extras.source === 'stt_refinement'
+      ? String(extras.spokenRefinement || '').trim()
+      : ''
+    if (!isScreenQuestion || spokenRefinement) {
+      const existingTurn = !isScreenQuestion && speechTurns.find(t => t.questionId === q.id && t.role === 'interviewer')
+      const spokenText = isScreenQuestion ? spokenRefinement : q.text
+      if (existingTurn) existingTurn.text = spokenText
+      else speechTurns.push({
+        id: nid('t'), role: 'interviewer', text: spokenText,
+        ts: isScreenQuestion ? Date.now() : q.ts, questionId: q.id,
+      })
     }
 
     liveCapture = { text: '', status: 'committed', reason: null }
@@ -282,9 +290,16 @@ export function createInterviewState(opts = {}) {
   }
 
   /** Bind the current generation to a question before provider work starts. */
-  function setQuestionGeneration(questionId, generationId) {
+  function setQuestionGeneration(questionId, generationId, { retry = false } = {}) {
     const q = getQuestion(questionId)
     if (!q || !generationId) return false
+    if (retry && (q.status === 'failed' || q.status === 'cancelled')) {
+      q.status = 'committed'
+      delete q.committedGenerationId
+      delete q.answeredAt
+      delete q.terminalReason
+      delete q.terminalAt
+    }
     q.expectedGenerationId = String(generationId)
     emit()
     return true

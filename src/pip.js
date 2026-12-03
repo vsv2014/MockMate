@@ -12,7 +12,8 @@ const PIP_HTML = `
 body{background:#08080C;color:#E8E8EC;font-family:'Kanit',system-ui,-apple-system,sans-serif;padding:12px;font-size:13px}
 .badge{font-size:9px;padding:1px 7px;border-radius:10px;font-weight:700;display:inline-block;margin-right:3px}
 .q{background:rgba(255,255,255,0.05);border-radius:0 8px 8px 8px;padding:7px 10px;margin-bottom:6px;font-size:12px;color:#E8E8EC;line-height:1.5}
-.a{padding:10px 12px;border-radius:8px;line-height:1.55;font-size:13px;margin-left:10px}
+.a{padding:10px 12px;border-radius:8px;line-height:1.55;font-size:13px;margin-left:10px;overflow-wrap:anywhere}
+.a pre{overflow-x:auto;overflow-wrap:normal;padding:8px;background:#08080c;border-radius:6px}
 .a-resume{background:rgba(5,46,22,0.6);border:1px solid rgba(34,197,94,0.2)}
 .a-general{background:rgba(20,184,166,0.1);border:1px solid rgba(20,184,166,0.2)}
 .watch{font-size:10px;color:#f59e0b;margin-top:6px;margin-left:10px}
@@ -39,22 +40,30 @@ function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').
 
 function md(text){
   if(!text)return ''
-  return text.split('\\n').map(line=>{
+  let inCode=false
+  const lines=[]
+  for(const line of text.split('\\n')){
     const t=line.trim()
-    if(!t)return '<div style="height:6px"></div>'
-    if(t.startsWith('- ')||t.startsWith('• '))return '<div style="display:flex;gap:6px;margin-bottom:3px"><span style="color:#14B8A6;font-size:10px;margin-top:2px">▸</span><span>'+inlineMd(t.slice(2))+'</span></div>'
-    if(/^\\*\\*[^*]+:\\*\\*/.test(t))return '<div style="font-weight:700;color:#2dd4bf;font-size:11px;letter-spacing:.04em;margin-top:8px;margin-bottom:3px">'+inlineMd(t)+'</div>'
-    return '<div style="margin-bottom:4px">'+inlineMd(t)+'</div>'
-  }).join('')
+    if(t.startsWith('\`\`\`')){
+      lines.push(inCode?'</code></pre>':'<pre><code>')
+      inCode=!inCode
+    }else if(inCode)lines.push(esc(line)+'\\n')
+    else if(!t)lines.push('<div style="height:6px"></div>')
+    else if(t.startsWith('- ')||t.startsWith('• '))lines.push('<div style="display:flex;gap:6px;margin-bottom:3px"><span style="color:#14B8A6;font-size:10px;margin-top:2px">▸</span><span>'+inlineMd(t.slice(2))+'</span></div>')
+    else if(/^\\*\\*[^*]+:\\*\\*/.test(t))lines.push('<div style="font-weight:700;color:#2dd4bf;font-size:11px;letter-spacing:.04em;margin-top:8px;margin-bottom:3px">'+inlineMd(t)+'</div>')
+    else lines.push('<div style="margin-bottom:4px">'+inlineMd(t)+'</div>')
+  }
+  if(inCode)lines.push('</code></pre>')
+  return lines.join('')
 }
 
 function inlineMd(text){
-  return text.replace(/\\*\\*([^*]+)\\*\\*/g,'<strong style="color:#E8E8EC;font-weight:700">$1</strong>')
+  return esc(text).replace(/\\*\\*([^*]+)\\*\\*/g,'<strong style="color:#E8E8EC;font-weight:700">$1</strong>')
 }
 
 function renderAnswer(s, streamingThis){
   const h=s.hint||{}
-  const layers=(window.__mmGlanceLayers?window.__mmGlanceLayers(s.answer||'', h):{opener:String(s.answer||'').slice(0,140),keyPoints:[],fullAnswer:String(s.answer||'')})
+  const layers=window.__mmGlanceLayers(s.answer||'', h)
   const pts=layers.keyPoints||[]
   let html=''
   html+='<div style="margin-left:10px">'
@@ -83,7 +92,7 @@ function renderAnswer(s, streamingThis){
       html+='</div>'
     }
     const full=layers.fullAnswer||s.answer||''
-    if(full.length>(layers.opener||'').length+40){
+    if(layers.hasFullAnswer){
       html+='<details style="margin-top:4px"><summary style="color:#5eead4;font-size:11px;cursor:pointer;font-weight:600">Expand full answer</summary><div style="margin-top:6px;line-height:1.7">'+md(full)+'</div></details>'
     }
   }

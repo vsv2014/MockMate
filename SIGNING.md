@@ -1,36 +1,27 @@
-# v1.6.2 signed public release
-
-The stable release requires trusted Authenticode signing and fails when certificate/password/publisher configuration is missing. `build.win.forceCodeSigning` and update signature verification are enabled. Stable release CI never falls back to an unsigned preview. No signed v1.6.2 installer is claimed until actual signature validation and packaged smoke pass.
-
-The existing setup guide follows; manual previews are a separate explicit distribution track.
-
 # Code Signing (Windows + macOS)
 
-Unsigned builds trigger OS trust walls:
+The signed Windows release workflow requires trusted Authenticode signing and a matching certificate publisher. It verifies the installer and app signatures before publishing. The macOS instructions below prepare for local signing and notarization. The current release workflow builds Windows only. [Release process](docs/RELEASE.md) · [Release checklist](docs/RELEASE_CHECKLIST.md) · [Validation status](docs/evidence/VALIDATION_STATUS.md)
+
+OS checks for unsigned builds vary by platform.
 
 | Platform | What users see | Fix |
 |---|---|---|
-| **Windows** | SmartScreen / **Smart App Control** block install or **uninstall** ("could not verify its publisher") | Authenticode-sign the NSIS setup + `MockMate.exe` + uninstaller |
+| **Windows** | SmartScreen or Smart App Control may warn or block install or uninstall | Authenticode-sign the NSIS setup, `MockMate.exe`, and the bundled uninstaller |
 | **macOS** | Gatekeeper: "Apple could not verify MockMate is free of malware" | Developer ID sign + notarize |
-
-The current Windows release workflow **requires** signing credentials and a matching certificate publisher; it refuses to publish unsigned artifacts. The macOS instructions below are preparation only: the current release workflow does not build or publish macOS.
 
 ---
 
 ## Free unsigned personal-test builds
 
-No certificate is required to make an **explicitly labeled, manual-download personal pre-release** using [the separate unsigned workflow](.github/workflows/unsigned-personal-prerelease.yml). It produces an unsigned Windows installer and SHA256 checksum, requires BYOK, does **not** publish update metadata, and never becomes the latest stable release. Windows protection features may warn or block it. **Do not disable security controls to force an install.**
+The latest published personal preview is [`personal-v1.6.15-1`](https://github.com/vsv2014/MockMate/releases/tag/personal-v1.6.15-1), from the [Personal Preview workflow](.github/workflows/personal-preview.yml). The separate [manual unsigned prerelease workflow](.github/workflows/unsigned-personal-prerelease.yml) uses tags such as `vX.Y.Z-personal.1`. These preview tracks produce unsigned Windows installers with SHA-256 checksums and use BYOK without an update feed. Windows protection features may warn or block an unsigned build. **Keep those controls enabled.**
 
-The signed **production** workflow described below continues to require a valid Authenticode certificate and publisher identity.
-
-## Windows Authenticode (fixes Smart App Control / SmartScreen)
+## Windows Authenticode
 
 ### Prerequisites
 
 1. An **Authenticode code-signing certificate** as a `.pfx` / `.p12`
-   - **OV** works; **EV** builds SmartScreen reputation much faster.
-   - Buy from a public CA (DigiCert, Sectigo, SSL.com, etc.). Azure Key Vault / cloud HSM certs also work if you can export or use a supported signing path.
-2. Set the Actions variable `MOCKMATE_WINDOWS_PUBLISHER` to the **exact** subject from a signed Windows executable, as reported by `(Get-AuthenticodeSignature .\\MockMate.exe).SignerCertificate.Subject`. The release workflow writes this identity into update metadata.
+   - The current workflow takes a trusted PKCS#12 certificate and password. A hardware-backed or remote signer needs a compatible integration and its own release validation.
+2. Set the Actions variable `MOCKMATE_WINDOWS_PUBLISHER` to the **exact** subject from a signed Windows executable, as reported by `(Get-AuthenticodeSignature .\MockMate.exe).SignerCertificate.Subject`. CI configures the updater's expected publisher and checks the actual signer on both binaries.
 
 ### Step 1 — Base64-encode the `.pfx`
 
@@ -40,8 +31,8 @@ The signed **production** workflow described below continues to require a valid 
 ```
 
 ```bash
-# macOS / Linux
-base64 -i codesign.pfx | pbcopy   # or: base64 codesign.pfx
+# macOS
+base64 -i codesign.pfx | pbcopy
 ```
 
 ### Step 2 — Add GitHub repository secrets
@@ -57,22 +48,13 @@ Also add the repository **Actions variable** `MOCKMATE_WINDOWS_PUBLISHER` (exact
 
 ### Step 3 — Release
 
-```bash
-git tag vX.Y.Z  # replace with a new version equal to package.json
- git push origin vX.Y.Z
-```
-
-The Windows job must Authenticode-sign `MockMate-Setup-*.exe` and the app executable; the workflow verifies both signatures and fails on missing/untrusted/mismatched signatures. Check the bundled uninstaller during real-machine QA. After that:
-
-- SmartScreen / Smart App Control can **verify the publisher**
-- Uninstall from **Settings → Installed apps** works without the "publisher" block
-- First-run "Windows protected your PC" warnings drop off as reputation builds (faster with EV)
+Follow the signed release sequence for a new tag matching the reviewed package version. The Windows job verifies the installer and app signatures and runs packaged smoke before publication. Check the bundled uninstaller and test install, upgrade and rollback on a Windows device. A valid publisher signature does not guarantee a warning-free install. [Release process](docs/RELEASE.md#release-sequence)
 
 ### Verifying a Windows build
 
 ```powershell
-Get-AuthenticodeSignature .\MockMate-Setup-1.4.5.exe | Format-List Status, SignerCertificate, StatusMessage
-# Status should be Valid
+Get-AuthenticodeSignature .\MockMate-Setup-X.Y.Z.exe | Format-List Status, SignerCertificate, StatusMessage
+# Expect Valid and the configured publisher subject.
 ```
 
 ### About "Modify" being greyed out
@@ -81,10 +63,7 @@ That is **expected** for our NSIS installer. Windows Installer **Modify/Repair**
 
 ### Stuck unsigned uninstall (dev machine)
 
-If an old unsigned install is blocked by Smart App Control:
-
-1. **Settings → Privacy & security → Windows Security → App & browser control → Smart App Control** → Off (temporarily), then Uninstall, then turn SAC back on if desired.
-2. Or run `scripts/force-uninstall-windows.ps1` (removes the app folder + ARP registry entry without running the unsigned uninstaller).
+If Smart App Control blocks an old unsigned uninstaller, keep it enabled. On an isolated development machine, review the [force-uninstall script](scripts/force-uninstall-windows.ps1) before using it. It can remove MockMate program folders, updater files, shortcuts and matching uninstall registry entries. Check its scope before using it on a machine with another MockMate installation.
 
 ---
 
@@ -92,8 +71,7 @@ If an old unsigned install is blocked by Smart App Control:
 
 ### Prerequisites
 
-1. **Apple Developer Program membership** — $99/year.
-   Enroll at https://developer.apple.com/programs/ (individual or organization).
+1. **Apple Developer Program membership.** [Apple Developer Program](https://developer.apple.com/programs/)
 
 ### Step 1 — Create a "Developer ID Application" certificate
 
@@ -123,26 +101,9 @@ base64 -i cert.p12 | pbcopy   # copies the base64 blob to your clipboard
 It's the 10-character code shown at https://developer.apple.com/account
 (top-right, "Membership details") — also the `(TEAMID)` in your certificate name.
 
-### Step 5 — Add the GitHub repository secrets
+### Step 5 — Prepare local signing and notarization
 
-| Secret name                   | Value                                                        |
-| ----------------------------- | ------------------------------------------------------------ |
-| `MAC_CSC_LINK`                | The base64 string from Step 2                                |
-| `MAC_CSC_KEY_PASSWORD`        | The `.p12` export password you set in Step 1                 |
-| `APPLE_ID`                    | Your Apple ID email                                          |
-| `APPLE_APP_SPECIFIC_PASSWORD` | The app-specific password from Step 3                        |
-| `APPLE_TEAM_ID`               | Your 10-character Team ID from Step 4                        |
-
-### Step 6 — Release
-
-```bash
-git tag v1.4.5
-git push origin v1.4.5
-```
-
-The current `.github/workflows/release.yml` does **not** build a macOS DMG. A separate audited macOS release workflow, signing and notarization validation must be added before publishing or promising macOS auto-updates.
-
-> **Windows signing is mandatory** for production public releases and automatic updates. A failed/missing Windows certificate blocks the signed `release.yml` workflow. The separately labeled [`Unsigned Personal Preview`](.github/workflows/personal-preview.yml) workflow can publish a **pre-release testing installer** without signing, with a distinct app identity, no managed API, and no automatic-update feed. It is not a signed production update.
+Provide the Developer ID identity and the Apple notarization credentials to the local macOS build. Keep the certificate, export password and app-specific password in secure storage. The repository's Windows release workflow will not consume macOS signing credentials. A future macOS release workflow needs its own signing, notarization, upgrade and rollback validation before publication.
 
 ### Verifying locally (optional, on a Mac)
 
@@ -156,4 +117,3 @@ xcrun stapler validate /Applications/MockMate.app                    # validated
 
 - Hardened runtime entitlements: `build/entitlements.mac.plist`
 - `notarize: true` in `package.json` uses Apple's `notarytool` (electron-builder 26)
-- Windows and macOS use **different** secret prefixes (`WIN_CSC_*` vs `MAC_CSC_*`) so both can be configured at once

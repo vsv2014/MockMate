@@ -1,6 +1,6 @@
 # Desktop SQLite pilot
 
-Status: SQLite is selected by default; MOCKMATE_SQLITE_PILOT=0 is an explicit emergency legacy override. Stacked on session-preservation PR #103. No hosted service, sync, release or version bump is included.
+SQLite is the current desktop default. `MOCKMATE_SQLITE_PILOT=0` selects the legacy emergency path. This guide covers local session storage and the migration originally introduced around PR #103. Hosted sync is a separate [proposal](SESSION_CONTRACT_v1.md). [Current architecture](ARCHITECTURE.md#session-storage-and-isolation) · [Packaged acceptance](evidence/VALIDATION_STATUS.md)
 
 ## Implemented boundary
 

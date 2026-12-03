@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { loadSessionsAsync, saveSessionAsync } from '../history.js'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createSessionStoreBridge } from '../../electron/session-store-bridge.cjs'
+import { loadSessionsAsync, replaceSavedEvaluationAsync, saveSessionAsync } from '../history.js'
 import { activeAccountScope } from './accountScope.js'
 
 let request, local, scopes
@@ -30,5 +34,60 @@ describe('desktop SQLite adapter boundary', () => {
     expect(activeAccountScope()).toBe('guest')
     expect(await saveSessionAsync({ runId:'old',report:{ overallScore:1 } })).toBeNull()
     expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['status', 'get'])('does not save a cancelled report after a pending SQLite %s request', async delayedOp => {
+    scopes.set('mm-active-account-scope', `cancelled-solo-${delayedOp}`)
+    const entered = Promise.withResolvers()
+    const resume = Promise.withResolvers()
+    let current = true
+    request.mockImplementation(async ({ op }) => {
+      if (op === delayedOp) {
+        entered.resolve()
+        await resume.promise
+      }
+      return { enabled: true, ok: true, value: op === 'save' ? { id: 'cancelled-solo' } : null }
+    })
+
+    const pending = saveSessionAsync({ runId: 'cancelled-solo', report: { overallScore: 80 } }, { canCommit: () => current })
+    await entered.promise
+    current = false
+    resume.resolve()
+
+    await expect(pending).resolves.toBeNull()
+    expect(request.mock.calls.map(([args]) => args.op)).not.toContain('save')
+  })
+
+  it('does not recreate a SQLite session deleted immediately before its evaluation write', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'mockmate-retry-delete-'))
+    const bridge = createSessionStoreBridge({
+      directory,
+      safeStorage: { isEncryptionAvailable: () => true, encryptString: value => Buffer.from(value) },
+    })
+    const scope = activeAccountScope()
+    const runId = 'deleted-during-score'
+    const transcript = [{ role: 'candidate', text: 'Synthetic practice response' }]
+
+    try {
+      await bridge.request({ op: 'save', scope, entry: {
+        id: runId, ts: 100, mode: 'live', captureStatus: 'captured', evaluationStatus: 'failed', transcript,
+      } })
+      request.mockImplementation(async payload => {
+        if (payload.op === 'status') return { enabled: true }
+        if (payload.op === 'save' || payload.op === 'replace-evaluation') {
+          await bridge.request({ op: 'delete', scope, runId })
+        }
+        try { return { ok: true, value: await bridge.request(payload) } }
+        catch (error) { return { ok: false, code: error.message } }
+      })
+
+      const result = await replaceSavedEvaluationAsync(runId, { overallScore: 82 }, { expectedTranscript: transcript })
+        .catch(error => error)
+      expect(await bridge.request({ op: 'get', scope, runId })).toBeNull()
+      expect(result).toMatchObject({ message: 'Saved session is no longer available' })
+    } finally {
+      await bridge.close()
+      rmSync(directory, { recursive: true, force: true })
+    }
   })
 })

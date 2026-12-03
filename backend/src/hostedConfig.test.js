@@ -1,8 +1,28 @@
 // Round-5 review P1: hosted email-verification signup returns NO token until the
 // email is verified. That flow must not be launchable unless the verification link
 // base AND real email delivery are configured — validateHostedConfig enforces this.
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { validateHostedConfig } from './hostedConfig.js'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { isHostedDeploy } from '../../api/_lib/core.js'
+import { envFlag, validateHostedConfig } from './hostedConfig.js'
+
+describe('hosted and email verification flag parsing', () => {
+  afterEach(() => vi.unstubAllEnvs())
+
+  it.each([
+    ['1', true], [' TRUE ', true], ['yEs', true], ['\tOn\n', true],
+    [undefined, false], ['', false], ['0', false], ['false', false], ['enabled', false],
+  ])('handles %j consistently and reads the current environment', (value, enabled) => {
+    vi.stubEnv('MOCKMATE_HOSTED', enabled ? '0' : '1')
+    vi.stubEnv('REQUIRE_EMAIL_VERIFICATION', enabled ? '0' : '1')
+    expect(isHostedDeploy({ MOCKMATE_HOSTED: value })).toBe(enabled)
+
+    vi.stubEnv('MOCKMATE_HOSTED', value)
+    vi.stubEnv('REQUIRE_EMAIL_VERIFICATION', value)
+    expect(isHostedDeploy()).toBe(enabled)
+    expect(envFlag('MOCKMATE_HOSTED')).toBe(enabled)
+    expect(envFlag('REQUIRE_EMAIL_VERIFICATION')).toBe(enabled)
+  })
+})
 
 const KEYS = [
   'MOCKMATE_HOSTED', 'HOST', 'JWT_SECRET', 'MONGO_URI', 'CORS_ORIGIN',

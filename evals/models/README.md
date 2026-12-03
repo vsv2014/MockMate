@@ -27,23 +27,48 @@ MOCKMATE_RUN_MODEL_BENCHMARK=1 node evals/models/benchmark.mjs --live --provider
 MOCKMATE_RUN_MODEL_BENCHMARK=1 node evals/models/benchmark.mjs --live --provider gemini_flash_lite --model gemini-3.5-flash-lite --task vision --repeats 5 --out /tmp/gemini-vision.json
 ```
 
-The provider must be a registry alias. An explicit `--model` overrides the catalog default;
-normal deployment model environment overrides are intentionally not used. Known deprecated
-models are rejected. Verify account access and modality before a live run. Each run is
+The provider must be a registry alias. `--live` requires an explicit `--model` ID.
+Dry runs may use the catalog default. Deployment model environment overrides do not apply,
+and known deprecated models are rejected. Verify account access and modality before a live run. Each run is
 serial, limited to 1..5 repeats (maximum 20 text calls or 5 vision calls), 1024 output tokens
 per call, and a 30-second deadline. SDK retries and cross-provider fallback are disabled.
 The count/token caps are not a dollar cap. Provider reasoning billing and token-budget
 semantics differ. A model rejecting these parameters is recorded as failed without retry.
 Existing output files are not overwritten. Failed samples produce a nonzero CLI exit.
 
+## Compare reasoning effort
+
+Use `--reasoning-effort default` for a baseline with the field omitted. Repeat with
+`--reasoning-effort low` using the same exact model, task, and repeat count. The
+flag accepts documented values on direct Groq GPT-OSS 20B and 120B and OpenAI
+GPT-6 Luna text routes. Luna also accepts `none`. The report records the
+selected setting. This experiment sends a single request per case as before.
+
+```sh
+node evals/models/benchmark.mjs --provider groq --model openai/gpt-oss-120b --reasoning-effort low
+```
+
+This command only plans a run. The two existing live gates apply for any
+provider call. Check for higher completion rates and preserved correctness
+before interpreting faster first content as an improvement. [Groq reasoning](https://console.groq.com/docs/reasoning) · [OpenAI Luna model card](https://developers.openai.com/api/docs/models/gpt-6-luna)
+
 ## Interpretation and acceptance
 
 - `firstContentMs` measures first non-whitespace content arrival, including connection
   setup. It excludes separate reasoning fields, but cannot identify inline reasoning or
   assess semantic usefulness. It is not UI paint time or first useful answer time.
-- Record requested and returned model IDs. Aliases may change underlying versions.
-- p50/p95 include successful samples only; always inspect failure count alongside them.
-  Five repeats per case are a smoke comparison, not statistically strong production p95.
+- Transport success requires nonempty answer text and either a `stop` finish reason or a
+  wire `[DONE]` frame. Bare EOF, timeout, and explicit non-success finish reasons stay out
+  of latency percentiles even if the stream delivered early text.
+- Use `summary.exactModel` for exact-ID comparisons. A completed row qualifies only when
+  it reports one model ID that exactly matches `requestedModel`. Reports retain alternate,
+  mixed, and missing IDs as attribution evidence. An alias resolving to a different ID
+  can still be a valid transport success. The top-level latency fields describe those
+  transport successes together and cannot establish the performance of one model ID.
+- For a side-by-side read use the same task, fixtures, repeat count, and request settings.
+  Align rows by `fixtureId` and `repeat`, include transport failures and excluded identities
+  for each run, and compare latency on matched eligible rows. Five repeats per case give
+  smoke evidence. Network conditions and run order still affect this sequential comparison.
 - Read every answer with the same rubric: correctness, completeness, relevance, clarity,
   each 0..2. For coding/SQL, check executable correctness and edge cases separately.
   For screenshots, require the correct bound and expected sum. A nonempty answer is

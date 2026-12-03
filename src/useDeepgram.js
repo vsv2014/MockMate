@@ -74,6 +74,20 @@ export function useDeepgram(onFinal, onFail, lang = 'en-US') {
     teardown()
   }, [teardown])
 
+  // Finish a short Ready Room test without throwing away the pending final
+  // transcript. Stop microphone input and disable recovery, while the owned
+  // socket remains readable until the Ready Room receives the final or times out.
+  const finalizeForReadinessTest = useCallback(() => {
+    const sock = activeSocketRef.current || ws.current
+    if (userStop.current || !sock || sock.readyState !== 1) return false
+    try {
+      sock.send(JSON.stringify({ type: 'Finalize' }))
+    } catch { return false }
+    userStop.current = true
+    stream.current?.getTracks().forEach(track => track.stop())
+    return true
+  }, [])
+
   const fail = useCallback(reason => {
     if (userStop.current) return
     connectGen.current += 1
@@ -88,7 +102,7 @@ export function useDeepgram(onFinal, onFail, lang = 'en-US') {
       pcmQueueBytesRef: pcmQueueBytes,
       pcmDroppedBytesRef: pcmDroppedBytes,
       // Never send MockMate's own synthesized interviewer audio to paid STT.
-      shouldDropFrame: () => Boolean(window.speechSynthesis?.speaking || window.speechSynthesis?.pending),
+      shouldDropFrame: () => userStop.current || Boolean(window.speechSynthesis?.speaking || window.speechSynthesis?.pending),
     })
     await createDeepgramAudioGraph(audioStream, {
       ctxRef: ctx,
@@ -357,5 +371,5 @@ export function useDeepgram(onFinal, onFail, lang = 'en-US') {
   }, [abandonSocket, connectSocket, start, teardown])
 
   useEffect(() => () => { userStop.current = true; connectGen.current += 1; teardown() }, [teardown])
-  return { supported: true, active, reconnecting, interim, start, stop }
+  return { supported: true, active, reconnecting, interim, start, stop, finalizeForReadinessTest }
 }

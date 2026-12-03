@@ -14,10 +14,11 @@ import {
 } from './screenContext.js'
 
 describe('screenFingerprint', () => {
-  it('invalidates cached analysis when session/profile context changes', () => {
+  it('invalidates cached analysis when session/profile context changes', async () => {
     const image = 'a'.repeat(200)
-    const first = screenFingerprint(image, { style: 'balanced', context: '{"role":"QA"}' })
-    const second = screenFingerprint(image, { style: 'balanced', context: '{"role":"SDE"}' })
+    const first = await screenFingerprint(image, { style: 'balanced', context: '{"role":"QA"}' })
+    const second = await screenFingerprint(image, { style: 'balanced', context: '{"role":"SDE"}' })
+    expect(first).toMatch(/^[a-f0-9]{64}$/)
     expect(first).not.toBe(second)
   })
 })

@@ -1,9 +1,10 @@
 import { describe, it, expect, vi } from 'vitest'
 import { createRequire } from 'node:module'
 import http from 'node:http'
+import net from 'node:net'
 import { EventEmitter } from 'node:events'
 const require = createRequire(import.meta.url)
-const { probeOwnedLoopbackService, makeOwnedLoopbackProbe } = require('./local-service-probe.cjs')
+const { ensurePortFree, probeOwnedLoopbackService, makeOwnedLoopbackProbe } = require('./local-service-probe.cjs')
 const { attachRequiredServiceLifecycle, waitForOptionalServiceReady } = require('./service-lifecycle.cjs')
 
 async function withHealthServer(reply, task) {
@@ -22,6 +23,36 @@ function childStub() {
   child.kill = vi.fn(() => { child._mockMateIntentionalStop = true; return true })
   return child
 }
+
+describe('loopback port preflight', () => {
+  it('reports the original occupied-port error without stopping the existing listener', async () => {
+    await withHealthServer({ ok: true, service: 'fixture', pid: process.pid }, async port => {
+      await expect(ensurePortFree(port, 'API')).rejects.toMatchObject({
+        code: 'EADDRINUSE',
+        port,
+        message: `API port ${port} is already in use. Close the application using that port or configure MockMate to use a different port, then reopen MockMate.`,
+      })
+      expect(await probeOwnedLoopbackService({ port, pid: process.pid, service: 'fixture' })).toBe(true)
+    })
+  })
+
+  it('releases its temporary listener before a caller starts the service', async () => {
+    const freePort = await withHealthServer({}, port => port)
+    await expect(ensurePortFree(freePort, 'backend')).resolves.toBeUndefined()
+    await expect(ensurePortFree(freePort, 'backend')).resolves.toBeUndefined()
+  })
+
+  it.each(['EACCES', 'EPERM'])('preserves a refused bind (%s) without blaming another process', async code => {
+    const listener = new EventEmitter()
+    listener.listen = () => listener.emit('error', Object.assign(new Error('synthetic loopback bind failure'), { code }))
+    const createServer = vi.spyOn(net, 'createServer').mockReturnValue(listener)
+    try {
+      await expect(ensurePortFree(4000, 'backend')).rejects.toMatchObject({
+        code, port: 4000, message: expect.stringMatching(/permission to listen on local port 4000/i),
+      })
+    } finally { createServer.mockRestore() }
+  })
+})
 
 describe('owned loopback startup readiness (offline)', () => {
   it('accepts the expected local UI child only', async () => {

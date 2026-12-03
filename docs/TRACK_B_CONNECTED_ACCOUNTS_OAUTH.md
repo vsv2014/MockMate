@@ -1,6 +1,6 @@
 # Track B — Connected account OAuth, selected-source synchronization and ARCH graph
 
-**Implementation status:** code exists on feature branch PR #138. The packaged Windows app and real third-party consents have NOT yet been certified. This document is setup and verification guidance, not a declaration that production OAuth works everywhere.
+GitHub, Google Drive and Google Calendar connectors are in the desktop source. PRs #174 and #175 merged the stricter credential-storage and session-ownership behavior into `main`. Real OAuth consents and packaged keyring acceptance remain open. [Exact PR heads and acceptance](PR_REVIEW_SEQUENCE_2026-12-02.md) · [Release evidence](evidence/VALIDATION_STATUS.md)
 
 ## Architecture and trust boundary
 
@@ -81,3 +81,41 @@ lengths. The guard now compares byte lengths before timingSafeEqual.
 Provider token/userinfo replies and safeStorage are fixtures. This verifies callback
 control flow, not real OS encryption or packaged Google consent. Dedicated credentials
 and Windows packaged acceptance are still required under the checklist above.
+
+## Connector acceptance audit (2026-12-02)
+
+The checkout began from `main` at `68869c6`. GitHub showed #174 and #175
+open in draft with green Linux and Windows CI. Their secure-storage and token
+lifecycle changes address separate parts of the flow. Physical acceptance
+remains open. [Secure storage PR](https://github.com/vsv2014/MockMate/pull/174) ·
+[OAuth lifecycle PR](https://github.com/vsv2014/MockMate/pull/175)
+
+| Path | Confirmed gap and candidate behavior |
+| --- | --- |
+| Reviewed imports | Exact reimport could disable an existing auto-sync subscription. Changed source reimport created a second local document and subscription. The candidate preserves settings on an exact repeat, keeps a single import and document ID on changed reapproval, archives the prior revision, and requires renewed retrieval consent for that reapproval. Existing authorized auto-sync keeps the same retrieval selection. |
+| Sync and acknowledgements | A pending SHA check could overwrite other imports or supersede a newer local revision. The candidate re-reads the ledger before writing, validates the source, delivery sequence and predecessor, ties failure reporting to the pending fingerprint, and retains a bounded history for an acknowledgement lost after local persistence. Provider reverts remain ordered even if the renderer already holds the returned content. A normal metadata quota failure restores the old document. |
+| Consent and view lifecycle | A pending import or refresh could overtake a user leaving Sources or entering Live. The candidate checks commit eligibility after async verification, resets the auto-sync checkbox when a draft changes, and keeps stale browse/source replies out of the new draft. A source request already sent to its provider may complete. |
+| Retrieval | Duo's no-ID lookup and other calls with an obsolete selected-ID list could use an excluded document. The common retrieval boundary checks current selection, account and Kit and aborts or skips indexing when a document is deselected. Lexical fallback checks the current rows. Explicitly confirmed index preparation remains available. |
+
+`tests/connector-reviewed-flow.test.js` exercises a GitHub device flow,
+source listing/read, preview/approval, exact reimport, Live pause gate, sync,
+local apply/ack, late delivery, ack-loss recovery, and selected lexical retrieval.
+It uses real gateway, ledger and document modules with fake provider responses,
+test storage and simulated encryption. `src/lib/connectedSources.test.js` and
+`src/lib/docs.test.js` cover delayed hashing, storage failure and retrieval consent.
+
+```sh
+npm test -- tests/connector-reviewed-flow.test.js src/lib/connectedSources.test.js src/lib/docs.test.js electron/connector-gateway.test.js
+```
+
+The next physical gate is the checklist above with dedicated consented accounts,
+two external accounts per provider, a real keyring, and a packaged Windows build
+matching the candidate. Test a saved JD and project note through Solo and a
+practice Live session with the connector network blocked. Record actual
+provider model and device configuration. Additional source types, hosted
+connector identity, URL import, and Composio/Activepieces are separate work.
+The audit leaves bounds on provider response buffering, cancellation of
+in-flight network transfers, and power-loss recovery across both local storage
+writes open. After more than eight unacknowledged predecessor revisions, use
+explicit reapproval to reconcile a local revision that has fallen outside the
+retained history.

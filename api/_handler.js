@@ -5,27 +5,39 @@ import { publicProxyDisabled } from './_lib/publicProxyGuard.js'
 //
 // Security: unauthenticated Vercel deploys with real provider keys = public LLM proxy.
 // Refuse by default on Vercel unless MOCKMATE_ALLOW_PUBLIC_API=1 (escape hatch only).
-import { applyArchReasoningPolicy, isProviderFailureError, OPERATION_BY_PATH } from './_lib/apiRoutes.js'
+import { applyArchReasoningPolicy, isProviderFailureError, OPERATION_BY_PATH } from './_lib/routePolicy.js'
+import { errorPayload, setRetryAfterHeader } from './_lib/http.js'
 import { recordArchMetric } from '../backend/src/arch.js'
 import { withRequestTrace } from './_lib/traceContext.js'
 
-export function postHandler(fn, key) {
+export function postHandler(fn, key, { cancelOnDisconnect = false } = {}) {
   return async function handler(req, res) {
     return withRequestTrace(req, async () => {
-    if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' })
-    if (publicProxyDisabled(res)) return
-    const startedAt = Date.now()
-    const routePath = String(req.url || '').split('?')[0] || '/api/default'
-    try {
-      const rawBody = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {})
-      const body = applyArchReasoningPolicy(routePath, rawBody)
-      const out = await fn(body)
-      recordArchMetric(`turn_latency_ms:${OPERATION_BY_PATH[routePath] || 'default'}`, Date.now() - startedAt)
-      res.status(200).json(key ? { [key]: out } : out)
-    } catch (e) {
-      if (isProviderFailureError(e)) recordArchMetric('provider_failure_count', 1)
-      res.status(e.status || 500).json({ error: e.message })
-    }
+      if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' })
+      if (publicProxyDisabled(res)) return
+      const startedAt = Date.now()
+      const routePath = String(req.url || '').split('?')[0] || '/api/default'
+      const controller = cancelOnDisconnect ? new AbortController() : null
+      const abort = () => controller.abort()
+      if (controller) {
+        if (res.destroyed) return
+        res.once('close', abort)
+      }
+      try {
+        const rawBody = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {})
+        const body = applyArchReasoningPolicy(routePath, rawBody)
+        const out = await fn(controller ? { ...body, signal: controller.signal } : body)
+        if (controller?.signal.aborted) return
+        recordArchMetric(`turn_latency_ms:${OPERATION_BY_PATH[routePath] || 'default'}`, Date.now() - startedAt)
+        res.status(200).json(key ? { [key]: out } : out)
+      } catch (e) {
+        if (controller?.signal.aborted) return
+        if (isProviderFailureError(e)) recordArchMetric('provider_failure_count', 1)
+        setRetryAfterHeader(res, e)
+        res.status(e.status || 500).json(errorPayload(e))
+      } finally {
+        if (controller) res.removeListener('close', abort)
+      }
     })
   }
 }

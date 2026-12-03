@@ -5,35 +5,33 @@ import { showFullCodeDuringStream } from '../shared/answerQuality'
 // Debounce indexing prefetch without changing its independent retrieval deadline.
 const RAG_PREFETCH_DEBOUNCE_MS = 320
 
-import React, { useState, useRef, useEffect, useCallback } from 'react'
+import React, { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo } from 'react'
 import { apiFetch } from './lib/apiClient'
 import { useSystemAudio } from './useSystemAudio'
 import { useDeepgram } from './useDeepgram'
 import { createCandidateMicGate } from './lib/dualChannelCapture.js'
 import SoloFeedback from './SoloFeedback'
-import { T } from './auth/tokens'
+import { T, overlayTheme } from './auth/tokens'
 import { isManaged } from './lib/aiMode'
 import { getAutoSkip, getAnswerStyle, setAnswerStyle as persistAnswerStyle } from './lib/aiSettings'
-import { loadModelSelection, persistModelSelection, resolveLiveProviderSelection } from './lib/modelPicker'
-import { retrieveContext, warmDocs, addDoc, getSelectedDocIds, getKitSelectedDocIds, listDocs, listKitDocs, canReuseSpeculativeRag } from './lib/docs'
-import Documents from './Documents'
-import CustomPromptStudio from './components/CustomPromptStudio'
-import { buildInterviewConfig, CUSTOM_INSTRUCTIONS_STORE_MAX, CUSTOM_INSTRUCTIONS_PACK_MAX } from './lib/interviewConfig'
-import { OverlayPanel, ScreenAnalysisPanel, IconBtn, CodeBlock } from './App'
+import { retrieveContext, warmDocs, getSelectedDocIds, getKitSelectedDocIds, canReuseSpeculativeRag } from './lib/docs'
+import { buildInterviewConfig } from './lib/interviewConfig'
+import { OverlayPanel } from './components/OverlayPanel.jsx'
+import { ScreenAnalysisPanel } from './components/ScreenAnalysisPanel.jsx'
+import { CodeBlock } from './components/CodeBlock.jsx'
 import ApiKeysPanel from './ApiKeys'
 import { appendCapturedTurns, sqliteEnabled } from './lib/desktopSessionStore'
 import { activeAccountScope } from './lib/accountScope'
 import { preserveLiveSession } from './lib/liveSessionPersistence'
 import { saveLiveCheckpoint, loadLiveCheckpoint, clearLiveCheckpoint, checkpointToConversation } from './lib/liveCheckpoint'
-import { loadProfile, saveProfile } from './lib/profile'
 import { fmtClock } from './lib/ui'
-import { LANGUAGES, STT_LANG, CODING_LANGUAGES } from './lib/languages'
+import { STT_LANG } from './lib/languages'
 import { estimateCost } from './cost'
-import { extractPdfText } from './pdf'
 import { mountPip } from './pip'
 import { mergeTurns } from './lib/transcript'
 import { buildLiveSttKeyterms as resumeKeyterms } from './lib/liveSttKeyterms'
 import { glanceLayers, stripHintMeta, ensureCodingCodeBlock } from '../shared/hintLayers.js'
+import { modelDisplayName } from '../shared/modelRegistry.js'
 import { classifyTurn, shouldRetrieveDocs } from '../shared/interviewClassify.js'
 import { evaluateScreenRelevance, formatScreenDebugTrace } from '../shared/screenContext.js'
 import { selectScreenForTurn, updateCodingSessionContext } from '../shared/codingSessionContext.js'
@@ -47,8 +45,10 @@ import { createQuestionCaptureController, formatCaptureDebugLine } from '../shar
 import { LIVE_HINT_OVERALL_TIMEOUT_MS, LIVE_HINT_STALL_TIMEOUT_MS } from '../shared/liveTiming.js'
 import { createLiveSessionController } from './live/LiveSessionController.js'
 import { createSpeculativeHint } from './live/speculativeHint.js'
-import { diagnostic } from './lib/diagnostics'
-import { computeLiveCanStart, resolveAnswerNowCandidate } from './live/liveGate.js'
+import { createDiagnosticRequestId, diagnostic } from './lib/diagnostics'
+import { createRendererExecutionTrace, executionErrorFields } from './lib/rendererExecutionTrace.js'
+import LiveSetup from './live/LiveSetup.jsx'
+import { resolveAnswerNowCandidate } from './live/liveGate.js'
 import { formatLiveError } from './live/hintTransport.js'
 import { copyText } from './lib/clipboard'
 import { trackProductEvent } from './lib/productIntelligence'
@@ -139,457 +139,17 @@ function inlineMd(text) {
 
 function stopSpeaking() { window.speechSynthesis?.cancel() }
 
-
-// ── Setup screen ──────────────────────────────────────────────────────────────
-function SetupScreen({ onStart, onHome, recoveredLive, onRecoverLive, onDiscardLive, panelSize, stealth, minimized, onStealth, onMinimize, onResize, onDrag, opacity, onOpacity, initialProfile, initialKit, onProfileChange, initialAudioSource }) {
-  const kitScoped = Boolean(initialKit?.id && initialProfile)
-  // Preserve the stored strategy rather than silently overriding it.
-  // The server validates supported strategies and defaults to balanced when absent.
-  const [profile, setProfile] = useState(() => ({ ...loadProfile(), ...(initialProfile || {}) }))
-  const [audioSources, setAudioSources] = useState([])
-  const [sourceId, setSourceId] = useState(initialAudioSource || 'microphone')
-  const [providers, setProviders] = useState([])
-  const [routingAvailable, setRoutingAvailable] = useState(null)
-  const [preferredProvider, setPreferredProvider] = useState(() => loadModelSelection())
-  const [dgAvailable, setDgAvailable] = useState(false)
-  // Inline API-key entry — same keys are also editable globally (Home → Settings).
-  const [showKeys, setShowKeys] = useState(false)
-  const [documentMeta, setDocumentMeta] = useState(() => kitScoped && initialKit?.id ? listKitDocs(initialKit.id) : listDocs())
-
-  function refetchProviders() {
-    return apiFetch('/api/providers').then(r => r.json()).then(d => {
-      const list = d.providers || []
-      setProviders(list)
-      setRoutingAvailable(d.routing ? Boolean(d.routing.fast || d.routing.strong) : null)
-      setDgAvailable(!!d.deepgram)
-    }).catch(() => {})
-  }
-
+function LiveElapsedTime({ startedAt }) {
+  const [elapsed, setElapsed] = useState(() => performance.now() - startedAt)
   useEffect(() => {
-    refetchProviders()
-    window.electronAPI?.getAudioSources?.().then(srcs => {
-      setAudioSources(srcs || [])
-      // Prefer system audio on supported desktops; microphone remains a fallback.
-      if (!initialAudioSource && window.electronAPI?.platform !== 'linux') {
-        const screen = (srcs || []).find(s => /screen|entire|display/i.test(s.name))
-        if (screen) setSourceId(screen.id)
-      }
-    })
-  }, [])
-
-  useEffect(() => {
-    setDocumentMeta(kitScoped && initialKit?.id ? listKitDocs(initialKit.id) : listDocs())
-  }, [kitScoped, initialKit?.id])
-
-  function patch(p) {
-    const next = { ...profile, ...p }
-    setProfile(next)
-    if (kitScoped) onProfileChange?.(next)
-    else saveProfile(next)
-  }
-  const managed = isManaged()   // managed → hide model picker, let the server auto-route
-  const [resumePdfMsg, setResumePdfMsg] = useState('')
-  const [jdPdfMsg, setJdPdfMsg] = useState('')
-  const resumePdfRef = useRef(null)
-  const jdPdfRef = useRef(null)
-  const isLinux = typeof window !== 'undefined' && window.electronAPI?.platform === 'linux'
-  const inElectron = typeof window !== 'undefined' && !!window.electronAPI
-  const isDevLocal = Boolean(import.meta.env?.DEV)
-    && typeof window !== 'undefined'
-    && /^(localhost|127\.0\.0\.1)$/i.test(window.location?.hostname || '')
-  const [linuxAck, setLinuxAck] = useState(isDevLocal)
-  const [shareVerified, setShareVerified] = useState(isDevLocal)
-  const [protectionTest, setProtectionTest] = useState(
-    isDevLocal
-      ? { status: 'passed', message: 'Dev mode: local preflight unlocked for testing.' }
-      : { status: 'idle', message: '' },
-  )
-  const [meetingContext, setMeetingContext] = useState({ active: false, app: null, label: null })
-  const [shareMode, setShareMode] = useState('entire-screen')
-  // BYOK with no LLM configured → hints would error on every question mid-call. Block Start and say why.
-  // Public builds enforce the full Electron + OS protection + share-preview safety gate;
-  // frictionless bypass is strictly restricted to local dev mode.
-  const noLLM = !managed && (providers.length === 0 || routingAvailable === false)
-  const canStart = computeLiveCanStart({
-    dgAvailable,
-    noLLM,
-    inElectron: !!inElectron,
-    isLinux: !!isLinux,
-    linuxAck,
-    protectionStatus: protectionTest.status,
-    shareVerified,
-    isDevLocal,
-  })
-  // Mic preflight is amber (may hear you); SysAudio on Win/mac is green.
-  const micMode = sourceId === 'microphone'
-  const audioPreflightColor = micMode ? '#fbbf24' : (isLinux ? '#fbbf24' : '#4ade80')
-  const selectedExtraCount = documentMeta.filter(d => d.type !== 'resume' && d.type !== 'jd' && d.selected !== false).length
-  const contextSourceCount = Number(!!profile.resume?.trim()) + Number(!!profile.jobDescription?.trim()) + selectedExtraCount
-
-  const inp = { width: '100%', background: T.surface2, border: `1px solid ${T.border}`, color: T.text1, padding: '10px 12px', borderRadius: T.rCtrl, fontSize: readableTextSize(13), boxSizing: 'border-box', fontFamily: T.font }
-  const preflightOk = (ok) => ok ? '#4ade80' : '#f87171'
-
-  useEffect(() => {
-    window.electronAPI?.getMeetingContext?.().then(ctx => setMeetingContext(ctx || { active: false })).catch(() => {})
-    const off = window.electronAPI?.onMeetingDetected?.(ctx => {
-      setMeetingContext(typeof ctx === 'object' ? ctx : { active: !!ctx, app: null, label: null })
-      if (!isDevLocal) setShareVerified(false) // a meeting/config change invalidates the prior preview assertion
-    })
-    return () => { try { off?.() } catch {} }
-  }, [])
-
-  async function testCaptureProtection() {
-    setProtectionTest({ status: 'testing', message: 'Applying OS capture protection…' })
-    try {
-      const result = await window.electronAPI?.setContentProtection?.(true)
-      if (!result?.ok) {
-        setProtectionTest({ status: 'failed', message: result?.unsupported
-          ? 'OS capture protection is unsupported on this platform.'
-          : 'MockMate could not apply OS capture protection.' })
-        return
-      }
-      setProtectionTest({
-        status: 'passed',
-        message: 'OS protection applied. This does not prove your meeting share mode—verify the preview below.',
-      })
-    } catch {
-      trackProductEvent('preflight_failed', { reason: 'protection_test_failed' })
-      setProtectionTest({ status: 'failed', message: 'OS capture-protection test failed.' })
-    }
-  }
-
-  useEffect(() => {
-    trackProductEvent('live_setup')
-  }, [])
-
-  return (
-    <OverlayPanel
-      panelSize={panelSize}
-      stealth={stealth}
-      minimized={minimized}
-      onStealth={onStealth}
-      onMinimize={onMinimize}
-      onResize={onResize}
-      onDrag={onDrag}
-      onClose={onHome}
-      opacity={opacity}
-      onOpacity={onOpacity}
-      title="Live Interview setup"
-    >
-    <div style={{ flex: 1, minHeight: 0, background: T.bg, color: T.text1, fontFamily: T.font, overflowY: 'auto' }}>
-      <div style={{ maxWidth: 760, margin: '0 auto', padding: '22px 26px', display: 'flex', flexDirection: 'column', gap: 12, boxSizing: 'border-box' }}>
-
-        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, marginBottom: 4 }}>
-          <div style={{ flex: 1 }}>
-            <div style={{ fontSize: 22, fontWeight: 600, color: T.text1, fontFamily: T.fontDisplay, letterSpacing: '-0.01em' }}>Live Interview</div>
-            <div style={{ fontSize: readableTextSize(13), color: T.text2, marginTop: 3 }}>Verify share preview, then start. The overlay stays glanceable over your call.</div>
-          </div>
-          <button onClick={onHome} style={{ height: 38, padding: '0 16px', background: 'transparent', color: T.text2, border: `1px solid ${T.borderStrong}`, borderRadius: T.rCtrl, fontSize: readableTextSize(13), cursor: 'pointer', fontFamily: T.font }}>← Back</button>
-        </div>
-
-        {recoveredLive && (
-          <div role="status" style={{ background: 'rgba(20,184,166,0.10)', border: '1px solid rgba(20,184,166,0.40)', borderRadius: T.rCard, padding: '12px 14px', color: T.text1 }}>
-            <div style={{ fontSize: readableTextSize(13), fontWeight: 650 }}>Recover notes from an interrupted Live session</div>
-            <div style={{ fontSize: readableTextSize(12), color: T.text2, marginTop: 5, lineHeight: 1.5 }}>
-              {recoveredLive.transcript.length} saved question{recoveredLive.transcript.length === 1 ? '' : 's'} from your previous session. Notes are stored locally for up to 12 hours. Recovery opens a read-only timeline; it does not restart audio, reconnect the interview, or create a score.
-            </div>
-            <div style={{ display: 'flex', gap: 8, marginTop: 9 }}>
-              <button type="button" onClick={onRecoverLive} style={{ background: T.accentFrom, color: T.bg, border: 0, borderRadius: T.rCtrl, padding: '8px 12px', fontSize: readableTextSize(12), cursor: 'pointer' }}>View recovered notes</button>
-              <button type="button" onClick={onDiscardLive} style={{ background: 'transparent', color: T.text2, border: `1px solid ${T.borderStrong}`, borderRadius: T.rCtrl, padding: '8px 12px', fontSize: readableTextSize(12), cursor: 'pointer' }}>Discard</button>
-            </div>
-          </div>
-        )}
-
-        {/* Preflight — clear pass/fail before a real interview */}
-        <div style={{ background: T.surface1, border: `1px solid ${T.border}`, borderRadius: T.rCard, padding: '12px 14px' }}>
-          <div style={{ fontSize: readableTextSize(12), fontWeight: 600, color: T.text2, marginBottom: 8 }}>Preflight</div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: readableTextSize(12.5) }}>
-            <div style={{ color: preflightOk(dgAvailable) }}>{dgAvailable ? '✓' : '✗'} Deepgram (required for Live)</div>
-            <div style={{ color: preflightOk(!noLLM) }}>{noLLM ? '✗' : '✓'} AI ready {managed ? '(Managed)' : '(your keys)'}</div>
-            <div style={{ color: audioPreflightColor }}>
-              {micMode
-                ? '⚠ Microphone — may hear you; tap Answer this for each question (prefer System Audio on Win/macOS)'
-                : isLinux
-                  ? '⚠ System Audio unavailable on Linux — use Microphone'
-                  : '⚠ System Audio hears interviewer playback only — this session will not be scored unless candidate answers are captured separately'}
-            </div>
-            <div style={{ color: isLinux ? '#fbbf24' : (inElectron ? '#4ade80' : '#fbbf24') }}>
-              {isLinux
-                ? '⚠ Overlay stealth NOT supported on Linux — visible in screen share'
-                : inElectron
-                  ? '✓ Content protection available (Win/macOS) — still verify share preview'
-                  : isDevLocal
-                    ? '⚠ Local dev browser mode — preflight unlocked for local testing (no screen-capture protection)'
-                    : '⚠ Browser/dev mode — Live Start blocked (no screen-capture protection)'}
-            </div>
-          </div>
-        </div>
-
-        {!inElectron && !isDevLocal && (
-          <div role="alert" style={{ background: 'rgba(244,63,94,0.1)', border: '1px solid rgba(244,63,94,0.35)', borderRadius: T.rCtrl, padding: '10px 12px', fontSize: readableTextSize(12), color: '#fca5a5' }}>
-            <div style={{ fontWeight: 600, marginBottom: 4 }}>Live Start blocked</div>
-            <div>Live Interview needs the desktop app (Electron) for system audio + content protection. Open MockMate from the installed app, not a browser tab.</div>
-          </div>
-        )}
-
-        {inElectron && !isLinux && (
-          <div style={{ background: 'rgba(34,197,94,0.08)', border: '1px solid rgba(34,197,94,0.35)', borderRadius: T.rCtrl, padding: '10px 12px', fontSize: readableTextSize(12), color: T.text2 }}>
-            <div style={{ fontWeight: 600, marginBottom: 6, color: '#4ade80' }}>Test Stealth Mode</div>
-            <div style={{ marginBottom: 8, lineHeight: 1.45 }}>Step 1 checks whether MockMate can apply the operating-system protection flag. It cannot verify Zoom, Meet, or Teams by itself.</div>
-            <button type="button" onClick={testCaptureProtection} disabled={protectionTest.status === 'testing'}
-              style={{ marginBottom: 8, background: protectionTest.status === 'passed' ? 'rgba(34,197,94,0.18)' : 'rgba(94,234,212,0.14)', border: `1px solid ${protectionTest.status === 'failed' ? '#ef4444' : 'rgba(94,234,212,0.4)'}`, color: protectionTest.status === 'failed' ? '#fca5a5' : '#5eead4', borderRadius: 5, padding: '5px 10px', cursor: protectionTest.status === 'testing' ? 'default' : 'pointer', fontSize: readableTextSize(11), fontWeight: 700 }}>
-              {protectionTest.status === 'testing' ? 'Testing…' : protectionTest.status === 'passed' ? '✓ OS protection applied' : 'Run protection test'}
-            </button>
-            {protectionTest.message && <div role="status" style={{ color: protectionTest.status === 'failed' ? '#fca5a5' : protectionTest.status === 'passed' ? '#86efac' : T.text2, marginBottom: 8 }}>{protectionTest.message}</div>}
-            <div style={{ fontWeight: 600, marginBottom: 5, color: T.text1 }}>Step 2 — meeting preview</div>
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8 }}>
-              <span style={{ color: meetingContext.active ? '#86efac' : '#fbbf24' }}>
-                {meetingContext.active ? `✓ Detected ${meetingContext.label || 'meeting app'}` : '⚠ No supported meeting app detected'}
-              </span>
-              <select aria-label="Meeting share preview type" value={shareMode} onChange={e => { setShareMode(e.target.value); setShareVerified(false) }}
-                style={{ marginLeft: 'auto', background: T.surface2, color: T.text1, border: `1px solid ${T.border}`, borderRadius: 5, padding: '4px 7px', fontSize: readableTextSize(11) }}>
-                <option value="entire-screen">Entire screen</option>
-                <option value="window">Window</option>
-                <option value="browser-tab">Browser tab</option>
-              </select>
-            </div>
-            <div style={{ marginBottom: 8, lineHeight: 1.45 }}>Before a real interview: open your meeting share preview and confirm the MockMate overlay does <strong style={{ color: T.text1 }}>not</strong> appear in what others see.</div>
-            <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer' }}>
-              <input type="checkbox" checked={shareVerified} disabled={protectionTest.status !== 'passed'} onChange={e => { setShareVerified(e.target.checked); if (e.target.checked) trackProductEvent('preflight_verified') }} style={{ marginTop: 2 }} />
-              <span>I verified the <strong>{shareMode.replace('-', ' ')}</strong> preview{meetingContext.label ? ` in ${meetingContext.label}` : ''} — MockMate did not appear.</span>
-            </label>
-          </div>
-        )}
-
-        {isLinux && (
-          <div role="alert" style={{ background: 'rgba(245,158,11,0.1)', border: '1px solid rgba(245,158,11,0.4)', borderRadius: T.rCtrl, padding: '10px 12px', fontSize: readableTextSize(12), color: '#fbbf24' }}>
-            <div style={{ fontWeight: 600, marginBottom: 6 }}>Linux: overlay will appear in screen share</div>
-            <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer', color: T.text2 }}>
-              <input type="checkbox" checked={linuxAck} onChange={e => setLinuxAck(e.target.checked)} style={{ marginTop: 2 }} />
-              <span>I understand MockMate is visible in screen share on Linux and I still want to start (practice only / I accept the risk).</span>
-            </label>
-          </div>
-        )}
-
-        {!dgAvailable && (
-          <div role="alert" style={{ background: 'rgba(244,63,94,0.1)', border: '1px solid rgba(244,63,94,0.35)', borderRadius: T.rCtrl, padding: '10px 12px', fontSize: readableTextSize(12), color: '#fca5a5' }}>
-            ⚠ Live needs a <strong>Deepgram key</strong> to transcribe the interviewer. Add one in <strong>Settings → Voice</strong>, then come back.
-          </div>
-        )}
-        {dgAvailable && noLLM && (
-          <div role="alert" style={{ background: 'rgba(244,63,94,0.1)', border: '1px solid rgba(244,63,94,0.35)', borderRadius: T.rCtrl, padding: '10px 12px', fontSize: readableTextSize(12), color: '#fca5a5' }}>
-            ⚠ No AI provider connected — hints would fail on every question. Add an AI key in <strong>Settings</strong> (or switch to MockMate AI when hosted Managed is available), then come back.
-          </div>
-        )}
-
-        {/* Audio — needed before Start; keep above the fold */}
-        <div style={{ background: T.surface1, border: `1px solid ${T.border}`, borderRadius: T.rCard, padding: '12px 14px' }}>
-          <div style={{ fontSize: readableTextSize(12), fontWeight: 600, color: T.text2, marginBottom: 8 }}>Audio source</div>
-          {(() => {
-            const systemId = audioSources.find(s => /screen|entire|display/i.test(s.name))?.id || 'microphone'
-            const onMic = sourceId === 'microphone'
-            return (
-              <div style={{ fontSize: readableTextSize(12.5), color: T.text2, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <span>{onMic ? '🎤 Microphone' : '🖥️ System Audio'} <span style={{ color: T.text3 }}>· {onMic ? 'includes your voice; questions need confirmation' : 'interviewer-only; unscored unless you capture candidate answers'}</span></span>
-                {!isLinux && (
-                  <button type="button" onClick={() => setSourceId(onMic ? systemId : 'microphone')}
-                    style={{ marginLeft: 'auto', background: 'none', border: 'none', color: T.accentFrom, cursor: 'pointer', fontSize: readableTextSize(12), textDecoration: 'underline', padding: 0, fontFamily: T.font }}>
-                    {onMic ? 'Use System Audio' : 'Use microphone instead'}
-                  </button>
-                )}
-              </div>
-            )
-          })()}
-        </div>
-
-        <Section n={1} title="Interview" subtitle="Optional — name, role, company" defaultOpen={false}>
-        <Field label="Your name" htmlFor="live-profile-name"><input id="live-profile-name" style={inp} value={profile.name || ''} autoComplete="name" placeholder="e.g. Charan" onChange={e => patch({ name: e.target.value })} /></Field>
-        <Field label="Target role" htmlFor="live-target-role"><input id="live-target-role" style={inp} value={profile.targetRole || ''} placeholder="e.g. Senior AI Engineer" onChange={e => patch({ targetRole: e.target.value })} /></Field>
-        <Field label="Target company (sharpens 'why us' answers + web search)" htmlFor="live-target-company"><input id="live-target-company" style={inp} value={profile.targetCompany || ''} placeholder="e.g. Stripe" onChange={e => patch({ targetCompany: e.target.value })} /></Field>
-        </Section>
-
-        <Section
-          n={2}
-          title="Interview Playbook"
-          subtitle="Recommended · 1-click role templates, saved presets & auto-routed rules"
-          defaultOpen
-          highlight
-        >
-          <div style={{ fontSize: readableTextSize(11.5), color: T.text2, lineHeight: 1.5 }}>
-            Pick a role playbook below or write your own rules (`VOICE:`, `TRUTH:`, `CODING/DSA:`, `SYSTEM DESIGN:`, `SQL/DATABASE:`). MockMate always retains your core rules and dynamically routes matching sections for each question.
-          </div>
-          <CustomPromptStudio
-            value={profile.customPrompt || ''}
-            onChange={nextPrompt => patch({ customPrompt: String(nextPrompt || '').slice(0, CUSTOM_INSTRUCTIONS_STORE_MAX) })}
-          />
-        </Section>
-
-        <Section n={3} title="Interview Documents" subtitle={`${contextSourceCount} source${contextSourceCount === 1 ? '' : 's'} ready · choose exactly what AI may use`} defaultOpen={false}>
-        <div style={{ fontSize: readableTextSize(11), color: T.text3, lineHeight: 1.45, marginBottom: 4 }}>
-          {kitScoped
-            ? 'Resume & JD below feed identity answers. Supporting files belong to this Kit; check only the material you want used for this opportunity.'
-            : 'Resume & JD below feed identity answers. Knowledge banks / notes go in the library — check what to use. They are not duplicated in the list.'}
-        </div>
-        <Field label="Resume (optional — answers reference your projects)" htmlFor="live-profile-resume">
-          <textarea id="live-profile-resume" rows={3} style={{ ...inp, resize: 'vertical' }} value={profile.resume || ''} placeholder="Paste resume text…" onChange={e => patch({ resume: e.target.value })} />
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 5 }}>
-            <button type="button" onClick={() => resumePdfRef.current?.click()} aria-label="Upload resume PDF"
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: readableTextSize(10), color: '#5eead4', cursor: 'pointer', background: 'rgba(13,148,136,0.12)', border: '1px solid rgba(13,148,136,0.3)', borderRadius: 6, padding: '4px 9px', fontFamily: T.font }}>
-              📄 Upload PDF
-            </button>
-            <input ref={resumePdfRef} type="file" accept="application/pdf,.pdf" aria-label="Choose a resume PDF" style={{ display: 'none' }}
-              onChange={async e => {
-                const file = e.target.files?.[0]; e.target.value = ''
-                if (!file) return
-                setResumePdfMsg('Reading resume PDF…')
-                try {
-                  const text = await extractPdfText(file)
-                  if (text && text.length > 20) { patch({ resume: text }); setResumePdfMsg(`✓ Loaded ${text.length.toLocaleString()} chars`) }
-                  else setResumePdfMsg('⚠ No text found (scanned image?) — paste it instead')
-                } catch { setResumePdfMsg('⚠ Could not read that PDF — please paste the text') }
-              }} />
-            {resumePdfMsg && <span role={resumePdfMsg.startsWith('⚠') ? 'alert' : 'status'} aria-live={resumePdfMsg.startsWith('⚠') ? 'assertive' : 'polite'} style={{ fontSize: readableTextSize(10), color: resumePdfMsg.startsWith('⚠') ? '#fca5a5' : '#86efac' }}>{resumePdfMsg}</span>}
-          </div>
-        </Field>
-        <Field label="Job description (optional — sharpens answers to this role)" htmlFor="live-profile-job-description">
-          <textarea id="live-profile-job-description" rows={2} style={{ ...inp, resize: 'vertical' }} value={profile.jobDescription || ''} placeholder="Paste job description…" onChange={e => patch({ jobDescription: e.target.value })} />
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 5 }}>
-            <button type="button" onClick={() => jdPdfRef.current?.click()} aria-label="Upload job description PDF"
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: readableTextSize(10), color: '#5eead4', cursor: 'pointer', background: 'rgba(13,148,136,0.12)', border: '1px solid rgba(13,148,136,0.3)', borderRadius: 6, padding: '4px 9px', fontFamily: T.font }}>
-              📄 Upload PDF
-            </button>
-            <input ref={jdPdfRef} type="file" accept="application/pdf,.pdf" aria-label="Choose a job description PDF" style={{ display: 'none' }}
-              onChange={async e => {
-                const file = e.target.files?.[0]; e.target.value = ''
-                if (!file) return
-                setJdPdfMsg('Reading job description PDF…')
-                try {
-                  const text = await extractPdfText(file)
-                  if (text && text.length > 20) { patch({ jobDescription: text }); setJdPdfMsg(`✓ JD loaded ${text.length.toLocaleString()} chars`) }
-                  else setJdPdfMsg('⚠ No text found (scanned image?) — paste it instead')
-                } catch { setJdPdfMsg('⚠ Could not read that PDF — please paste the text') }
-              }} />
-            {jdPdfMsg && <span role={jdPdfMsg.startsWith('⚠') ? 'alert' : 'status'} aria-live={jdPdfMsg.startsWith('⚠') ? 'assertive' : 'polite'} style={{ fontSize: readableTextSize(10), color: jdPdfMsg.startsWith('⚠') ? '#fca5a5' : '#86efac' }}>{jdPdfMsg}</span>}
-          </div>
-        </Field>
-        <Field label={kitScoped ? 'Kit-only knowledge & notes (checked = used for retrieval)' : 'Knowledge & notes (checked = used for retrieval)'}>
-          <Documents
-            key={kitScoped ? `kit:${initialKit.id}` : 'shared-library'}
-            kitId={kitScoped ? initialKit.id : null}
-            hideBioTypes
-            onLibraryChange={setDocumentMeta}
-          />
-        </Field>
-        </Section>
-
-        <Section n={4} title="More options" subtitle="Language and coding" defaultOpen={false}>
-        <div role="status" style={{ fontSize: readableTextSize(11.5), color: T.text2, lineHeight: 1.5 }}>
-          <strong style={{ color: T.text1 }}>AI routing: {resolveLiveProviderSelection(preferredProvider, providers) ? (providers.find(p => p.id === preferredProvider)?.label || preferredProvider) + ' (primary)' : 'Automatic'}.</strong> An unavailable primary may fall back before producing an answer. Only verified provider tests can establish whether an API key works.
-        </div>
-
-        {!managed && <Field label="Primary AI provider for this interview" htmlFor="live-ai-provider">
-          <select id="live-ai-provider" style={inp}
-            value={resolveLiveProviderSelection(preferredProvider, providers)}
-            onChange={e => { setPreferredProvider(e.target.value); persistModelSelection(e.target.value) }}>
-            <option value="">Automatic (choose a healthy provider)</option>
-            {providers.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
-          </select>
-          <span style={{ fontSize: readableTextSize(10.5), color: T.text3 }}>Choose your tested primary (e.g. Groq). Automatic fallback remains available if it fails. The choice is saved for this account.</span>
-        </Field>}
-
-        <Field label="Turn detection (interviewer pauses)" htmlFor="live-turn-detection">
-          <select id="live-turn-detection" style={inp} value={profile.turnDetection || 'balanced'}
-            onChange={e => patch({ turnDetection: e.target.value })}>
-            <option value="responsive">Responsive · 200 ms pause, more false starts</option>
-            <option value="balanced">Balanced · 300 ms pause (recommended)</option>
-            <option value="thoughtful">Thoughtful · 500 ms pause, fewer interrupted questions</option>
-          </select>
-          <span style={{ fontSize: readableTextSize(10.5), color: T.text3 }}>Uses Deepgram endpointing on reconnect. This is not Pipecat Smart Turn model inference. Switch to Thoughtful if questions are prematurely split.</span>
-        </Field>
-
-        <Field label="Interview language" htmlFor="live-interview-language">
-          <select id="live-interview-language" style={inp} value={profile.language || 'English'} onChange={e => patch({ language: e.target.value })}>
-            {LANGUAGES.map(l => <option key={l} value={l}>{l}</option>)}
-          </select>
-        </Field>
-
-        <Field label="Coding language (spoken and screenshot questions)" htmlFor="live-coding-language">
-          <select id="live-coding-language" style={inp} value={profile.codingLanguage || 'Python'} onChange={e => patch({ codingLanguage: e.target.value })}>
-            {CODING_LANGUAGES.map(l => <option key={l} value={l}>{l}</option>)}
-          </select>
-        </Field>
-        </Section>
-
-        <button disabled={!canStart} onClick={() => {
-          // Kit-owned materials remain separate from the shared profile/document library.
-          if (!kitScoped) {
-            if (profile.resume?.trim()) addDoc({ name: 'Resume', type: 'resume', text: profile.resume })
-            if (profile.jobDescription?.trim()) addDoc({ name: 'Job Description', type: 'jd', text: profile.jobDescription })
-          }
-          const selectedDocumentIds = kitScoped ? getKitSelectedDocIds(initialKit.id) : getSelectedDocIds()
-          const interviewConfig = buildInterviewConfig({ profile, selectedDocumentIds, source: 'live' })
-          if (kitScoped) {
-            interviewConfig.kitId = initialKit.id
-            interviewConfig.kitName = initialKit.name || 'Interview Kit'
-          }
-          onStart({ profile, sourceId, provider: managed ? '' : resolveLiveProviderSelection(preferredProvider, providers), interviewConfig, kitId: initialKit?.id, kitName: initialKit?.name })
-        }}
-          style={{ position: 'sticky', bottom: 0, zIndex: 3, height: 52, background: canStart ? T.accent : T.surface2, color: canStart ? '#fff' : T.text3, border: `1px solid ${canStart ? 'rgba(103,232,249,0.45)' : T.border}`, borderRadius: T.rCtrl, boxShadow: '0 -10px 24px rgba(6,12,22,0.78)', fontSize: readableTextSize(15), fontWeight: 700, cursor: canStart ? 'pointer' : 'default', fontFamily: T.font }}>
-          Start Live →
-        </button>
-        {!canStart && (
-          <div style={{ fontSize: readableTextSize(11.5), color: T.text3, marginTop: -4 }}>
-            {!inElectron ? 'Open the desktop app to start.'
-              : !dgAvailable ? 'Add Voice (Deepgram) in Settings first.'
-              : noLLM ? (providers.length ? 'All AI providers are temporarily unavailable. Test your keys in Settings.' : 'Add an AI provider key in Settings first.')
-              : isLinux ? 'Acknowledge the Linux screen-share risk above.'
-              : 'Check the share-preview box above to enable Start.'}
-          </div>
-        )}
-      </div>
-    </div>
-    </OverlayPanel>
-  )
-}
-
-function Field({ label, children, htmlFor }) {
-  return (
-    <div>
-      {htmlFor
-        ? <label htmlFor={htmlFor} style={{ display: 'block', fontSize: readableTextSize(11.5), color: T.text2, marginBottom: 6, fontFamily: T.font }}>{label}</label>
-        : <div style={{ fontSize: readableTextSize(11.5), color: T.text2, marginBottom: 6, fontFamily: T.font }}>{label}</div>}
-      {children}
-    </div>
-  )
-}
-
-// Numbered, collapsible setup section (declutters the flat form — the LockedIn 1·2·3 pattern).
-function Section({ n, title, subtitle, defaultOpen = true, highlight = false, children }) {
-  const [open, setOpen] = useState(defaultOpen)
-  return (
-    <div style={{
-      background: highlight ? 'linear-gradient(145deg, rgba(8,145,178,0.13), rgba(15,23,42,0.96) 58%)' : T.surface1,
-      border: `1px solid ${highlight ? 'rgba(34,211,238,0.58)' : T.border}`,
-      boxShadow: highlight ? '0 0 0 1px rgba(34,211,238,0.08), 0 10px 28px rgba(8,145,178,0.10)' : 'none',
-      borderRadius: T.rCard,
-      overflow: 'hidden',
-    }}>
-      <button onClick={() => setOpen(o => !o)}
-        style={{ display: 'flex', alignItems: 'center', gap: 12, width: '100%', padding: '13px 16px', background: 'transparent', border: 'none', cursor: 'pointer', fontFamily: T.font, textAlign: 'left' }}>
-        <span style={{ width: 24, height: 24, borderRadius: '50%', background: highlight ? 'rgba(34,211,238,0.16)' : T.surface2, border: `1px solid ${highlight ? 'rgba(34,211,238,0.55)' : T.border}`, color: highlight ? '#67e8f9' : T.text2, display: 'grid', placeItems: 'center', fontSize: readableTextSize(12), fontWeight: 700, flexShrink: 0 }}>{n}</span>
-        <span style={{ flex: 1 }}>
-          <span style={{ display: 'block', fontSize: readableTextSize(14), fontWeight: 600, color: highlight ? '#ecfeff' : T.text1 }}>{title}</span>
-          {subtitle && <span style={{ display: 'block', fontSize: readableTextSize(11.5), color: highlight ? '#67e8f9' : T.text3, marginTop: 1 }}>{subtitle}</span>}
-        </span>
-        <span style={{ color: T.text3, fontSize: readableTextSize(12) }}>{open ? '▾' : '▸'}</span>
-      </button>
-      {open && <div style={{ padding: '0 16px 16px', display: 'flex', flexDirection: 'column', gap: 12 }}>{children}</div>}
-    </div>
-  )
+    const timer = setInterval(() => setElapsed(performance.now() - startedAt), 1000)
+    return () => clearInterval(timer)
+  }, [startedAt])
+  return <span style={{ fontSize: 14, color: overlayTheme.text2, fontFamily: T.fontMono, fontVariantNumeric: 'tabular-nums' }}>{fmtClock(elapsed)}</span>
 }
 
 // ── Live overlay ──────────────────────────────────────────────────────────────
-function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, sourceId, provider: initialProvider, onEnd, panelSize, stealth, minimized, onStealth, onMinimize, onResize, onDrag, opacity, onOpacity, screenAnalysis, screenAnalyzing, screenFlowStatus, onDismissScreen, codingDetected, onCaptureScreen, onContinueScreen, onNewScreen, onUndoScreen, onReanalyze, onPipActive, pip: initialPip, clickThrough, onClickThrough, onLiveSpokenQuestion, captureDisplays, captureDisplayId, onCaptureDisplayId, interviewConfig: initialInterviewConfig, kitId }) {
+function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, sourceId, provider: initialProvider, onEnd, onSessionEnd, panelSize, stealth, minimized, onStealth, onMinimize, onResize, onDrag, opacity, onOpacity, screenAnalysis, screenAnalyzing, screenFlowStatus, onDismissScreen, codingDetected, onCaptureScreen, onContinueScreen, onNewScreen, onUndoScreen, onReanalyze, onPipActive, pip: initialPip, clickThrough, onClickThrough, captureDisplays, captureDisplayId, onCaptureDisplayId, interviewConfig: initialInterviewConfig, kitId }) {
   const interviewConfigRef = useRef(initialInterviewConfig || {
     ...buildInterviewConfig({
       profile,
@@ -610,6 +170,7 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
   const [manualQ, setManualQ] = useState('') // last candidate/interviewer text awaiting Answer this
   const [typedQ, setTypedQ] = useState('')   // user-typed question → Enter submits to LLM
   const [switchingAudio, setSwitchingAudio] = useState(false)
+  const switchingAudioRef = useRef(false)
   const [pipWindow, setPipWindow] = useState(initialPip || null)
   const [pipProtected, setPipProtected] = useState(true)  // false → show warning banner
   const pipSupported = typeof window !== 'undefined' && !!window.documentPictureInPicture
@@ -621,7 +182,6 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
   // Answer verbosity — same SOT as Settings (`getAnswerStyle` / `persistAnswerStyle`).
   const [answerStyle, setAnswerStyle] = useState(() => getAnswerStyle())
   const answerStyleRef = useRef(getAnswerStyle())
-  const [clock, setClock] = useState(0)
   const [error, setError] = useState(initialStorageWarning)
   const [extraContext, setExtraContext] = useState('')
   const [expandedAnswers, setExpandedAnswers] = useState(() => new Set())
@@ -646,7 +206,9 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
   }
   const genManagerRef = useRef(null)
   if (!genManagerRef.current) genManagerRef.current = createGenerationManager()
+  const liveHintTraceRef = useRef(null)
   const sessionActiveRef = useRef(true)
+  const closeCaptureJournalRef = useRef(null)
   const checkpointRowsRef = useRef(transcript)
   checkpointRowsRef.current = transcript
   const pendingManualQ = useRef(null) // { text, questionId } | null — never lose id on mic flush
@@ -669,7 +231,7 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
   const liveSourceIdRef = useRef(sourceId)
   const diarizationLockedRef = useRef(false)
   const degradedRef = useRef(false)
-  const startedAt = useRef(Date.now())
+  const startedAt = useRef(performance.now())
   const streamTimer = useRef(null)
   const latestQuestionRef = useRef(null)
   const latestAnswerRef = useRef(null)
@@ -869,22 +431,59 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
 
   useEffect(() => {
     const scope = activeAccountScope()
+    const runId = sessionIdRef.current
     const committed = new Map()
-    let queue = Promise.resolve(), alive = true
-    const off = interviewStateRef.current.subscribe(snapshot => {
-      const pending = snapshot.speechTurns.map((turn,seq) => ({ ...turn,seq }))
-        .filter(turn => committed.get(turn.id) !== JSON.stringify(turn))
-      if (!pending.length) return
-      queue = queue.then(async () => {
-        for (let i=0;i<pending.length;i+=100) {
-          const batch = pending.slice(i,i+100)
-          const ack = await appendCapturedTurns(sessionIdRef.current,batch,scope)
-          if (ack?.enabled === false) return
-          for (const turn of batch) committed.set(turn.id,JSON.stringify(turn))
+    let latest = null
+    let failed = []
+    let draining = false
+    let closed = false
+
+    async function drain() {
+      if (draining) return
+      draining = true
+      try {
+        while (!closed && latest) {
+          const turns = latest
+          latest = null
+          const changes = turns.map((turn, seq) => {
+            const record = { ...turn, seq }
+            return { record, serialized: JSON.stringify(record) }
+          }).filter(({ record, serialized }) => committed.get(record.id) !== serialized)
+          if (!changes.length || (changes.length === failed.length &&
+            changes.every(({ serialized }, index) => serialized === failed[index]))) continue
+
+          const batch = changes.slice(0, 100)
+          try {
+            const ack = await appendCapturedTurns(runId, batch.map(({ record }) => record), scope)
+            if (closed || ack?.enabled === false) continue
+            for (const { record, serialized } of batch) committed.set(record.id, serialized)
+            failed = []
+            // Reuse this snapshot for remaining turns only if nothing newer arrived.
+            if (!latest && changes.length > batch.length) latest = turns
+          } catch (error) {
+            if (closed) continue
+            failed = changes.map(({ serialized }) => serialized)
+            diagnostic('session', 'capture_commit_failed', { runId, errorCode: error.code || 'capture_write_failed' }, 'error')
+            setError('Capture could not be saved. Keep this window open and copy your transcript before leaving.')
+          }
         }
-      }).catch(error => { diagnostic('session','capture_commit_failed',{ runId:sessionIdRef.current,errorCode:error.code || 'capture_write_failed' },'error'); if (alive) setError('Capture could not be saved. Keep this window open and copy your transcript before leaving.') })
+      } finally {
+        draining = false
+      }
+    }
+
+    const off = interviewStateRef.current.subscribe(snapshot => {
+      latest = snapshot.speechTurns
+      void drain()
     })
-    return () => { alive = false; off() }
+    const close = () => {
+      if (closed) return
+      closed = true
+      latest = null
+      off()
+    }
+    closeCaptureJournalRef.current = close
+    return close
   }, [])
 
 
@@ -955,21 +554,23 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
     } catch (e) { console.warn('PiP failed:', e.message) }
   }
 
-  useEffect(() => {
-    const id = setInterval(() => setClock(Date.now() - startedAt.current), 1000)
-    return () => clearInterval(id)
-  }, [])
-
-  const latestQuestion = [...transcript].filter(s => s.isQuestion).at(-1)
+  const questionFeed = useMemo(() => transcript.filter(s => s.isQuestion).reverse(), [transcript])
+  const latestQuestion = questionFeed[0]
   const latestQuestionId = latestQuestion?.questionId
-  const latestHasAnswer = !!(latestQuestion?.hint && (latestQuestion.answer !== undefined || latestQuestion.hint.incomplete))
-  const scrollLatestIntoView = useCallback((target, block = 'start') => {
+  const latestHasAnswer = !!(latestQuestion?.hint && (latestQuestion.answer?.trim() || latestQuestion.hint.incomplete))
+  const releaseProgrammaticScroll = useCallback(() => {
+    clearTimeout(programmaticScrollTimerRef.current)
+    programmaticScrollRef.current = false
+  }, [])
+  useEffect(() => releaseProgrammaticScroll, [releaseProgrammaticScroll])
+  const scrollLatestIntoView = useCallback((target, animate = false) => {
     if (!target) return
     programmaticScrollRef.current = true
     clearTimeout(programmaticScrollTimerRef.current)
-    target.scrollIntoView({ behavior: 'smooth', block, inline: 'nearest' })
-    programmaticScrollTimerRef.current = setTimeout(() => { programmaticScrollRef.current = false }, 500)
-  }, [])
+    const smooth = animate && !window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
+    target.scrollIntoView({ behavior: smooth ? 'smooth' : 'instant', block: 'start', inline: 'nearest' })
+    programmaticScrollTimerRef.current = setTimeout(releaseProgrammaticScroll, smooth ? 500 : 60)
+  }, [releaseProgrammaticScroll])
 
   useEffect(() => {
     if (!latestQuestionId) return
@@ -978,7 +579,8 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
       return
     }
     const frame = requestAnimationFrame(() => {
-      scrollLatestIntoView(latestQuestionRef.current)
+      if (followLatestRef.current) scrollLatestIntoView(latestQuestionRef.current)
+      else setShowJumpLatest(true)
     })
     return () => cancelAnimationFrame(frame)
   }, [latestQuestionId, scrollLatestIntoView])
@@ -992,14 +594,17 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
       setShowJumpLatest(true)
       return
     }
-    const frame = requestAnimationFrame(() => scrollLatestIntoView(latestAnswerRef.current))
+    const frame = requestAnimationFrame(() => {
+      if (followLatestRef.current) scrollLatestIntoView(latestAnswerRef.current)
+      else setShowJumpLatest(true)
+    })
     return () => cancelAnimationFrame(frame)
   }, [latestQuestionId, latestHasAnswer, scrollLatestIntoView])
 
   const jumpToLatest = useCallback(() => {
     followLatestRef.current = true
     setShowJumpLatest(false)
-    scrollLatestIntoView(latestAnswerRef.current || latestQuestionRef.current)
+    scrollLatestIntoView(latestAnswerRef.current || latestQuestionRef.current, true)
   }, [scrollLatestIntoView])
 
   const copyFeedText = useCallback(async (key, value) => {
@@ -1041,6 +646,7 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
     return {
       question: qText, profile: profileRef.current, conversationHistory: history,
       provider: providerRef.current, language: profileRef.current?.language || 'English',
+      primaryOnly: Boolean(providerRef.current),
       extraContext: [extraContextRef.current, ragContext].filter(Boolean).join('\n\n') || undefined,
       mode: coachModeRef.current ? 'coach' : 'answer',
       style: answerStyleRef.current, autoSkip: getAutoSkip(),
@@ -1093,6 +699,13 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
     }
   }
 
+  function markHintContentCommitted(node, row) {
+    const trace = liveHintTraceRef.current
+    if (!node || !trace || !sessionActiveRef.current || activeQuestionIdRef.current !== row.questionId
+      || trace.requestId !== row.hintStreamRequestId || trace.turnId !== row.questionId) return
+    trace.markVisible()
+  }
+
   // Hint generation — only after QUESTION_COMMITTED (or manual Answer this).
   async function generateHint(question, { force, manual = false, questionId: existingQuestionId, captureMs } = {}) {
     if (!question) return
@@ -1140,7 +753,6 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
     const classification = plan.classification
     state.attachClassification(qRec.id, classification)
     lastClassificationRef.current = classification
-    try { onLiveSpokenQuestion?.(qRec.text) } catch {}
 
     const selectedScreen = plan.selectedScreen
     const relevance = plan.relevance
@@ -1186,8 +798,10 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
       questionId,
       reason: topicSwitch ? 'topic_switch' : 'new_question',
     })
-    state.setQuestionGeneration?.(questionId, gen.generationId)
+    state.setQuestionGeneration?.(questionId, gen.generationId, { retry: Boolean(force && manual && existingQuestionId) })
     activeGenerationRef.current = gen
+    liveHintTraceRef.current = null
+    const accountScope = activeAccountScope()
     const isCurrent = () => sessionActiveRef.current && gen.canCommit()
 
     clearTimeout(lockTimerRef.current)
@@ -1199,6 +813,11 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
 
     let incomplete = false
     let gotToken = false
+    let hintTrace = null
+    let rawAnswer = '', answer = '', hintObj = null
+    let parsedLength = 0
+    let answerFrame = null
+    let hasVisibleAnswer = false
     const markIncomplete = (answer, hintObj, reason) => {
       incomplete = true
       hintIncompleteRef.current = true
@@ -1224,7 +843,10 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
     // stall (no new tokens for LIVE_HINT_STALL_TIMEOUT_MS) ends it.
     const onBackstop = reason => () => {
       if (!isCurrent()) return
+      readBufferedAnswer()
+      cancelAnswerFrame()
       hintInFlight.current = false
+      hintTrace?.finish('hint_failed', { reason: 'timeout', partial: Boolean(lastAnswer.trim()) }, 'warn')
       setHintLoading(false); setStreaming(false); setBuyTimePhrase('')
       if (gotToken || incomplete) markIncomplete(lastAnswer, lastHintObj, reason)
       else {
@@ -1273,7 +895,7 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
     const clearTimers = () => {
       clearTimeout(lockTimeout)
       clearTimeout(postMetaTimerRef.current)
-      clearTimeout(programmaticScrollTimerRef.current)
+      cancelAnswerFrame()
     }
 
     const logTrace = (status) => {
@@ -1287,7 +909,7 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
       }))
     }
 
-    const finalize = (answer, hintObj) => {
+    const finalize = (answer, hintObj, hintStreamRequestId = null) => {
       if (!isCurrent()) return
       if (incomplete || hintIncompleteRef.current) return // never finalize over an incomplete upsert
       clearTimers()
@@ -1298,7 +920,7 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
       if (answer?.trim()) metricsRef.current?.markFirstToken?.(timing)
       if (formattedAnswer.includes('```') && !autoExpandedCodeRef.current.has(questionId)) {
         autoExpandedCodeRef.current.add(questionId)
-        setExpandedAnswers(prev => new Set(prev).add(qText))
+        setExpandedAnswers(prev => new Set(prev).add(questionId))
       }
       const layers = glanceLayers(formattedAnswer, hintObj || {})
       const finalHint = {
@@ -1327,9 +949,9 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
         hint: finalHint,
         validation: { status: 'ok' },
       })
+      upsert({ isQuestion: true, answer: layers.fullAnswer || answer, hint: finalHint, hintStreamRequestId })
       gen.complete()
       logTrace('completed')
-      upsert({ isQuestion: true, answer: layers.fullAnswer || answer, hint: finalHint })
     }
     const resetSkip = () => {
       if (!isCurrent()) return
@@ -1349,6 +971,7 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
         hintInFlight.current = false
         setHintLoading(false); setStreaming(false); setBuyTimePhrase('')
         markIncomplete('', lastHintObj, 'no tokens after meta')
+        hintTrace?.finish('hint_failed', { reason: 'timeout', partial: false }, 'warn')
         try { gen.fail('no_tokens_after_meta') } catch {}
       }, 8000)
     }
@@ -1390,7 +1013,51 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
       preparationMs: Math.round(retrievalStarted - preparationStarted),
       retrievalMs: Math.round(performance.now() - retrievalStarted),
     })
-    let rawAnswer = '', answer = '', hintObj = null
+    function readBufferedAnswer() {
+      if (rawAnswer.length === parsedLength) return
+      parsedLength = rawAnswer.length
+      const cleaned = stripHintMeta(rawAnswer)
+      if (Object.keys(cleaned.meta).length) {
+        hintObj = {
+          ...(hintObj || { confidence: 'general' }),
+          confidence: cleaned.meta.confidence === 'resume' ? 'resume' : (hintObj?.confidence || 'general'),
+          questionType: cleaned.meta.type || hintObj?.questionType,
+          pattern: cleaned.meta.pattern ?? hintObj?.pattern ?? null,
+          complexity: cleaned.meta.complexity ?? hintObj?.complexity ?? null,
+          watchOut: cleaned.meta.watch || cleaned.meta.watchOut || hintObj?.watchOut || null,
+        }
+        lastHintObj = hintObj
+      }
+      answer = cleaned.pending ? '' : cleaned.prose
+      lastAnswer = ensureCodingCodeBlock(answer, hintObj?.questionType || classification.questionType)
+    }
+    function cancelAnswerFrame() {
+      if (answerFrame !== null) cancelAnimationFrame(answerFrame)
+      answerFrame = null
+    }
+    function publishBufferedAnswer() {
+      answerFrame = null
+      if (!isCurrent()) return
+      readBufferedAnswer()
+      if (!answer.trim()) return
+      if (!hasVisibleAnswer) {
+        hasVisibleAnswer = true
+        metricsRef.current?.markFirstToken?.(timing)
+        setHintLoading(false)
+        setStreaming(true)
+      }
+      if (lastAnswer.includes('```') && !autoExpandedCodeRef.current.has(questionId)) {
+        autoExpandedCodeRef.current.add(questionId)
+        setExpandedAnswers(prev => new Set(prev).add(questionId))
+      }
+      const layers = glanceLayers(lastAnswer, hintObj || {})
+      const liveHint = {
+        ...(hintObj || { confidence: 'general' }), opener: layers.opener, keyPoints: layers.keyPoints,
+        fullAnswer: layers.fullAnswer || lastAnswer, watchOut: layers.watchOut || hintObj?.watchOut || null,
+      }
+      upsert({ answer: layers.fullAnswer || lastAnswer, hint: liveHint, hintStreamRequestId: requestId })
+      setHint(liveHint)
+    }
     // Adopt the early request only if it was prepared for exactly this request body;
     // otherwise claim() aborts it and the normal request below is sent.
     const requestBody = hintBody()
@@ -1399,12 +1066,30 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
     }) || null
     if (early) gen.signal?.addEventListener?.('abort', early.abort, { once: true })
     let earlyResponse = early?.response || null
+    const requestId = early?.requestId || createDiagnosticRequestId('hint')
+    const startedAt = early?.startedAt ?? performance.now()
+    hintTrace = createRendererExecutionTrace('live', {
+      requestId, sessionId: sessionIdRef.current, turnId: questionId, transport: 'sse',
+    }, { signal: gen.signal, cancellationEvent: 'hint_cancelled', accountScope })
+    let visible = false
+    liveHintTraceRef.current = {
+      requestId, turnId: questionId,
+      markVisible: () => {
+        if (visible || accountScope !== activeAccountScope() || gen.status === 'cancelled' || gen.status === 'stale') return
+        visible = true
+        hintTrace.emit('hint_first_visible', { durationMs: Math.round(performance.now() - startedAt) })
+      },
+    }
     const controller = createLiveSessionController({
       isCurrent,
+      requestId,
       getSignal: () => gen.signal,
       getHintBody: () => requestBody,
       getPrefetchedResponse: () => { const response = earlyResponse; earlyResponse = null; return response },
-      onMarkFallback: () => { metricsRef.current?.markFallback?.() },
+      onMarkFallback: status => {
+        hintTrace.finish('hint_failed', { status, reason: 'stream_unavailable', partial: false }, 'warn')
+        metricsRef.current?.markFallback?.()
+      },
       onSkip: () => { metricsRef.current?.markSkip?.(); resetSkip() },
       onFallbackHint: h => {
         gotToken = true
@@ -1431,7 +1116,7 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
           }
           if (isCurrent()) {
             setHint(hintObj); setHintLoading(false); setStreaming(true)
-            upsert({ isQuestion: true, answer: '', hint: hintObj })
+            upsert({ isQuestion: true, answer: '', hint: hintObj, hintStreamRequestId: null })
             armPostMetaWatchdog()
           }
         } else if (ev === 'token') {
@@ -1439,36 +1124,8 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
           armStallBackstop()
           clearTimeout(postMetaTimerRef.current)
           rawAnswer += typeof data === 'string' ? data : ''
-          const cleaned = stripHintMeta(rawAnswer)
-          if (Object.keys(cleaned.meta).length) {
-            hintObj = {
-              ...(hintObj || { confidence: 'general' }),
-              confidence: cleaned.meta.confidence === 'resume' ? 'resume' : (hintObj?.confidence || 'general'),
-              questionType: cleaned.meta.type || hintObj?.questionType,
-              pattern: cleaned.meta.pattern ?? hintObj?.pattern ?? null,
-              complexity: cleaned.meta.complexity ?? hintObj?.complexity ?? null,
-              watchOut: cleaned.meta.watch || cleaned.meta.watchOut || hintObj?.watchOut || null,
-            }
-            lastHintObj = hintObj
-          }
-          answer = cleaned.pending ? '' : cleaned.prose
-          if (answer?.trim()) metricsRef.current?.markFirstToken?.(timing)
-          const formattedAnswer = ensureCodingCodeBlock(answer, hintObj?.questionType || classification.questionType)
-          if (formattedAnswer.includes('```') && !autoExpandedCodeRef.current.has(questionId)) {
-            autoExpandedCodeRef.current.add(questionId)
-            setExpandedAnswers(prev => new Set(prev).add(qText))
-          }
-          lastAnswer = formattedAnswer
-          const layers = glanceLayers(formattedAnswer, hintObj || {})
-          const liveHint = {
-            ...(hintObj || { confidence: 'general' }),
-            opener: layers.opener,
-            keyPoints: layers.keyPoints,
-            fullAnswer: layers.fullAnswer || formattedAnswer,
-            watchOut: layers.watchOut || hintObj?.watchOut || null,
-          }
-          upsert({ answer: layers.fullAnswer || formattedAnswer, hint: liveHint })
-          setHint(liveHint)
+          if (!hasVisibleAnswer) publishBufferedAnswer()
+          else if (answerFrame === null) answerFrame = requestAnimationFrame(publishBufferedAnswer)
         } else if (ev === 'usage') {
           const u = data || {}
           setUsage(s => ({ tokens: s.tokens + (u.input || 0) + (u.output || 0), cost: s.cost + estimateCost(u.model, u.input || 0, u.output || 0) }))
@@ -1476,10 +1133,13 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
           metricsRef.current?.markProviderEvent?.(data || {})
           if (data?.type === 'started') upsert({ providerUsed:{ provider:String(data.provider || '').slice(0,120),model:String(data.model || '').slice(0,160),fallback:Number(data.attemptIndex)>0 } })
         } else if (ev === 'skip') {
+          hintTrace.finish('hint_skipped', { reason: 'skipped' })
           metricsRef.current?.markSkip?.()
           resetSkip()
           return 'stop'
         } else if (ev === 'error') {
+          readBufferedAnswer()
+          hintTrace.finish('hint_failed', { ...executionErrorFields(data), reason: 'stream_error', partial: Boolean(answer.trim()) }, 'warn')
           if (answer.trim()) {
             incomplete = true
             hintIncompleteRef.current = true
@@ -1511,12 +1171,12 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
             const message = data?.error ? formatLiveError(data) : 'The answer stream ended before a response arrived.'
             metricsRef.current?.markError?.(message)
             setError(message)
-            gen.fail('sse_error')
             state.markQuestionFailed?.(questionId, message)
             upsert({
               answer: 'Answer unavailable — tap Retry',
               hint: { confidence: 'general', fullAnswer: '', incomplete: true, failed: true },
             })
+            gen.fail('sse_error')
           }
           return 'stop'
         }
@@ -1525,7 +1185,7 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
     try {
       const mode = await controller.generateViaTransport()
 
-      if (!isCurrent()) return
+      if (!isCurrent()) { hintTrace.finish('hint_cancelled', { reason: 'superseded' }); return }
       // streamLiveHint returns a result object, not a string. Never finalize a
       // skipped, aborted or failed generation (or trigger a duplicate fallback).
       if (['aborted', 'fallback', 'stopped', 'incomplete'].includes(mode?.mode)) return
@@ -1537,10 +1197,13 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
         clearTimers()
         return
       }
-      if (!answer.trim()) { metricsRef.current?.markFallback?.(); await controller.runFallback(); return }
-      finalize(answer, hintObj)
+      readBufferedAnswer()
+      if (!answer.trim()) throw Object.assign(new Error('The model returned no visible answer. Please retry.'), { code: 'empty_output' })
+      finalize(answer, hintObj, requestId)
+      hintTrace.finish('hint_completed')
     } catch (e) {
       if (e.name === 'AbortError') {
+        hintTrace.finish('hint_cancelled', { reason: 'aborted' })
         if (!isCurrent()) return
         if (incomplete) {
           hintInFlight.current = false
@@ -1548,7 +1211,11 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
         }
         return
       }
-      if (!isCurrent()) return
+      if (!isCurrent()) { hintTrace.finish('hint_cancelled', { reason: 'superseded' }); return }
+      readBufferedAnswer()
+      const errorFields = executionErrorFields(e)
+      const reason = errorFields.status ? 'http_error' : errorFields.code === 'empty_output' ? 'empty_output' : 'network_error'
+      hintTrace.finish('hint_failed', { ...errorFields, reason, partial: Boolean(answer.trim()) }, 'warn')
       // The transport already handles the explicit 404/405/501 compatibility
       // fallback. Retrying after 401/402/429/5xx or a mid-stream failure can
       // start a second paid LLM generation and overwrite a partial answer.
@@ -1560,7 +1227,6 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
       const message = formatLiveError(e) || 'Unable to complete the Live answer.'
       metricsRef.current?.markError?.(message)
       setError(message)
-      gen.fail(message)
       state.markQuestionFailed?.(questionId, message)
       if (answer.trim()) {
         const layers = glanceLayers(answer, hintObj || {})
@@ -1574,8 +1240,9 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
           hint: { confidence: 'general', fullAnswer: '', incomplete: true, failed: true },
         })
       }
+      gen.fail(message)
       logTrace('failed')
-    }
+    } finally { cancelAnswerFrame() }
   }
 
   // Durable commit handler — question visible before any generation.
@@ -1669,6 +1336,7 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
     interviewStateRef.current?.commitQuestion?.(revised, current.classification, {
       questionId: activeId,
       source: 'stt_refinement',
+      spokenRefinement: text,
     })
     setTranscript(t => t.map(s => s.questionId === activeId
       ? { ...s, text: revised, answer: '', hint: null, status: 'committed' }
@@ -1782,6 +1450,7 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
     setCandidateMicEnabled(false)
   }, STT_LANG[profile?.language] || 'en-US')
   async function toggleCandidateMic() {
+    if (!sessionActiveRef.current) return
     if (candidateMicEnabled) {
       candidateAudio.stop()
       setCandidateMicEnabled(false)
@@ -1824,48 +1493,57 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
   }
 
   function retryTranscription() {
+    if (!sessionActiveRef.current || switchingAudioRef.current) return
     setError('')
     // Session-level state stays authoritative: do NOT reset finalizeOffOnceRef here —
     // a mid-session STT retry must not re-arm the Turn-1 Finalize heuristic.
     // Re-assert the current state defensively once the socket is back up.
     audio.restart(liveSourceId, audioOpts())
-      .then(() => { try { audio.setFinalizeOnPause(!finalizeOffOnceRef.current) } catch {} })
-      .catch(e => setError(`Could not restart transcription: ${e.message || e}`))
+      .then(() => {
+        if (sessionActiveRef.current) audio.setFinalizeOnPause(!finalizeOffOnceRef.current)
+      })
+      .catch(e => {
+        if (sessionActiveRef.current) setError(`Could not restart transcription: ${e.message || e}`)
+      })
   }
 
   async function switchAudioSource() {
+    if (!sessionActiveRef.current || switchingAudioRef.current) return
     const isLinux = window.electronAPI?.platform === 'linux'
     const next = liveSourceId === 'microphone' ? 'system' : 'microphone'
     if (next === 'system' && isLinux) {
       setError('System Audio is not available on Linux — staying on Microphone')
       return
     }
-    let id = next
-    if (next === 'system') {
-      const srcs = await window.electronAPI?.getAudioSources?.() || []
-      id = srcs.find(s => /screen|entire|display/i.test(s.name))?.id || 'microphone'
-      if (id === 'microphone') {
-        setError('System Audio not available — staying on Microphone')
-        return
-      }
-    }
-    setError('')
+    switchingAudioRef.current = true
     setSwitchingAudio(true)
-    setLiveSourceId(id === 'microphone' ? 'microphone' : id)
-    if (id === 'microphone') {
-      candidateAudio.stop()
-      setCandidateMicEnabled(false)
-      setCandidateMicError('')
-    }
     try {
+      let id = next
+      if (next === 'system') {
+        const sources = await window.electronAPI?.getAudioSources?.() || []
+        if (!sessionActiveRef.current) return
+        id = sources.find(source => /screen|entire|display/i.test(source.name))?.id
+        if (!id || id === 'microphone') {
+          setError('System Audio not available — staying on Microphone')
+          return
+        }
+      }
+      setError('')
+      setLiveSourceId(id)
+      if (id === 'microphone') {
+        candidateAudio.stop()
+        setCandidateMicEnabled(false)
+        setCandidateMicError('')
+      }
       await audio.restart(id, audioOpts())
       // Source switching is still the SAME Live session — keep the Turn-1 Finalize
       // decision authoritative (disabled once the first question committed).
-      try { audio.setFinalizeOnPause(!finalizeOffOnceRef.current) } catch {}
+      if (sessionActiveRef.current) audio.setFinalizeOnPause(!finalizeOffOnceRef.current)
     } catch (e) {
-      setError(`Could not switch audio: ${e.message || e}`)
+      if (sessionActiveRef.current) setError(`Could not switch audio: ${e.message || e}`)
     } finally {
-      setSwitchingAudio(false)
+      switchingAudioRef.current = false
+      if (sessionActiveRef.current) setSwitchingAudio(false)
     }
   }
 
@@ -1954,6 +1632,10 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
     try { metricsRef.current?.end({ tokens: usage.tokens, cost: usage.cost }) } catch {}
     metricsRef.current = null
     sessionActiveRef.current = false
+    // The full conversation below becomes authoritative at End.
+    closeCaptureJournalRef.current?.()
+    setSwitchingAudio(false)
+    onSessionEnd?.(sessionIdRef.current)
     speculativeHintRef.current?.cancel('session_ended')
     try { genManagerRef.current?.cancelCurrent?.('end_session') } catch {}
 
@@ -2014,7 +1696,8 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
           config: { runId: sessionIdRef.current, domainLabel: profileRef.current?.targetRole || 'Live interview', roundLabel: 'Live interview' },
           transcript: conversation,
           profile: profileRef.current,
-          provider: providerRef.current
+          provider: providerRef.current,
+          primaryOnly: Boolean(providerRef.current),
         })
       }).then(async r => { if (!r.ok) throw new Error('Evaluation request failed'); return r.json() })
       if (evaluationRef.current === pendingEvaluation) {
@@ -2028,53 +1711,65 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
       }
     } finally { setEnding(false) }
   }
-  const badge = (bg, color) => ({ fontSize: readableTextSize(19), padding: '2px 7px', background: bg, color, borderRadius: 10, fontWeight: 600, whiteSpace: 'nowrap', letterSpacing: '0.01em' })
-  const btn = (bg, color) => ({ fontSize: 21, padding: '3px 9px', minHeight: 22, background: bg, color, border: 'none', borderRadius: 5, cursor: 'pointer', fontFamily: T.font })
+  const badge = (bg, color) => ({
+    fontSize: 'var(--live-support)', padding: '2px 7px', background: bg, color, borderRadius: 10,
+    fontWeight: 600, maxWidth: '100%', boxSizing: 'border-box', overflowWrap: 'anywhere', lineHeight: 1.35,
+  })
+  const btn = (bg, color) => ({ fontSize: 'var(--live-support)', padding: '4px 8px', minHeight: 34, background: bg, color, border: 'none', borderRadius: 5, cursor: 'pointer', fontFamily: T.font })
 
   // Clean status pill (left of header): one dot + one word + the timer. Nothing else.
   const isLinuxLive = typeof window !== 'undefined' && window.electronAPI?.platform === 'linux'
-  const statusColor = switchingAudio ? '#f59e0b' : audio.active ? '#22c55e' : audio.reconnecting ? '#f59e0b' : '#ef4444'
+  const statusColor = switchingAudio ? overlayTheme.warn : audio.active ? overlayTheme.success : audio.reconnecting ? overlayTheme.warn : overlayTheme.text2
   const statusLabel = switchingAudio ? 'Switching…' : audio.active ? 'Listening' : audio.reconnecting ? 'Reconnecting' : 'Paused'
   const titleExtra = (
-    <div style={{ display: 'flex', gap: 7, alignItems: 'center' }}>
-      <span style={{ width: 7, height: 7, borderRadius: '50%', background: statusColor, boxShadow: `0 0 6px ${statusColor}`, animation: audio.active && !switchingAudio ? 'pulse 1.6s ease-in-out infinite' : 'none' }} />
-      <span style={{ fontSize: 22, fontWeight: 600, color: statusColor }}>{statusLabel}</span>
-      <span style={{ fontSize: 22, color: T.text3, fontFamily: T.fontMono, fontVariantNumeric: 'tabular-nums' }}>{fmtClock(clock)}</span>
-      {/* Hide Sys↔Mic switch on Linux (System Audio unavailable). */}
-      {!isLinuxLive && (
-        <button type="button" onClick={switchAudioSource} disabled={switchingAudio}
-          onMouseDown={e => e.stopPropagation()}
-          title="Switch audio source mid-session (System Audio ↔ Microphone)"
-          style={{ fontSize: 21, padding: '3px 8px', minHeight: 22, background: 'rgba(255,255,255,0.06)', color: T.text2, border: '1px solid rgba(255,255,255,0.12)', borderRadius: 5, cursor: switchingAudio ? 'default' : 'pointer', opacity: switchingAudio ? 0.6 : 1, fontFamily: T.font }}>
-          {liveSourceId === 'microphone' ? '🎤 Mic' : '🖥️ Sys'}
-        </button>
-      )}
-      {inElectronLive && (
-        <button type="button" onClick={toggleTeleprompter}
-          onMouseDown={e => e.stopPropagation()}
-          title="Dock at top-center under webcam (Alt+T)"
-          style={{ fontSize: 21, padding: '3px 8px', minHeight: 22, background: teleprompter ? 'rgba(20,184,166,0.22)' : 'rgba(255,255,255,0.06)', color: teleprompter ? '#5eead4' : T.text2, border: `1px solid ${teleprompter ? 'rgba(20,184,166,0.45)' : 'rgba(255,255,255,0.12)'}`, borderRadius: 5, cursor: 'pointer', fontFamily: T.font }}>
-          ⌖ Cam
-        </button>
-      )}
+    <div style={{ display: 'flex', gap: '2px 8px', flexWrap: 'wrap', alignItems: 'center' }}>
+      <span role="status" style={{ fontWeight: 700, color: statusColor }}>{statusLabel}</span>
+      <LiveElapsedTime startedAt={startedAt.current} />
     </div>
   )
 
-  // Shield = share-preview verify. Browser PiP when available; otherwise an in-overlay tip
-  // (Electron often has no documentPictureInPicture — button must still do something useful).
   const liveActions = (
-    <IconBtn icon="shield" active={!!(pipWindow && !pipWindow.closed) || verifyTip}
-      onClick={() => {
-        if (pipSupported) {
-          if (pipWindow && !pipWindow.closed) { pipWindow.close(); setPipWindow(null) }
-          else openProtectedPip()
-        } else {
-          setVerifyTip(v => !v)
-        }
-      }}
-      title={pipSupported
-        ? (pipWindow ? 'Protected window ON — check Zoom/Meet share preview' : 'Open protected hints window — then verify share preview')
-        : 'How to verify the overlay is hidden from screen share'} />
+    <>
+      {!isLinuxLive && (
+        <button type="button" onClick={switchAudioSource} disabled={switchingAudio}
+          aria-label={liveSourceId === 'microphone' ? 'Switch from microphone to system audio' : 'Switch from system audio to microphone'}>
+          {liveSourceId === 'microphone' ? 'Mic' : 'System audio'}
+        </button>
+      )}
+      {inElectronLive && (
+        <button type="button" onClick={toggleTeleprompter} aria-pressed={teleprompter} aria-label="Camera view"
+          title="Camera view · Alt+T">Camera</button>
+      )}
+      <button type="button" aria-label="Screen-share privacy check" aria-pressed={!!(pipWindow && !pipWindow.closed) || verifyTip}
+        onClick={() => {
+          if (pipSupported && !isLinuxLive) {
+            if (pipWindow && !pipWindow.closed) { pipWindow.close(); setPipWindow(null) }
+            else openProtectedPip()
+          } else setVerifyTip(v => !v)
+        }}>Privacy</button>
+    </>
+  )
+  const liveOptions = (
+    <div className="mm-live-options">
+      <label style={{ display: 'grid', gap: 4 }}>Answer length
+        <select aria-label="Answer length" value={answerStyle} onChange={event => setAnswerStyle(event.target.value)}>
+          <option value="concise">Concise</option>
+          <option value="balanced">Balanced</option>
+          <option value="detailed">Detailed</option>
+        </select>
+      </label>
+      <button type="button" aria-pressed={coachMode} onClick={() => {
+        const next = !coachModeRef.current
+        coachModeRef.current = next
+        setCoachMode(next)
+        const q = lastHintText.current
+        if (q) generateHint(q, { force: true, questionId: activeQuestionIdRef.current })
+      }}>Coach mode</button>
+      <label style={{ display: 'grid', gap: 4 }}>Extra context for AI interview hints
+        <textarea value={extraContext} onChange={e => setExtraContext(e.target.value)} rows={2} />
+      </label>
+      {usage.tokens > 0 && <span>{usage.tokens.toLocaleString()} tokens · est. ${usage.cost.toFixed(3)}</span>}
+    </div>
   )
 
   if (ending) {
@@ -2084,7 +1779,7 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
         opacity={opacity} onOpacity={onOpacity}
         clickThrough={false} onClickThrough={onClickThrough}
         onClose={leaveEvaluation} extra={<span style={{ fontSize: 22, fontWeight: 600, color: '#5eead4' }}>Ending…</span>}>
-        <div role="status" style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, padding: 24, textAlign: 'center' }}>
+        <div role="status" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'safe center', overflow: 'auto', gap: 8, padding: 16, textAlign: 'center' }}>
           <div style={{ fontSize: 28, fontWeight: 600, color: T.text1 }}>Wrapping up…</div>
           <div style={{ fontSize: 24, color: T.text2, lineHeight: 1.45 }}>Scoring from your saved transcript. Leave this panel open for the result. If you cancel, you can retry from Sessions.</div>
         </div>
@@ -2093,33 +1788,34 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
   }
 
   return (
-    <OverlayPanel panelSize={panelSize} stealth={stealth} minimized={minimized} onStealth={onStealth} actions={liveActions} confirmClose
+    <OverlayPanel panelSize={panelSize} stealth={stealth} minimized={minimized} onStealth={onStealth} actions={liveActions} options={liveOptions} confirmClose
       onMinimize={onMinimize} onResize={onResize} onDrag={onDrag}
       opacity={opacity} onOpacity={onOpacity}
       clickThrough={clickThrough} onClickThrough={onClickThrough}
       onClose={endSession} extra={titleExtra}>
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }}>
-      {verifyTip && (
-        <div role="status" style={{ margin: '8px 12px 0', padding: '10px 12px', background: 'rgba(13,148,136,0.12)', border: '1px solid rgba(13,148,136,0.35)', borderRadius: 8, fontSize: 23, color: T.text2, lineHeight: 1.5 }}>
-          <div style={{ fontWeight: 700, color: '#5eead4', marginBottom: 4 }}>Verify share preview</div>
-          {stealth
-            ? <>Stealth is ON and OS capture protection is enabled{inElectronLive ? ' (Electron)' : ''}. Open Zoom/Meet/Teams → Share and confirm MockMate is absent from the preview.</>
-            : <>Stealth is OFF, so the main MockMate overlay may appear in screen capture. Turn on the shield in the toolbar before testing the share preview.</>}
-          {pipSupported ? ' Tip: open the protected hints window (shield) and confirm that stays hidden too.' : ' (Browser PiP isn\'t available here — preview check is the real test.)'}
-          <button type="button" onClick={() => setVerifyTip(false)} style={{ display: 'block', marginTop: 8, background: 'none', border: 'none', color: '#5eead4', cursor: 'pointer', fontSize: 22, padding: 0 }}>Dismiss</button>
-        </div>
-      )}
-      {/* ── Single scrollable chat feed ── */}
-      <div ref={feedRef} onScroll={e => {
+      <div className="mm-live-body" style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }}>
+      <div ref={feedRef} className="mm-live-feed" role="region" aria-label="Interview feed" tabIndex={0}
+        onWheel={releaseProgrammaticScroll} onTouchStart={releaseProgrammaticScroll}
+        onKeyDown={event => {
+          if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) releaseProgrammaticScroll()
+        }} onScroll={e => {
         if (programmaticScrollRef.current) return
-        const el = e.currentTarget
-        // The feed is newest-first. Remaining anywhere inside the latest card is
-        // still "following latest"; scrolling beyond it means reading older turns.
-        const latestHeight = latestQuestionRef.current?.offsetHeight || 0
-        const nearLatest = el.scrollTop < Math.max(56, latestHeight - 24)
+        const latestAnchor = latestAnswerRef.current || latestQuestionRef.current
+        const nearLatest = e.currentTarget.scrollTop < (latestAnchor?.offsetTop || 0) + 48
         followLatestRef.current = nearLatest
         if (nearLatest) setShowJumpLatest(false)
-      }} style={{ flex: 1, overflowY: 'auto', padding: '10px 12px', display: 'flex', flexDirection: 'column' }}>
+      }}>
+      {verifyTip && (
+        <div role="status" style={{ marginBottom: 8, padding: '8px 10px', background: 'rgba(13,148,136,0.12)', border: '1px solid rgba(13,148,136,0.35)', borderRadius: 8, fontSize: 'var(--live-support)', color: T.text2, lineHeight: 1.5 }}>
+          <div style={{ fontWeight: 700, color: '#5eead4', marginBottom: 4 }}>Verify share preview</div>
+          {isLinuxLive
+            ? <>OS capture protection is unavailable on Linux. MockMate may be visible in your screen share or recording. Check your meeting’s preview before sharing.</>
+            : stealth
+            ? <>Stealth is ON and OS capture protection is enabled{inElectronLive ? ' (Electron)' : ''}. Open Zoom/Meet/Teams → Share and confirm MockMate is absent from the preview.</>
+            : <>Capture protection is off. Check your meeting’s share preview to understand what will be visible.</>}
+          <button type="button" onClick={() => setVerifyTip(false)} style={{ ...btn('transparent', '#5eead4'), display: 'block', marginTop: 4 }}>Dismiss</button>
+        </div>
+      )}
         {showJumpLatest && (
           <button type="button" onClick={jumpToLatest}
             style={{ position: 'sticky', top: 2, zIndex: 4, alignSelf: 'center', background: '#0f766e', color: '#fff', border: '1px solid rgba(94,234,212,0.55)', borderRadius: 999, padding: '5px 12px', marginBottom: 8, cursor: 'pointer', fontSize: 21, fontWeight: 700, boxShadow: '0 4px 14px rgba(0,0,0,0.35)' }}>
@@ -2132,12 +1828,12 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
             <div style={{ display: 'flex', gap: 8, marginTop: 6, alignItems: 'center' }}>
               {/transcription|deepgram|connection|captur|token grant|audio/i.test(error) && (
                 <>
-                  <button onClick={retryTranscription}
+                  <button onClick={retryTranscription} disabled={switchingAudio}
                     style={{ background: 'rgba(94,234,212,0.15)', border: '1px solid rgba(94,234,212,0.4)', color: '#5eead4', borderRadius: 4, padding: '3px 10px', cursor: 'pointer', fontSize: 20, fontWeight: 700 }}>
                     Retry transcription
                   </button>
                   {!isLinuxLive && (
-                    <button onClick={switchAudioSource}
+                    <button onClick={switchAudioSource} disabled={switchingAudio}
                       style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.15)', color: T.text2, borderRadius: 4, padding: '3px 10px', cursor: 'pointer', fontSize: 20, fontWeight: 600 }}>
                       Switch to {liveSourceId === 'microphone' ? 'System Audio' : 'Mic'}
                     </button>
@@ -2159,7 +1855,7 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
             <strong>Audio capture needs attention.</strong> The transcription socket is open,
             but audio frames have stopped reaching it. This differs from normal quiet speech.
             Check your selected audio device or screen share.
-            <button type="button" onClick={retryTranscription}
+            <button type="button" onClick={retryTranscription} disabled={switchingAudio}
               style={{ display: 'block', marginTop: 7, padding: '5px 9px',
                 border: '1px solid rgba(245,158,11,0.5)', borderRadius: 6,
                 background: 'rgba(245,158,11,0.12)', color: '#fcd34d',
@@ -2263,53 +1959,14 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
           </div>
         )}
 
-        {/* Empty state with status + keyboard shortcuts */}
+        {/* Keep the feed ready for the first answer. Shortcuts stay on their controls. */}
         {transcript.length === 0 && !hintLoading && !audio.interim && !liveCaptureText && (
-          <div style={{ padding: '16px 4px' }}>
-            {/* Status */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16, padding: '8px 12px', background: audio.active ? 'rgba(34,197,94,0.08)' : 'rgba(239,68,68,0.08)', border: `1px solid ${audio.active ? 'rgba(34,197,94,0.2)' : 'rgba(239,68,68,0.2)'}`, borderRadius: 8 }}>
-              <span style={{ width: 8, height: 8, borderRadius: '50%', background: audio.active ? '#22c55e' : '#ef4444', boxShadow: audio.active ? '0 0 8px #22c55e' : 'none', flexShrink: 0, animation: audio.active ? 'pulse 1.5s ease-in-out infinite' : 'none' }} />
-              <div style={{ flex: 1 }}>
-                <div style={{ fontSize: 24, color: audio.active ? '#4ade80' : audio.reconnecting ? '#f59e0b' : '#f87171', fontWeight: 700 }}>{audio.active ? 'Listening' : audio.reconnecting ? 'Reconnecting…' : 'Not capturing'}</div>
-                <div style={{ fontSize: 20, color: T.text3 }}>
-                  {!audio.active && !audio.reconnecting
-                    ? 'Transcription stopped — retry or check Deepgram in Settings → Voice'
-                    : audio.reconnecting
-                      ? 'Connection dropped — restoring automatically'
-                      : liveSourceId === 'microphone'
-                        ? 'Microphone: automatic answers after speaker lock; confirm while learning speakers'
-                        : 'Listening for the interviewer…'}
-                </div>
-              </div>
-              {!audio.active && !audio.reconnecting && (
-                <button onClick={retryTranscription}
-                  style={{ background: 'rgba(94,234,212,0.15)', border: '1px solid rgba(94,234,212,0.4)', color: '#5eead4', borderRadius: 6, padding: '5px 10px', cursor: 'pointer', fontSize: 22, fontWeight: 700, whiteSpace: 'nowrap' }}>
-                  Retry
-                </button>
-              )}
-            </div>
-
-            <div style={{ fontSize: 24, color: T.text3, lineHeight: 1.6, marginBottom: 14 }}>
-              {liveSourceId === 'microphone'
-                ? 'Microphone auto-answers the detected interviewer after speaker lock. Before lock, use Answer this. System Audio answers automatically.'
-                : 'Hints appear when the interviewer asks a question. Read and respond in your own words.'}
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              {[
-                ['Alt+H', 'Collapse / expand pill (same as − button)'],
-                ['🖱️', 'Click-through — clicks pass to the meeting (overlay stays visible)'],
-                ['📌 pin', 'Pinned: stays on app switch · Unpinned: collapses to pill'],
-                ['◐ slider', 'Transparency'],
-                ['Shield', 'Verify share preview (is MockMate hidden from the interviewer?)'],
-                ['F7 / Ctrl+Shift+U', 'Screenshot → solve coding question'],
-                ['Type + Enter', 'Submit a question when mic/STT fails'],
-              ].map(([key, desc]) => (
-                <div key={key} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <span style={{ fontSize: 20, color: '#2dd4bf', background: 'rgba(13,148,136,0.15)', padding: '2px 7px', borderRadius: 5, fontFamily: T.fontMono, fontWeight: 600, minWidth: 92, textAlign: 'center' }}>{key}</span>
-                  <span style={{ fontSize: 22, color: T.text3 }}>{desc}</span>
-                </div>
-              ))}
-            </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px 10px', padding: '6px 2px', color: T.text2, fontSize: 'var(--live-support)', lineHeight: 1.5 }}>
+            <span style={{ flex: '1 1 160px' }}>{audio.active
+              ? liveSourceId === 'microphone' ? 'Confirm a question while MockMate learns the speakers.' : 'Hints appear when an interviewer asks a question.'
+              : audio.reconnecting ? 'Transcription is reconnecting. You can still type a question.' : 'Type a question or retry transcription.'}</span>
+            {!audio.active && !audio.reconnecting && !error && <button type="button" onClick={retryTranscription}
+              style={btn('rgba(94,234,212,0.15)', '#5eead4')}>Retry transcription</button>}
           </div>
         )}
 
@@ -2349,18 +2006,19 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
 
         {audio.interim && !liveCaptureText && <div style={{ fontSize: 22, color: T.text3, marginBottom: 8, paddingLeft: 4 }}>… {audio.interim}</div>}
 
-        {[...transcript].filter(s => s.isQuestion).reverse().map((s, i) => {
+        {questionFeed.map((s, i) => {
           const isLatest = i === 0
+          const turnKey = s.questionId || s.ts || s.text
           return (
           <div
-            key={s.questionId || s.ts || s.text}
+            key={turnKey}
             ref={isLatest ? latestQuestionRef : null}
             style={{ marginBottom: teleprompter ? 10 : 14, opacity: isLatest ? 1 : (teleprompter ? 0.55 : 0.72), scrollMarginTop: 10 }}
           >
             {/* Q bubble — never replaced by Thinking…; in Teleprompter mode, compress to a single-line context bar so spoken cues dominate */}
             <div style={{
               display: 'flex', alignItems: teleprompter ? 'center' : 'flex-start', gap: 6,
-              fontSize: teleprompter ? 23 : (isLatest ? 26 : 24),
+              fontSize: teleprompter ? 'var(--live-support)' : 'var(--live-prose)',
               color: teleprompter ? T.text2 : T.text1,
               background: 'rgba(255,255,255,0.055)',
               border: '1px solid rgba(255,255,255,0.06)',
@@ -2392,7 +2050,7 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
             )}
             {/* A bubble (or incomplete stub with Retry) */}
             {s.hint && (s.answer !== undefined || s.hint.incomplete) && (
-              <div ref={isLatest ? latestAnswerRef : null} style={{ marginLeft: teleprompter ? 4 : 10, scrollMarginTop: 8 }}>
+              <div style={{ marginLeft: teleprompter ? 4 : 10 }}>
                 <div style={{ display: 'flex', gap: 4, marginBottom: 5, flexWrap: 'wrap', alignItems: 'center' }}>
                   {s.hint.incomplete && <span style={badge('rgba(251,191,36,0.2)', '#fbbf24')}>⚠ INCOMPLETE</span>}
                   {s.hint.confidence === 'resume' && (
@@ -2412,8 +2070,9 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
                   {Array.isArray(s.hint._searchSources) && s.hint._searchSources.length > 0 && (
                     <span style={badge('rgba(45,212,191,0.14)', '#5eead4')} title="Grounded in live web search">🌐 WEB</span>
                   )}
-                  {s.providerUsed?.fallback && <span style={badge('rgba(251,191,36,0.15)', '#fbbf24')}
-                    title={`Provider: ${s.providerUsed.provider}; model: ${s.providerUsed.model}`}>Backup AI provider</span>}
+                  {s.providerUsed?.model && <span style={s.providerUsed.fallback
+                    ? badge('rgba(251,191,36,0.15)', '#fbbf24') : badge(T.surface2, T.text2)}
+                    title={`${s.providerUsed.provider} · ${s.providerUsed.model}`}>{s.providerUsed.fallback ? 'Backup · ' : ''}{modelDisplayName(s.providerUsed.model)}</span>}
                   {s.hint.complexity && (
                     <span style={{ ...badge('rgba(255,255,255,0.06)', T.text2), fontFamily: T.fontMono }}>{s.hint.complexity}</span>
                   )}
@@ -2430,40 +2089,44 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
                 </div>
                 {s.hint.resumeStory && <div style={{ borderLeft: '2px solid #4ade80', paddingLeft: 7, fontSize: 21, color: '#86efac', marginBottom: 6 }}>{s.hint.resumeStory}</div>}
                 {(() => {
-                  const streamingThis = streaming && s.text === lastHintText.current
+                  const streamingThis = isLatest && streaming && s.questionId === activeQuestionIdRef.current
                   const layers = glanceLayers(s.answer || '', s.hint || {})
                   // Never auto-expand latest — that duplicated opener/bullets + full prose.
-                  const expanded = expandedAnswers.has(s.text) || (streamingThis && showFullCodeDuringStream(layers.fullAnswer))
+                  const expanded = expandedAnswers.has(turnKey) || (streamingThis && showFullCodeDuringStream(layers.fullAnswer))
                   const showBullets = !expanded && layers.keyPoints.length > 0
                   const watch = s.hint.watchOut || layers.watchOut
-                  const hasMore = (streamingThis ? showFullCodeDuringStream(layers.fullAnswer) : ((layers.fullAnswer || '').length > (layers.opener || '').length + 40))
+                  const hasMore = streamingThis ? showFullCodeDuringStream(layers.fullAnswer) : layers.hasFullAnswer
                   const isResumeCard = s.hint.confidence === 'resume'
+                  const answerVisible = expanded && hasMore ? !!layers.fullAnswer : !!(layers.opener || showBullets)
                   return (
-                    <div role="log" aria-live="polite" aria-label="Suggested answer" style={{
-                      fontSize: teleprompter ? 31 : 27,
+                    <div role="log" aria-live="polite" aria-label="Suggested answer"
+                      ref={isLatest ? node => {
+                        latestAnswerRef.current = node
+                        if (!minimized && answerVisible && s.hint.fullAnswer && s.hintStreamRequestId) markHintContentCommitted(node, s)
+                      } : undefined} style={{
+                      fontSize: teleprompter ? 'var(--live-cue)' : 'var(--live-prose)',
                       color: isResumeCard ? '#dcfce7' : T.text1,
-                      background: isResumeCard ? T.resumeAnswerBg : T.answerBg,
-                      border: `1px solid ${isResumeCard ? T.resumeAnswerBorder : T.answerBorder}`,
+                      background: isResumeCard ? overlayTheme.resumeAnswerBg : overlayTheme.answerBg,
+                      border: `1px solid ${isResumeCard ? overlayTheme.resumeAnswerBorder : overlayTheme.answerBorder}`,
                       boxShadow: 'inset 0 1px 0 0 rgba(255,255,255,0.07)',
                       borderRadius: '8px 8px 8px 0',
                       padding: teleprompter ? '11px 14px' : '10px 12px',
                       lineHeight: teleprompter ? 1.5 : 1.55,
-                      letterSpacing: teleprompter ? '-0.008em' : 'normal',
-                      userSelect: 'text', WebkitUserSelect: 'text',
+                      userSelect: 'text', WebkitUserSelect: 'text', overflowWrap: 'anywhere', scrollMarginTop: 4,
                     }}>
                       {/* Glance OR full — never both (was repeating the same answer twice). */}
                       {expanded && hasMore ? (
-                        <div style={{ lineHeight: 1.68, fontSize: teleprompter ? 29 : 26 }}>{renderMd(layers.fullAnswer || s.answer || '')}</div>
+                        <div style={{ lineHeight: 1.62 }}>{renderMd(layers.fullAnswer || s.answer || '')}</div>
                       ) : (
                         <>
                           <div style={{ fontWeight: 600, marginBottom: showBullets ? 8 : 0, lineHeight: teleprompter ? 1.48 : 1.45 }}>
-                            {layers.opener || (streamingThis ? '…' : '…')}
+                            {layers.opener || (streamingThis || !hasMore ? '…' : 'See full answer.')}
                             {streamingThis && <span style={{ display: 'inline-block', width: 2, height: '0.9em', background: T.accentFrom, marginLeft: 2, verticalAlign: 'text-bottom', animation: 'blink 0.7s step-end infinite' }} />}
                           </div>
                           {showBullets && (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: teleprompter ? 6 : 4, marginBottom: 4 }}>
                               {layers.keyPoints.map((pt, bi) => (
-                                <div key={bi} style={{ display: 'flex', gap: 7, alignItems: 'flex-start', fontSize: teleprompter ? 28 : 25, lineHeight: teleprompter ? 1.45 : 1.4, color: isResumeCard ? '#bbf7d0' : '#E2E8F0' }}>
+                                <div key={bi} style={{ display: 'flex', gap: 7, alignItems: 'flex-start', lineHeight: 1.45, color: isResumeCard ? '#bbf7d0' : '#E2E8F0' }}>
                                   <span style={{ color: T.accentFrom, flexShrink: 0, marginTop: 2, fontSize: 20 }}>▸</span>
                                   <span>{pt}</span>
                                 </div>
@@ -2473,16 +2136,16 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
                         </>
                       )}
                       {hasMore && (
-                        <button type="button" onClick={() => setExpandedAnswers(prev => {
+                        <button type="button" aria-expanded={expanded} onClick={() => setExpandedAnswers(prev => {
                           const n = new Set(prev)
-                          if (n.has(s.text)) n.delete(s.text); else n.add(s.text)
+                          if (n.has(turnKey)) n.delete(turnKey); else n.add(turnKey)
                           return n
                         })}
-                          style={{ background: 'none', border: 'none', color: '#5eead4', fontSize: 22, cursor: 'pointer', padding: '6px 0 0', fontWeight: 600 }}>
-                          {expanded ? 'Show glance' : 'Expand full answer'}
+                          style={{ ...btn('transparent', '#5eead4'), padding: '6px 0 0', fontWeight: 600 }}>
+                          {expanded ? 'Show hint' : 'Full answer'}
                         </button>
                       )}
-                      {watch && <div style={{ fontSize: 20, color: '#f59e0b', marginTop: 6, paddingTop: 6, borderTop: '1px solid rgba(255,255,255,0.06)' }}>⚠ {watch}</div>}
+                      {watch && <div style={{ fontSize: 'var(--live-support)', color: '#f59e0b', marginTop: 6, paddingTop: 6, borderTop: '1px solid rgba(255,255,255,0.06)' }}>⚠ {watch}</div>}
                     </div>
                   )
                 })()}
@@ -2503,79 +2166,50 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
             setManualQ('')
             generateHint(q, { force: true, manual: true })
           }}
-          style={{ flexShrink: 0, padding: '8px 10px 10px', borderTop: '1px solid rgba(255,255,255,0.06)', display: 'flex', gap: 6 }}
+          className="mm-live-compose"
           data-mm-hit="1"
         >
           <input
             type="text"
             value={typedQ}
             onChange={e => setTypedQ(e.target.value)}
-            placeholder="Type a question · Enter to ask AI"
+            placeholder="Type a question"
             disabled={!!hintLoading || ending}
             aria-label="Type interview question"
             style={{
-              flex: 1, minWidth: 0, height: 48, padding: '0 10px', borderRadius: 8, border: '1px solid rgba(255,255,255,0.12)',
-              background: 'rgba(0,0,0,0.35)', color: T.text1, fontSize: 24, fontFamily: T.font,
+              flex: 1, minWidth: 0, padding: '0 10px', borderRadius: 8, border: '1px solid rgba(255,255,255,0.12)',
+              background: 'rgba(0,0,0,0.35)', color: T.text1, fontFamily: T.font,
             }}
           />
           <button
             type="submit"
             disabled={!typedQ.trim() || !!hintLoading || ending}
             style={{
-              height: 48, padding: '0 12px', borderRadius: 8, border: 'none', fontSize: 22, fontWeight: 700,
+              padding: '0 12px', borderRadius: 8, border: 'none', fontWeight: 700,
               background: typedQ.trim() && !hintLoading ? 'rgba(13,148,136,0.45)' : 'rgba(255,255,255,0.06)',
               color: typedQ.trim() && !hintLoading ? '#5eead4' : T.text3, cursor: typedQ.trim() && !hintLoading ? 'pointer' : 'default',
             }}
           >Ask</button>
         </form>
 
-        {/* Secondary controls — collapsed so glance path stays opener + bullets */}
-        <details style={{ flexShrink: 0, padding: '0 10px 8px', borderTop: 'none' }}>
-          <summary style={{ listStyle: 'none', cursor: 'pointer', fontSize: readableTextSize(18), fontWeight: 700, letterSpacing: '0.07em', color: T.text3, userSelect: 'none', paddingTop: 4 }}>
-            OPTIONS {coachMode ? '· COACH' : ''}{answerStyle !== 'concise' ? ` · ${answerStyle.toUpperCase()}` : ''}{extraContext ? ' · CTX' : ''}{usage.tokens > 0 ? ` · ${(usage.tokens / 1000).toFixed(1)}k` : ''}
-          </summary>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <button type="button" onClick={() => setAnswerStyle(s => s === 'concise' ? 'balanced' : s === 'balanced' ? 'detailed' : 'concise')}
-                title="Answer length — Concise (fastest glance) · Balanced · Detailed"
-                style={{ display: 'flex', alignItems: 'center', gap: 5, background: answerStyle === 'balanced' ? 'rgba(255,255,255,0.04)' : 'rgba(20,184,166,0.15)', border: `1px solid ${answerStyle === 'balanced' ? 'rgba(255,255,255,0.1)' : 'rgba(20,184,166,0.4)'}`, color: answerStyle === 'balanced' ? T.text2 : '#5eead4', fontSize: readableTextSize(18), fontWeight: 700, letterSpacing: '0.05em', borderRadius: 100, padding: '3px 9px', cursor: 'pointer' }}>
-                {answerStyle === 'concise' ? '⚡ CONCISE' : answerStyle === 'detailed' ? '📖 DETAILED' : '⚖ BALANCED'}
-              </button>
-              <button type="button" onClick={() => {
-                const next = !coachModeRef.current
-                coachModeRef.current = next
-                setCoachMode(next)
-                const q = lastHintText.current
-                if (q) generateHint(q, { force: true, questionId: activeQuestionIdRef.current })
-              }}
-                title="Coach = structure; Answer = full spoken answer"
-                style={{ display: 'flex', alignItems: 'center', gap: 5, background: coachMode ? 'rgba(34,197,94,0.15)' : 'rgba(255,255,255,0.04)', border: `1px solid ${coachMode ? 'rgba(34,197,94,0.4)' : 'rgba(255,255,255,0.1)'}`, color: coachMode ? '#4ade80' : T.text2, fontSize: readableTextSize(18), fontWeight: 700, letterSpacing: '0.05em', borderRadius: 100, padding: '3px 9px', cursor: 'pointer' }}>
-                {coachMode ? '🎓 COACH' : '💬 ANSWER'}
-              </button>
-              {usage.tokens > 0 && (
-                <span title={`This session: ${usage.tokens.toLocaleString()} tokens · est. $${usage.cost.toFixed(3)}`}
-                  style={{ fontSize: 20, color: T.text3, fontFamily: T.fontMono, fontVariantNumeric: 'tabular-nums', marginLeft: 'auto' }}>
-                  {(usage.tokens / 1000).toFixed(1)}k tok · ~${usage.cost.toFixed(2)}
-                </span>
-              )}
-            </div>
-            <textarea aria-label="Extra context for AI interview hints" value={extraContext} onChange={e => setExtraContext(e.target.value)}
-              placeholder="Extra context — e.g. 'Focus on Python' · 'System design round'"
-              style={{ width: '100%', background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(20,184,166,0.25)', borderRadius: 5, color: T.text1, fontSize: 20, padding: '5px 7px', resize: 'vertical', minHeight: 44, fontFamily: T.font, lineHeight: 1.5, boxSizing: 'border-box' }} rows={2} />
-          </div>
-        </details>
       </div>
     </OverlayPanel>
   )
 }
 
 // ── Main export ───────────────────────────────────────────────────────────────
-export default function LiveCompanion({ onHome, onPhaseChange, onSessionStart, onSessionEnd, panelSize, stealth, minimized, onStealth, onMinimize, onResize, onDrag, opacity, onOpacity, screenAnalysis, screenAnalyzing, screenFlowStatus, onDismissScreen, codingDetected, onCaptureScreen, onContinueScreen, onNewScreen, onUndoScreen, onReanalyze, onPipActive, clickThrough, onClickThrough, onLiveSpokenQuestion, captureDisplays, captureDisplayId, onCaptureDisplayId, initialProfile, initialKit, onProfileChange, initialAudioSource }) {
+export default function LiveCompanion({ onHome, onSetupBack = onHome, onPhaseChange, onSessionStart, onSessionEnd, panelSize, stealth, minimized, onStealth, onMinimize, onResize, onDrag, opacity, onOpacity, screenAnalysis, screenAnalyzing, screenFlowStatus, onDismissScreen, codingDetected, onCaptureScreen, onContinueScreen, onNewScreen, onUndoScreen, onReanalyze, onPipActive, clickThrough, onClickThrough, captureDisplays, captureDisplayId, onCaptureDisplayId, initialProfile, initialKit, onProfileChange, initialAudioSource }) {
   const [phase, setPhase] = useState('setup')
   const [sessionConfig, setSessionConfig] = useState(null)
   const [sessionNotes, setSessionNotes] = useState(null)
   const [recoveredLive, setRecoveredLive] = useState(() => loadLiveCheckpoint())
   const startPendingRef = useRef(false)
+  const activeRunId = phase === 'live' ? sessionConfig?.runId : null
+  useLayoutEffect(() => {
+    if (!activeRunId) return
+    onSessionStart?.(activeRunId)
+    return () => onSessionEnd?.(activeRunId)
+  }, [activeRunId, onSessionStart, onSessionEnd])
   // Tell the parent our phase so it can size the window: setup/notes = full dashboard
   // window; live = compact invisible overlay.
   useEffect(() => { onPhaseChange?.(phase) }, [phase, onPhaseChange])
@@ -2616,9 +2250,10 @@ export default function LiveCompanion({ onHome, onPhaseChange, onSessionStart, o
   if (phase === 'notes') {
     const conversation = sessionNotes?.conversation || []
     const report = sessionNotes?.report || { summary: 'Session ended — your conversation is below.', overallScore: null, dimensions: [], strengths: [], improvements: [] }
+    const nativeResize = typeof window !== 'undefined' && window.electronAPI?.isElectron
     return (
       <OverlayPanel panelSize={panelSize} stealth={stealth} minimized={minimized}
-        onMinimize={onMinimize} onResize={onResize} onDrag={onDrag}
+        onMinimize={onMinimize} onResize={nativeResize ? undefined : onResize} onDrag={onDrag}
         onClose={() => window.electronAPI ? window.close() : onHome()}
         extra={<button type="button" onClick={onHome} style={{ fontSize: readableTextSize(18), padding: '8px 12px', color: T.text1, background: T.surface1, border: `1px solid ${T.borderStrong}`, borderRadius: 8 }}>← Back to dashboard</button>}>
         <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', background: T.bg }}>
@@ -2640,7 +2275,7 @@ export default function LiveCompanion({ onHome, onPhaseChange, onSessionStart, o
   }
 
   if (phase === 'setup') return (
-    <SetupScreen initialAudioSource={initialAudioSource}
+    <LiveSetup initialAudioSource={initialAudioSource}
       recoveredLive={recoveredLive}
       initialProfile={initialProfile}
       initialKit={initialKit}
@@ -2663,12 +2298,11 @@ export default function LiveCompanion({ onHome, onPhaseChange, onSessionStart, o
           }
           // Keep recovery until a verified final History commit.
           // Do not auto-open Protected/PiP — user opens it explicitly from the live overlay.
-          onSessionStart?.()
           setSessionConfig({ ...config, runId, initialStorageWarning: provisional.report._storageWarning || '', pip: null })
           setPhase('live')
         } finally { startPendingRef.current = false }
       }}
-      onHome={onHome}
+      onHome={onSetupBack}
       panelSize={panelSize} stealth={stealth}
       minimized={minimized}
       onStealth={onStealth} onMinimize={onMinimize}
@@ -2688,8 +2322,8 @@ export default function LiveCompanion({ onHome, onPhaseChange, onSessionStart, o
         ...data, config: { interviewSetup: { ...sessionConfig?.interviewConfig, source: 'live' }, kitId: sessionConfig?.kitId },
         profile: sessionConfig?.profile || {},
       })}
+      onSessionEnd={onSessionEnd}
       onEnd={async data => {
-        onSessionEnd?.()
         const result = await preserveLiveSession({
           ...data, runId: data?.runId || sessionConfig.runId, final: true,
           config: { domainLabel: sessionConfig?.profile?.targetRole || 'Live interview', kitId: sessionConfig?.kitId,
@@ -2703,7 +2337,6 @@ export default function LiveCompanion({ onHome, onPhaseChange, onSessionStart, o
       screenFlowStatus={screenFlowStatus} onContinueScreen={onContinueScreen} onNewScreen={onNewScreen}
       onUndoScreen={onUndoScreen}
       codingDetected={codingDetected} onCaptureScreen={onCaptureScreen} onReanalyze={onReanalyze}
-      onLiveSpokenQuestion={onLiveSpokenQuestion}
       captureDisplays={captureDisplays} captureDisplayId={captureDisplayId} onCaptureDisplayId={onCaptureDisplayId}
       onPipActive={onPipActive}
       clickThrough={clickThrough} onClickThrough={onClickThrough}

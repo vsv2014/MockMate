@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { curateModelOptions, configuredProviderNames, curateProviderFallbacks, persistModelSelection, loadModelSelection, resolveLiveProviderSelection } from './modelPicker.js'
+import { curateModelOptions, configuredProviderNames, curateProviderFallbacks, persistModelSelection, loadModelSelection, resolveLiveProviderSelection, liveModelOptions } from './modelPicker.js'
 
 describe('current model picker', () => {
   it('pins only a currently configured Live primary provider, never a removed key', () => {
@@ -8,6 +8,68 @@ describe('current model picker', () => {
     expect(resolveLiveProviderSelection('openai', configured)).toBe('')
     expect(resolveLiveProviderSelection('groq::llama-3.3-70b-versatile', configured)).toBe('')
     expect(resolveLiveProviderSelection('', configured)).toBe('')
+  })
+
+  it('offers latest compatible exact choices and labels fallback routes with the effective model', () => {
+    const providers = [{ id: 'gemini_flash_lite', label: 'Gemini 3.5 Flash-Lite (fast)', model: 'gemini-4.0-flash' }]
+    const model = { id: 'gemini::gemini-4.0-flash', model: 'gemini-4.0-flash', provider: 'gemini', label: 'Gemini 4.0 Flash' }
+    const catalog = {
+      models: [model, model, { ...model, id: 'openai::gpt-6-luna' }],
+      discoveredProviders: ['gemini'],
+    }
+    const options = liveModelOptions(providers, catalog, '')
+    expect(options).toHaveLength(2)
+    expect(options).toContainEqual(expect.objectContaining({ id: model.id, label: model.label }))
+    expect(options.find(option => option.id === 'gemini_flash_lite').label).toContain('gemini-4.0-flash')
+    expect(options.find(option => option.id === 'gemini_flash_lite').label).not.toContain('3.5')
+    expect(resolveLiveProviderSelection(model.id, options)).toBe(model.id)
+  })
+
+  it('retains a saved exact choice until a successful refresh for its key family rules it out', () => {
+    const preferred = 'openai::gpt-6-luna'
+    const providers = [{ id: 'openai_mini', label: 'OpenAI Luna' }]
+    const inconclusive = { models: [], discoveredProviders: ['gemini'] }
+    const options = liveModelOptions(providers, inconclusive, preferred)
+    expect(options).toContainEqual(expect.objectContaining({ id: preferred, unconfirmed: true }))
+    expect(resolveLiveProviderSelection(preferred, options)).toBe(preferred)
+
+    const empty = { models: [], discoveredProviders: ['openai'] }
+    expect(resolveLiveProviderSelection(preferred, liveModelOptions(providers, empty, preferred))).toBe('')
+    expect(resolveLiveProviderSelection(preferred, liveModelOptions([], inconclusive, preferred))).toBe('')
+    expect(liveModelOptions(providers, { models: null, discoveredProviders: ['openai'] }, preferred))
+      .toContainEqual(expect.objectContaining({ id: preferred, unconfirmed: true }))
+  })
+
+  it('finds a compatible exact model beyond the default shortlist while keeping the selected option', () => {
+    const providers = [{ id: 'openrouter' }]
+    const names = ['anthropic/claude-sonnet-5.5', 'openai/gpt-6-sol', 'google/gemini-3.8-flash', 'x-ai/grok-fixture']
+    const models = names.map(model => ({ id: `openrouter::${model}`, provider: 'openrouter', model }))
+    const catalog = { models, discoveredProviders: ['openrouter'] }
+    const selected = models[0].id
+    expect(liveModelOptions(providers, catalog, selected, { query: 'grok' }).map(row => row.id))
+      .toEqual([models[3].id, selected, 'openrouter'])
+  })
+
+  it('keeps last known backend-confirmed IDs selectable with a stale status', () => {
+    const alias = { id: 'openrouter', model: 'vendor/default' }
+    const model = 'vendor/omni-fixture'
+    const exact = { id: `openrouter::${model}`, provider: 'openrouter', model, label: model }
+    const options = liveModelOptions([alias], { models: [], discoveredProviders: [], cachedModels: [exact, exact] }, '')
+    expect(options.filter(row => row.id === exact.id)).toEqual([expect.objectContaining({ id: exact.id, unconfirmed: true })])
+    expect(resolveLiveProviderSelection(exact.id, options)).toBe(exact.id)
+  })
+
+  it.each([
+    ['openai', 'gpt-6.1-terra'],
+    ['gemini', 'gemini-4-hydrogen'],
+    ['gemini', 'gemini-4-neon'],
+    ['gemini', 'gemini-4-carbon'],
+  ])('offers the confirmed %s exact model %s without repointing its route', (provider, model) => {
+    const alias = { id: provider, model: 'configured-default' }
+    const exact = { id: `${provider}::${model}`, provider, model, label: model }
+    const options = liveModelOptions([alias], { models: [exact], discoveredProviders: [provider] }, '')
+    expect(resolveLiveProviderSelection(exact.id, options)).toBe(exact.id)
+    expect(options.find(option => option.id === provider)?.model).toBe(alias.model)
   })
   it('limits each configured provider to three supported choices', () => {
     const ids = ['gpt-6.1-sol', 'gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna']
@@ -82,6 +144,8 @@ describe('current model picker', () => {
     expect(loadModelSelection()).toBe('openai::gpt-6-luna')
     persistModelSelection('groq::llama-3.3-70b-versatile')
     expect(loadModelSelection()).toBe('')
+    persistModelSelection('gemini::gemini-4.0-flash', { discovered: true })
+    expect(loadModelSelection()).toBe('gemini::gemini-4.0-flash')
     persistModelSelection('')
     expect(loadModelSelection()).toBe('')
   })

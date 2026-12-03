@@ -1,8 +1,9 @@
 import { workspaceTextSize } from '../lib/typography.js'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { T } from '../auth/tokens'
+import { workspaceTheme as T } from '../auth/tokens'
 import { apiFetch } from '../lib/apiClient'
 import { readyRoomFailureFields, verifyReadyRoomLiveStream } from './readyRoomAiProbe.js'
+import { readyRoomVoiceAction } from './readyRoomVoiceAction.js'
 import { LIVE_HINT_OVERALL_TIMEOUT_MS } from '../../shared/liveTiming.js'
 import { diagnostic } from '../lib/diagnostics.js'
 import { isManaged } from '../lib/aiMode'
@@ -11,6 +12,7 @@ import { trackProductEvent } from '../lib/productIntelligence'
 import { useDeepgram } from '../useDeepgram'
 import { useSystemAudio } from '../useSystemAudio'
 import { getKitSelectedDocIds } from '../lib/docs'
+import { loadModelSelection, persistModelSelection } from '../lib/modelPicker'
 import Documents from '../Documents'
 
 const panelStyle = {
@@ -27,7 +29,9 @@ const controlStyle = {
 
 function Button({ children, onClick, variant = 'secondary', disabled = false, title, type = 'button', style = {}, ...props }) {
   const variants = {
-    primary: { background: T.accent, color: '#fff', border: '1px solid rgba(45,212,191,0.48)' },
+    primary: disabled
+      ? { background: T.surface2, color: T.text2, border: `1px solid ${T.borderStrong}` }
+      : { background: T.accent, color: T.onAccent, border: '1px solid transparent' },
     secondary: { background: T.surface2, color: T.text1, border: `1px solid ${T.borderStrong}` },
     quiet: { background: 'transparent', color: T.text2, border: `1px solid ${T.border}` },
     danger: { background: 'rgba(244,63,94,0.12)', color: '#fda4af', border: '1px solid rgba(244,63,94,0.28)' },
@@ -35,10 +39,10 @@ function Button({ children, onClick, variant = 'secondary', disabled = false, ti
   return (
     <button type={type} title={title} disabled={disabled} onClick={onClick} {...props}
       style={{
-        minHeight: 38, padding: '0 14px', borderRadius: T.rCtrl, font: `600 ${workspaceTextSize(12.5)}px ${T.font}`,
-        cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.58 : 1,
+        minHeight: 44, maxWidth: '100%', padding: '8px 14px', borderRadius: T.rCtrl, font: `600 ${workspaceTextSize(12.5)}px ${T.font}`,
+        cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled && variant !== 'primary' ? 0.7 : 1,
         transition: 'transform .12s ease, border-color .12s ease, opacity .12s ease',
-        whiteSpace: 'nowrap', ...variants[variant], ...style,
+        whiteSpace: 'normal', overflowWrap: 'anywhere', ...variants[variant], ...style,
       }}>
       {children}
     </button>
@@ -49,12 +53,11 @@ function Eyebrow({ children, color = T.accentFrom }) {
   return <div style={{ color, fontSize: workspaceTextSize(10), fontWeight: 750, letterSpacing: '0.12em', textTransform: 'uppercase' }}>{children}</div>
 }
 
-function PageHeading({ eyebrow, title, detail, action }) {
+function PageHeading({ title, detail, action }) {
   return (
-    <div style={{ display: 'flex', alignItems: 'flex-end', gap: 16, flexWrap: 'wrap', marginBottom: 20 }}>
-      <div style={{ flex: 1, minWidth: 240 }}>
-        {eyebrow && <Eyebrow>{eyebrow}</Eyebrow>}
-        <h1 style={{ margin: '6px 0 0', color: T.text1, font: `600 ${workspaceTextSize(27)}px ${T.fontDisplay}`, letterSpacing: '-0.025em' }}>{title}</h1>
+    <div style={{ display: 'flex', alignItems: 'flex-end', gap: 12, flexWrap: 'wrap', marginBottom: 16 }}>
+      <div style={{ flex: 1, minWidth: 'min(240px, 100%)' }}>
+        <h1 style={{ margin: 0, color: T.text1, font: `600 ${workspaceTextSize(27)}px ${T.fontDisplay}`, letterSpacing: '-0.025em' }}>{title}</h1>
         {detail && <div style={{ maxWidth: 720, color: T.text2, fontSize: workspaceTextSize(13), lineHeight: 1.55, marginTop: 5 }}>{detail}</div>}
       </div>
       {action}
@@ -130,127 +133,79 @@ function KitMiniCard({ kit, active = false, onSelect, onEdit, previewMode = fals
 }
 
 export function JourneyHome({
-  auth, sessions = [], kits = [], activeKit, onSelectKit, onOpenKits,
-  onOpenReadyRoom, onStartPractice, onOpenHistory, onSettings, onOpenSources, previewMode = false,
+  auth, sessions = [], kits = [], activeKit, onSelectKit, onOpenKits, onCreateFirstKit,
+  onOpenReadyRoom, onStartPractice, onOpenHistory, onOpenSession, onSettings, onOpenSources, previewMode = false,
 }) {
-  const firstName = String(auth?.user?.name || '').trim().split(/\s+/)[0]
-  const displayName = firstName ? `, ${firstName}` : ''
+  const [createError, setCreateError] = useState(false)
   const recent = sessions.slice(0, 3)
-  const hasKit = !!activeKit
+  const roleContext = [activeKit?.targetRole, activeKit?.targetCompany].filter(Boolean).join(' · ')
+  const contextCount = kitContextCount(activeKit, !previewMode)
 
   return (
-    <div style={{ maxWidth: 1080, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 20 }}>
+    <div style={{ maxWidth: 1080, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
       {auth?.guest && (
-        <div style={{ ...panelStyle, padding: '10px 14px', display: 'flex', alignItems: 'center', gap: 10, borderColor: 'rgba(20,184,166,0.25)', background: 'rgba(20,184,166,0.07)' }}>
-          <span style={{ color: '#5eead4', fontSize: workspaceTextSize(15) }}>◈</span>
-          <div style={{ flex: 1, color: T.text2, fontSize: workspaceTextSize(11.5), lineHeight: 1.5 }}>Guest mode is active. Kits, session history, and BYOK settings stay in this account’s local device scope.</div>
+        <div style={{ ...panelStyle, padding: '10px 14px', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10, borderColor: T.borderStrong }}>
+          <div style={{ flex: '1 1 220px', minWidth: 0, color: T.text2, fontSize: workspaceTextSize(11.5), lineHeight: 1.5 }}>Guest mode keeps Kits, sessions, and API keys on this device.</div>
           <Button variant="quiet" onClick={() => auth.signIn?.()}>Sign in</Button>
         </div>
       )}
 
-      <section style={{ ...panelStyle, position: 'relative', overflow: 'hidden', padding: 'clamp(20px, 4vw, 34px)', background: 'radial-gradient(ellipse at 85% 8%, rgba(20,184,166,0.16), transparent 37%), linear-gradient(140deg, #151a20, #101319 68%)', borderColor: 'rgba(255,255,255,0.09)' }}>
-        <div aria-hidden="true" style={{ position: 'absolute', right: -64, bottom: -135, width: 310, height: 310, borderRadius: '50%', border: '1px solid rgba(45,212,191,0.12)', boxShadow: '0 0 0 32px rgba(45,212,191,0.025), 0 0 0 64px rgba(45,212,191,0.018)', pointerEvents: 'none' }} />
-        <div style={{ position: 'relative', maxWidth: 720 }}>
-          <Eyebrow>MOCKMATE · YOUR INTERVIEW WORKSPACE</Eyebrow>
-          <h1 style={{ margin: '12px 0 8px', maxWidth: 690, color: T.text1, font: `600 clamp(28px, 4vw, 40px)/1.12 ${T.fontDisplay}`, letterSpacing: '-0.035em' }}>Make your next interview feel familiar{displayName}.</h1>
-          <p style={{ margin: 0, maxWidth: 610, color: T.text2, fontSize: workspaceTextSize(13.5), lineHeight: 1.65 }}>Keep each opportunity’s context in its own Interview Kit. Rehearse with it, then check your setup in the Ready Room before a live call.</p>
-          <div style={{ display: 'flex', gap: 9, flexWrap: 'wrap', marginTop: 20 }}>
-            <Button variant="primary" onClick={onOpenReadyRoom} style={{ height: 43, padding: '0 17px', fontSize: workspaceTextSize(13.5) }}>Open Ready Room <span aria-hidden="true">→</span></Button>
-            <Button variant="secondary" onClick={onOpenKits} style={{ height: 43, padding: '0 16px' }}>Manage Interview Kits</Button>
-            {onOpenSources && <Button variant="quiet" onClick={onOpenSources} style={{ height: 43, padding: '0 16px' }}>Sources & ARCH →</Button>}
-          </div>
-        </div>
-      </section>
-
-      <section style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.25fr) minmax(260px, .75fr)', gap: 14 }} className="mm-journey-home-grid">
-        <div style={{ ...panelStyle, padding: 18 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 13 }}>
-            <Eyebrow>ACTIVE INTERVIEW KIT</Eyebrow>
-            {activeKit && <Pill tone="teal">LOCAL · ACCOUNT-SCOPED</Pill>}
-          </div>
-          {hasKit ? (
-            <>
-              <div style={{ display: 'flex', alignItems: 'flex-start', gap: 14, flexWrap: 'wrap' }}>
-                <div style={{ flex: 1, minWidth: 190 }}>
-                  <div style={{ color: T.text1, font: `600 ${workspaceTextSize(20)}px ${T.fontDisplay}`, letterSpacing: '-0.015em' }}>{activeKit.title}</div>
-                  <div style={{ color: T.text2, fontSize: workspaceTextSize(12.5), marginTop: 5 }}>{[activeKit.targetRole, activeKit.targetCompany].filter(Boolean).join(' · ') || 'Add a role or company to make this Kit yours'}</div>
-                </div>
-                <label style={{ display: 'flex', flexDirection: 'column', gap: 5, minWidth: 180, color: T.text3, fontSize: workspaceTextSize(10.5), fontWeight: 650 }}>
-                  SWITCH ACTIVE KIT
-                  <select aria-label="Active Interview Kit" value={activeKit.id} onChange={event => onSelectKit?.(event.target.value)} style={{ ...controlStyle, minWidth: 180, padding: '8px 10px', fontSize: workspaceTextSize(12) }}>
+      <section style={{ ...panelStyle, padding: 'clamp(16px, 3vw, 26px)', background: `linear-gradient(125deg, ${T.surface1}, #14291D)` }}>
+        <h1 style={{ margin: '0 0 14px', color: T.text1, font: `600 clamp(26px, 4vw, 36px)/1.15 ${T.fontDisplay}`, letterSpacing: '-0.025em' }}>Interview workspace</h1>
+        {activeKit ? (
+          <>
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
+              <div style={{ flex: '1 1 190px', minWidth: 0 }}>
+                <div style={{ color: T.text3, fontSize: workspaceTextSize(11) }}>Active Kit</div>
+                <h2 style={{ color: T.text1, font: `600 ${workspaceTextSize(20)}px ${T.fontDisplay}`, margin: '3px 0', overflowWrap: 'anywhere' }}>{activeKit.title}</h2>
+                {roleContext && roleContext !== activeKit.title && <div style={{ color: T.text2, fontSize: workspaceTextSize(12), overflowWrap: 'anywhere' }}>{roleContext}</div>}
+              </div>
+              {kits.length > 1 && (
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 5, flex: '0 1 260px', minWidth: 0, color: T.text3, fontSize: workspaceTextSize(10.5), fontWeight: 650 }}>
+                  Switch Kit
+                  <select aria-label="Active Interview Kit" value={activeKit.id} onChange={event => onSelectKit?.(event.target.value)} style={{ ...controlStyle, padding: '8px 10px', fontSize: workspaceTextSize(12) }}>
                     {kits.map(kit => <option key={kit.id} value={kit.id}>{kit.title}</option>)}
                   </select>
                 </label>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 15 }}>
-                <Pill>{activeKit.interviewType || 'Technical'}</Pill>
-                {activeKit.yearsExp && <Pill>{activeKit.yearsExp}</Pill>}
-                <span style={{ color: T.text3, fontSize: workspaceTextSize(11) }}>{kitContextCount(activeKit, !previewMode)} context item{kitContextCount(activeKit, !previewMode) === 1 ? '' : 's'} saved</span>
-                <div style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
-                  <Button variant="quiet" onClick={onOpenKits}>Edit Kit</Button>
-                  <Button variant="secondary" onClick={onStartPractice}>Practice</Button>
-                </div>
-              </div>
-            </>
-          ) : (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
-              <div style={{ flex: 1, minWidth: 220 }}>
-                <div style={{ color: T.text1, fontSize: workspaceTextSize(15), fontWeight: 650 }}>Create your first Interview Kit</div>
-                <div style={{ color: T.text2, fontSize: workspaceTextSize(12), lineHeight: 1.55, marginTop: 4 }}>Add a role, company, or interview materials. Kits stay separate from your shared profile.</div>
-              </div>
-              <Button variant="primary" onClick={onOpenKits}>Create a Kit →</Button>
+              )}
             </div>
-          )}
-        </div>
-
-        <div style={{ ...panelStyle, padding: 18, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', background: 'linear-gradient(145deg, rgba(20,184,166,0.1), rgba(18,21,27,0.98) 58%)' }}>
-          <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-              <Eyebrow color="#5eead4">BEFORE THE CALL</Eyebrow>
-              <span aria-hidden="true" style={{ color: '#5eead4', fontSize: workspaceTextSize(18) }}>↗</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
+              <Pill>{activeKit.interviewType || 'Technical'}</Pill>
+              <span style={{ color: T.text3, fontSize: workspaceTextSize(11) }}>{contextCount} context item{contextCount === 1 ? '' : 's'}</span>
             </div>
-            <div style={{ color: T.text1, font: `600 ${workspaceTextSize(18)}px ${T.fontDisplay}`, marginTop: 11 }}>One calm preflight.</div>
-            <div style={{ color: T.text2, fontSize: workspaceTextSize(12), lineHeight: 1.55, marginTop: 5 }}>Check the real AI round trip, microphone transcription, and screen-share privacy—without guessing from a configured key.</div>
-          </div>
-          <Button variant="primary" onClick={onOpenReadyRoom} style={{ alignSelf: 'flex-start', marginTop: 17 }}>Review readiness →</Button>
-        </div>
+            <div role="group" aria-label="Interview actions" style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 14 }}>
+              <Button variant="primary" onClick={onStartPractice}>Start Solo practice</Button>
+              <Button variant="secondary" onClick={onOpenReadyRoom}>Open Ready Room</Button>
+              <Button variant="quiet" onClick={onOpenKits}>Edit Kit</Button>
+            </div>
+          </>
+        ) : (
+          <>
+            <p style={{ margin: '0 0 13px', maxWidth: 560, color: T.text2, fontSize: workspaceTextSize(13), lineHeight: 1.5 }}>Start with a Kit for the role you’re preparing for. You can add a résumé, job description, or notes later.</p>
+            {onCreateFirstKit
+              ? <Button variant="primary" onClick={() => setCreateError(onCreateFirstKit() === false)}>Create a Kit</Button>
+              : <Button variant="primary" onClick={onOpenKits}>Open Interview Kits</Button>}
+            {createError && <p role="alert" style={{ color: T.warn, margin: '8px 0 0' }}>{KIT_SAVE_ERROR}</p>}
+          </>
+        )}
       </section>
 
-      <section style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 11 }}>
-        <button type="button" onClick={onOpenKits} style={{ ...panelStyle, display: 'flex', alignItems: 'center', gap: 12, padding: 14, cursor: 'pointer', textAlign: 'left', color: 'inherit' }}>
-          <span style={{ width: 34, height: 34, borderRadius: 10, display: 'grid', placeItems: 'center', color: '#5eead4', background: 'rgba(20,184,166,0.12)', fontSize: workspaceTextSize(17) }}>▤</span>
-          <span style={{ flex: 1 }}><strong style={{ display: 'block', color: T.text1, fontSize: workspaceTextSize(12.5) }}>Interview Kits</strong><span style={{ color: T.text3, fontSize: workspaceTextSize(10.5) }}>{kits.length} saved</span></span>
-          <span style={{ color: T.text3 }}>→</span>
-        </button>
-        <button type="button" onClick={onStartPractice} style={{ ...panelStyle, display: 'flex', alignItems: 'center', gap: 12, padding: 14, cursor: 'pointer', textAlign: 'left', color: 'inherit' }}>
-          <span style={{ width: 34, height: 34, borderRadius: 10, display: 'grid', placeItems: 'center', color: '#c4b5fd', background: 'rgba(139,92,246,0.12)', fontSize: workspaceTextSize(17) }}>◉</span>
-          <span style={{ flex: 1 }}><strong style={{ display: 'block', color: T.text1, fontSize: workspaceTextSize(12.5) }}>Solo Practice</strong><span style={{ color: T.text3, fontSize: workspaceTextSize(10.5) }}>Use the active Kit’s snapshot</span></span>
-          <span style={{ color: T.text3 }}>→</span>
-        </button>
-        {onOpenSources && <button type="button" onClick={onOpenSources} aria-label="Open Sources & ARCH" style={{ ...panelStyle, display: 'flex', alignItems: 'center', gap: 12, padding: 14, cursor: 'pointer', textAlign: 'left', color: 'inherit' }}>
-          <span style={{ width: 34, height: 34, borderRadius: 10, display: 'grid', placeItems: 'center', color: '#5eead4', background: 'rgba(20,184,166,0.12)', fontSize: workspaceTextSize(17) }}>🔗</span>
-          <span style={{ flex: 1 }}><strong style={{ display: 'block', color: T.text1, fontSize: workspaceTextSize(12.5) }}>Sources & ARCH</strong><span style={{ color: T.text3, fontSize: workspaceTextSize(10.5) }}>Connect accounts · review imports · manage evidence</span></span>
-          <span style={{ color: T.text3 }}>→</span>
-        </button>}
-        <button type="button" onClick={onSettings} style={{ ...panelStyle, display: 'flex', alignItems: 'center', gap: 12, padding: 14, cursor: 'pointer', textAlign: 'left', color: 'inherit' }}>
-          <span style={{ width: 34, height: 34, borderRadius: 10, display: 'grid', placeItems: 'center', color: '#fbbf24', background: 'rgba(245,158,11,0.1)', fontSize: workspaceTextSize(17) }}>⚙</span>
-          <span style={{ flex: 1 }}><strong style={{ display: 'block', color: T.text1, fontSize: workspaceTextSize(12.5) }}>AI & Voice settings</strong><span style={{ color: T.text3, fontSize: workspaceTextSize(10.5) }}>Manage local keys and providers</span></span>
-          <span style={{ color: T.text3 }}>→</span>
-        </button>
-      </section>
+      <div role="group" aria-label="Workspace shortcuts" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+        {onOpenSources && <Button variant="quiet" onClick={onOpenSources} aria-label="Open Sources & ARCH">Sources &amp; ARCH</Button>}
+        {onSettings && <Button variant="quiet" onClick={onSettings}>AI &amp; Voice settings</Button>}
+      </div>
 
-      <section style={{ ...panelStyle, padding: 17 }}>
+      <section style={{ ...panelStyle, padding: 15 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: recent.length ? 8 : 0 }}>
           <div style={{ flex: 1 }}>
             <Eyebrow>RECENT SESSIONS</Eyebrow>
-            <div style={{ color: T.text2, fontSize: workspaceTextSize(11), marginTop: 4 }}>Your past practice stays below the next-step actions.</div>
           </div>
           {sessions.length > 0 && <Button variant="quiet" onClick={onOpenHistory}>View history →</Button>}
         </div>
         {recent.length === 0 ? (
-          <div style={{ color: T.text3, fontSize: workspaceTextSize(12), padding: '11px 0 2px' }}>No completed sessions yet. Start with a Kit or run a Solo practice.</div>
+          <div style={{ color: T.text3, fontSize: workspaceTextSize(12), paddingTop: 6 }}>Completed sessions appear here.</div>
         ) : recent.map(session => (
-          <button key={session.id} type="button" onClick={onOpenHistory} style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 11, padding: '10px 2px', border: 0, borderTop: `1px solid ${T.border}`, background: 'transparent', color: 'inherit', textAlign: 'left', cursor: 'pointer' }}>
+          <button key={session.id} type="button" onClick={() => onOpenSession ? onOpenSession(session.id) : onOpenHistory?.()} style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 11, padding: '10px 2px', border: 0, borderTop: `1px solid ${T.border}`, background: 'transparent', color: 'inherit', textAlign: 'left', cursor: 'pointer' }}>
             <span style={{ width: 28, height: 28, borderRadius: 8, background: 'rgba(255,255,255,0.05)', display: 'grid', placeItems: 'center', fontSize: workspaceTextSize(13) }}>◷</span>
             <span style={{ flex: 1, minWidth: 0 }}><strong style={{ display: 'block', color: T.text1, fontSize: workspaceTextSize(12), overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' }}>{session.kitSnapshot?.name || session.label || 'Interview session'}</strong><span style={{ display: 'block', color: T.text3, fontSize: workspaceTextSize(10.5), marginTop: 2 }}>{formatDate(session.ts)}{session.mode ? ` · ${session.mode === 'live' ? 'Live' : 'Solo'}` : ''}</span></span>
             {typeof session.score === 'number' && <Pill tone={session.score >= 75 ? 'teal' : 'amber'}>{(session.score / 10).toFixed(1)}/10</Pill>}
@@ -259,7 +214,6 @@ export function JourneyHome({
         ))}
       </section>
 
-      <style>{`@media(max-width:760px){.mm-journey-home-grid{grid-template-columns:1fr!important}}`}</style>
     </div>
   )
 }
@@ -286,6 +240,8 @@ function TextAreaField({ label, value, onChange, placeholder = '', maxLength, ro
   )
 }
 
+const KIT_SAVE_ERROR = 'Could not save. Check available device storage and try again.'
+
 export function InterviewKitsScreen({
   kits = [], activeKitId, onCreate, onSave, onDelete, onActivate, onOpenReadyRoom, previewMode = false,
 }) {
@@ -310,19 +266,18 @@ export function InterviewKitsScreen({
     if (!draft) return false
     const next = { ...draft, updatedAt: new Date().toISOString() }
     const ok = onSave?.(next)
-    setSaveMessage(ok === false ? 'Could not save. Check available device storage and try again.' : 'Saved on this device.')
+    setSaveMessage(ok === false ? KIT_SAVE_ERROR : 'Saved on this device.')
     if (ok !== false) setDraft(next)
     return ok !== false
   }
   const openInReadyRoom = () => {
-    if (dirty && !save()) return
-    onActivate?.(draft.id)
-    onOpenReadyRoom?.(draft)
+    if (onOpenReadyRoom?.(draft, { saveDraft: dirty }) === false) setSaveMessage(KIT_SAVE_ERROR)
   }
   const create = () => {
     setSaveMessage('')
     const id = onCreate?.()
     if (id) setSelectedId(id)
+    else setSaveMessage('Could not create the Kit. Check available device storage and try again.')
   }
   const remove = () => {
     if (!selectedKit) return
@@ -341,20 +296,30 @@ export function InterviewKitsScreen({
     setSaveMessage('')
   }
 
+  if (!kits.length) return (
+    <div style={{ maxWidth: 1120, margin: '0 auto' }}>
+      <PageHeading title="Interview Kits" />
+      <section style={{ ...panelStyle, padding: 'clamp(18px, 3vw, 28px)' }}>
+        <h2 style={{ color: T.text1, font: `600 ${workspaceTextSize(20)}px ${T.fontDisplay}`, margin: '0 0 6px' }}>Create your first Kit</h2>
+        <p style={{ color: T.text2, fontSize: workspaceTextSize(12.5), lineHeight: 1.5, margin: '0 0 14px' }}>Start with a role or company. Add a résumé, job description, and notes as you prepare.</p>
+        <Button variant="primary" onClick={create}>Create a Kit</Button>
+        {saveMessage && <p role="status" style={{ color: '#fda4af', fontSize: workspaceTextSize(11.5) }}>{saveMessage}</p>}
+      </section>
+    </div>
+  )
+
   return (
     <div style={{ maxWidth: 1120, margin: '0 auto' }}>
-      <PageHeading eyebrow="YOUR OPPORTUNITIES" title="Interview Kits" detail="Keep each role’s materials and interview preferences together. Kits are account-scoped on this device; changing one never rewrites your shared profile." action={<Button variant="primary" onClick={create}>＋ New Kit</Button>} />
+      <PageHeading title="Interview Kits" detail="Organize materials and preferences by role. Kits stay separate from your shared profile." action={<Button variant="primary" onClick={create}>New Kit</Button>} />
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(260px, .72fr) minmax(420px, 1.28fr)', gap: 15, alignItems: 'start' }} className="mm-kit-layout">
         <section style={{ ...panelStyle, padding: 14 }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '2px 2px 12px' }}>
+          <div style={{ padding: '2px 2px 12px' }}>
             <div><Eyebrow>YOUR KIT LIBRARY</Eyebrow><div style={{ color: T.text3, fontSize: workspaceTextSize(10.5), marginTop: 4 }}>{kits.length} of 30 saved</div></div>
-            {kits.length > 0 && <Pill tone="teal">{kits.length} ACTIVE OPTION{kits.length === 1 ? '' : 'S'}</Pill>}
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
             {kits.map(kit => <KitMiniCard key={kit.id} kit={kit} active={kit.id === activeKitId} previewMode={previewMode} onSelect={() => { onActivate?.(kit.id); selectKit(kit.id) }} onEdit={() => selectKit(kit.id)} />)}
-            {kits.length === 0 && <div style={{ padding: '22px 13px', textAlign: 'center', color: T.text3, fontSize: workspaceTextSize(12), lineHeight: 1.55 }}>No Kits yet. Create one for an upcoming role; your shared profile stays untouched.</div>}
           </div>
-          <div style={{ color: T.text3, fontSize: workspaceTextSize(10.5), lineHeight: 1.5, borderTop: `1px solid ${T.border}`, padding: '12px 2px 2px', marginTop: 12 }}>Completed sessions store a local snapshot of this Kit’s role, resume, job description, notes, and selected document IDs alongside the transcript. Deleting the Kit won’t rewrite past sessions.</div>
+          <div style={{ color: T.text3, fontSize: workspaceTextSize(10.5), lineHeight: 1.5, borderTop: `1px solid ${T.border}`, padding: '12px 2px 2px', marginTop: 12 }}>Completed sessions keep a local copy of their Kit details.</div>
         </section>
 
         <section style={{ ...panelStyle, padding: '18px clamp(14px, 3vw, 22px)' }}>
@@ -362,9 +327,9 @@ export function InterviewKitsScreen({
             <>
               <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap', marginBottom: 17 }}>
                 <div style={{ flex: 1, minWidth: 200 }}><Eyebrow>EDITING KIT</Eyebrow><div style={{ color: T.text1, font: `600 ${workspaceTextSize(18)}px ${T.fontDisplay}`, marginTop: 5 }}>{draft.title || 'Untitled interview kit'}</div><div style={{ color: T.text3, fontSize: workspaceTextSize(10.5), marginTop: 3 }}>Updated {formatDate(draft.updatedAt || draft.createdAt)}</div></div>
-                <Button variant="quiet" onClick={openInReadyRoom}>Open in Ready Room →</Button>
+                <Button variant="secondary" onClick={openInReadyRoom}>{dirty ? 'Save & open Ready Room' : 'Open in Ready Room'}</Button>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 11 }}>
+              <div className="mm-kit-fields" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 11 }}>
                 <TextField label="Kit name" value={draft.title} maxLength={100} placeholder="e.g. Senior Backend · Acme" onChange={value => patch('title', value)} />
                 <TextField label="Candidate name" value={draft.candidateName} maxLength={120} placeholder="Name used in this interview" onChange={value => patch('candidateName', value)} />
                 <TextField label="Target role" value={draft.targetRole} maxLength={120} placeholder="e.g. Senior Backend Engineer" onChange={value => patch('targetRole', value)} />
@@ -381,31 +346,22 @@ export function InterviewKitsScreen({
               </div>
               <div style={{ marginTop: 15 }}>
                 <div style={{ color: T.text1, fontSize: workspaceTextSize(12.5), fontWeight: 700, marginBottom: 5 }}>Supporting materials for this Kit</div>
-                <div style={{ color: T.text3, fontSize: workspaceTextSize(11), lineHeight: 1.5, marginBottom: 8 }}>Attach project notes, case studies, or role-specific knowledge. Checked files are available only to this Kit in practice and Live.</div>
+                <div style={{ color: T.text3, fontSize: workspaceTextSize(11), lineHeight: 1.5, marginBottom: 8 }}>Select project notes or case studies for this Kit’s Solo and Live sessions.</div>
                 {previewMode
                   ? <div role="note" style={{ padding: '10px 12px', border: `1px solid ${T.border}`, borderRadius: T.rCtrl, color: T.text3, fontSize: workspaceTextSize(11), lineHeight: 1.5 }}>File upload and selection are available in the desktop app. This design preview does not read or save attachments.</div>
                   : <Documents key={draft.id} kitId={draft.id} hideBioTypes onLibraryChange={() => setDocumentsRevision(revision => revision + 1)} />}
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 9, flexWrap: 'wrap', borderTop: `1px solid ${T.border}`, paddingTop: 14, marginTop: 17 }}>
                 <Button variant="primary" disabled={!dirty} onClick={save}>Save Kit</Button>
-                <Button variant="secondary" onClick={openInReadyRoom}>Ready Room →</Button>
-                <Button variant="quiet" onClick={remove} style={{ marginLeft: 'auto' }}>Delete</Button>
+                <Button variant="quiet" onClick={remove} style={{ marginLeft: 'auto' }}>Delete Kit</Button>
                 {saveMessage && <span role="status" style={{ width: '100%', color: saveMessage.startsWith('Could not') ? '#fda4af' : '#5eead4', fontSize: workspaceTextSize(11.5) }}>{saveMessage}</span>}
               </div>
             </>
           ) : (
-            <div style={{ minHeight: 390, display: 'grid', placeItems: 'center', textAlign: 'center', padding: 24 }}>
-              <div style={{ maxWidth: 400 }}>
-                <div style={{ width: 58, height: 58, borderRadius: 17, margin: '0 auto 13px', display: 'grid', placeItems: 'center', background: 'rgba(20,184,166,0.1)', border: '1px solid rgba(20,184,166,0.25)', color: '#5eead4', fontSize: workspaceTextSize(25) }}>▤</div>
-                <div style={{ color: T.text1, font: `600 ${workspaceTextSize(20)}px ${T.fontDisplay}` }}>A context that travels with the role.</div>
-                <div style={{ color: T.text2, fontSize: workspaceTextSize(12.5), lineHeight: 1.6, marginTop: 7 }}>Create an Interview Kit to keep your resume, job description, and focus together without overwriting the shared profile.</div>
-                <Button variant="primary" onClick={create} style={{ marginTop: 17 }}>＋ Create your first Kit</Button>
-              </div>
-            </div>
+            <p role="status" style={{ color: T.text2 }}>Loading Kit…</p>
           )}
         </section>
       </div>
-      <style>{`@media(max-width:860px){.mm-kit-layout{grid-template-columns:1fr!important}}`}</style>
     </div>
   )
 }
@@ -452,7 +408,7 @@ export function ReadyRoom({
   const [primaryMessage, setPrimaryMessage] = useState('')
   const voiceStopTimer = useRef(null)
   const voiceResultTimer = useRef(null)
-  const voiceAttempt = useRef(0)
+  const voiceAttempt = useRef(0) // monotonic across device changes and cancelled starts
   const voiceHasFinal = useRef(false)
   const voiceFailure = useRef(false)
   const voiceCancelled = useRef(false)
@@ -461,13 +417,17 @@ export function ReadyRoom({
   const serviceCheckGeneration = useRef(0)
   const checkServices = useCallback(async () => {
     const generation = ++serviceCheckGeneration.current
+    const managed = isManaged()
     setService({ status: 'checking', providers: [], deepgram: false, error: '' })
     try {
       const response = await apiFetch('/api/providers', { timeoutMs: 12000 })
       const data = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(data?.error || `Service returned ${response.status}`)
       if (serviceCheckGeneration.current !== generation) return
-      setService({ status: 'ready', providers: Array.isArray(data.providers) ? data.providers : [], deepgram: !!data.deepgram, error: '' })
+      const route = managed ? data.managedTextRouting?.live : null
+      const managedLiveRoute = ['configured', 'cooling', 'unavailable'].includes(route) ? route : null
+      if (managedLiveRoute === 'cooling' || managedLiveRoute === 'unavailable') setAiTest({ status: 'idle', message: '' })
+      setService({ status: 'ready', providers: Array.isArray(data.providers) ? data.providers : [], deepgram: !!data.deepgram, error: '', managedLiveRoute })
     } catch (error) {
       if (serviceCheckGeneration.current !== generation) return
       setService({ status: 'error', providers: [], deepgram: false, error: error?.message || 'Could not reach the AI service.' })
@@ -489,7 +449,7 @@ export function ReadyRoom({
     aiController.current = null
     setAiBusy(false)
     voiceCancelled.current = true
-    voiceAttempt.current = 0
+    voiceAttempt.current += 1
     clearTimeout(voiceStopTimer.current)
     clearTimeout(voiceResultTimer.current)
     voiceRef.current?.stop?.()
@@ -537,7 +497,7 @@ export function ReadyRoom({
     if (!devices?.addEventListener) return
     const changed = () => {
       voiceCancelled.current = true
-      voiceAttempt.current = 0
+      voiceAttempt.current += 1
       clearTimeout(voiceStopTimer.current)
       clearTimeout(voiceResultTimer.current)
       voiceRef.current?.stop?.()
@@ -559,13 +519,14 @@ export function ReadyRoom({
     clearTimeout(voiceStopTimer.current)
     clearTimeout(voiceResultTimer.current)
     voiceCancelled.current = true
-    voiceAttempt.current = 0
+    voiceAttempt.current += 1
     voiceRef.current?.stop?.()
   }, [])
 
   const runAiTest = async () => {
     if (previewMode) { setPrimaryMessage('Preview only: no AI request was sent.'); return }
-    if (aiController.current) return
+    if (aiController.current || !providerReady) return
+    const pinned = !isManaged() && Boolean(loadModelSelection())
     const controller = new AbortController()
     aiController.current = controller
     setAiBusy(true)
@@ -576,21 +537,14 @@ export function ReadyRoom({
     try {
       // A successful /api/hint JSON response can still mask a broken Live
       // streaming route. Probe exactly the Live SSE path through its terminal event.
-      await verifyReadyRoomLiveStream({
-        body: {
-          question: 'In one short sentence, explain why clear communication matters in teamwork.',
-          profile: {}, conversationHistory: [], provider: isManaged() ? '' : 'auto',
-          language: 'English', style: 'balanced', autoSkip: false, mode: 'answer',
-        },
-        signal: controller.signal,
-      })
+      const { model } = await verifyReadyRoomLiveStream({ signal: controller.signal })
       if (aiController.current !== controller) return
-      setAiTest({ status: 'passed', message: `Live AI stream completed at ${formatTime(new Date().toISOString())}.` })
+      setAiTest({ status: 'passed', message: `Live AI stream completed${model ? ` with ${model}` : ''} at ${formatTime(new Date().toISOString())}.` })
       diagnostic('ready_room', 'ai_probe_passed', { durationMs: Math.round(performance.now() - started) })
       trackProductEvent('ready_room_ai_test_passed')
     } catch (error) {
       if (aiController.current !== controller) return
-      setAiTest({ status: 'failed', message: error?.name === 'AbortError'
+      setAiTest({ status: 'failed', pinned, message: error?.name === 'AbortError'
         ? `The AI test timed out after ${LIVE_HINT_OVERALL_TIMEOUT_MS / 1000} seconds. Check the connection and provider status, then retry.`
         : `${error?.message || 'AI round trip failed. Check Settings and retry.'}${error?.code ? ` (Code: ${error.code})` : ''}` })
       diagnostic('ready_room', 'ai_probe_failed', { ...readyRoomFailureFields(error), durationMs: Math.round(performance.now() - started) }, 'warn')
@@ -599,6 +553,14 @@ export function ReadyRoom({
       clearTimeout(timeout)
       if (aiController.current === controller) { aiController.current = null; setAiBusy(false) }
     }
+  }
+
+  const switchToAutomatic = () => {
+    if (!persistModelSelection('')) {
+      setAiTest(previous => ({ ...previous, message: 'Could not change the saved model. Retry or check local storage.' }))
+      return
+    }
+    setAiTest({ status: 'idle', message: 'Automatic can use any configured answer provider. Run the AI test again.' })
   }
 
   const onVoiceFinal = useCallback(text => {
@@ -630,7 +592,7 @@ export function ReadyRoom({
 
   const selectAudioSource = source => {
     voiceCancelled.current = true
-    voiceAttempt.current = 0
+    voiceAttempt.current += 1
     clearTimeout(voiceStopTimer.current)
     clearTimeout(voiceResultTimer.current)
     microphoneVoice.stop()
@@ -645,6 +607,7 @@ export function ReadyRoom({
     if (previewMode) { setPrimaryMessage('Preview only: microphone capture is disabled.'); return }
     clearTimeout(voiceStopTimer.current)
     clearTimeout(voiceResultTimer.current)
+    voiceResultTimer.current = null
     voiceAttempt.current += 1
     const attempt = voiceAttempt.current
     voiceHasFinal.current = false
@@ -669,14 +632,14 @@ export function ReadyRoom({
   }
 
   const finishVoiceTest = attempt => {
+    if (voiceAttempt.current !== attempt || voiceCancelled.current || voiceHasFinal.current || voiceFailure.current || voiceResultTimer.current != null) return
     clearTimeout(voiceStopTimer.current)
-    clearTimeout(voiceResultTimer.current)
     const systemSelected = audioSourceRef.current !== 'microphone'
-    const finalizingSystem = systemSelected && systemVoice.finalizeForReadinessTest?.()
-    setVoiceTest({ status: 'finishing', message: finalizingSystem
+    const finalizing = voiceRef.current?.finalizeForReadinessTest?.()
+    setVoiceTest({ status: 'finishing', message: finalizing && systemSelected
       ? 'Requesting the final System Audio transcript from Deepgram…'
       : 'Finishing capture and waiting for the final transcript…' })
-    if (!finalizingSystem) voiceRef.current?.stop?.()
+    if (!finalizing) voiceRef.current?.stop?.()
     voiceResultTimer.current = setTimeout(() => {
       if (voiceAttempt.current !== attempt || voiceHasFinal.current || voiceCancelled.current) return
       voiceRef.current?.stop?.()
@@ -684,13 +647,14 @@ export function ReadyRoom({
         ? 'System Audio produced no final transcript. Play audible speech through the selected Windows output, select an entire screen, and retry; microphone success is separate.'
         : 'No final microphone transcript arrived. Check microphone permission and retry.' })
       trackProductEvent('ready_room_voice_test_failed')
-    }, finalizingSystem ? 5_000 : 2_500)
+    }, finalizing && systemSelected ? 5_000 : 2_500)
   }
 
   const stopVoiceTest = () => {
     const attempt = voiceAttempt.current
     if (!voice.active) {
       voiceCancelled.current = true
+      voiceAttempt.current += 1
       clearTimeout(voiceStopTimer.current)
       clearTimeout(voiceResultTimer.current)
       voice.stop()
@@ -722,14 +686,24 @@ export function ReadyRoom({
 
   const contextReady = kitContextReady(kit, !previewMode)
   const selectedKitMaterialCount = previewMode ? 0 : getKitSelectedDocIds(kit?.id).length
-  const providerReady = service.status === 'ready' && service.providers.length > 0
+  const managedRouteIssue = service.managedLiveRoute === 'cooling' ? 'Managed Live providers cooling'
+    : service.managedLiveRoute === 'unavailable' ? 'Managed Live route unavailable' : ''
+  const providerReady = service.status === 'ready'
+    && (service.managedLiveRoute ? !managedRouteIssue : service.providers.length > 0)
   const voiceConfigured = service.status === 'ready' && service.deepgram
   const privacyReady = isLinux ? linuxAcknowledged : protectionStatus === 'passed' && sharePreviewConfirmed
-  const allReady = contextReady && aiTest.status === 'passed' && voiceTest.status === 'passed' && privacyReady
-  const firstAction = !kit ? 'kits'
+  const allReady = contextReady && providerReady && voiceConfigured && aiTest.status === 'passed' && voiceTest.status === 'passed' && privacyReady
+  const voiceAction = readyRoomVoiceAction({ status: voiceTest.status, active: voice.active, audioSource })
+  const runVoiceAction = () => {
+    if (previewMode) return
+    if (voiceAction.action === 'stop') stopVoiceTest()
+    if (voiceAction.action === 'start') startVoiceTest()
+  }
+  const voiceTestInProgress = voiceTest.status === 'listening' || voiceTest.status === 'finishing'
+  const firstAction = voiceTestInProgress ? 'voice-test' : !kit ? 'kits'
     : !contextReady ? 'context'
       : service.status === 'checking' ? 'checking'
-        : service.status === 'error' ? 'service'
+        : service.status === 'error' || managedRouteIssue ? 'service'
           : !providerReady ? 'ai-settings'
             : aiTest.status !== 'passed' ? 'ai-test'
               : !voiceConfigured ? 'voice-settings'
@@ -743,24 +717,39 @@ export function ReadyRoom({
     if (action === 'service') { checkServices(); return }
     if (action === 'ai-settings' || action === 'voice-settings') { onSettings?.(); return }
     if (action === 'ai-test') { runAiTest(); return }
-    if (action === 'voice-test') { startVoiceTest(); return }
-    if (action === 'privacy') { checkRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' }); setPrimaryMessage('Complete the privacy check below. Applying protection is not the same as confirming the meeting share preview.'); return }
-    if (action === 'continue') { onContinueLive?.(kit, { audioSource }); return }
+    if (action === 'voice-test') { runVoiceAction(); return }
+    if (action === 'privacy') {
+      const check = checkRef.current
+      check?.scrollIntoView?.({ block: 'start' })
+      const confirmation = check?.querySelector('input[type="checkbox"]:enabled')
+      const focusTarget = confirmation || check
+      focusTarget?.focus({ preventScroll: true })
+      if (!isLinux && protectionStatus !== 'passed') applyProtection()
+      return
+    }
+    if (action === 'continue' && allReady) { onContinueLive?.(kit, { audioSource }); return }
     setPrimaryMessage('Checking the local AI and voice services…')
   }
 
+  const primaryDisabled = previewMode || (firstAction === 'voice-test' ? voiceAction.disabled : aiBusy || privacyBusy || service.status === 'checking')
   const primaryAction = () => {
+    if (primaryDisabled) return
     setPrimaryMessage('')
-    if (firstAction === 'ai-test' && aiBusy) return
-    if (firstAction === 'voice-test' && voiceTest.status === 'listening') { stopVoiceTest(); return }
     goToCheck(firstAction)
   }
   const primaryLabel = {
-    kits: 'Create an Interview Kit', context: 'Add context to this Kit', checking: 'Checking services…',
+    kits: 'Open Interview Kits', context: 'Add context to this Kit', checking: 'Checking services…',
     service: 'Retry the AI service check', 'ai-settings': 'Configure an AI provider', 'ai-test': aiBusy ? 'Testing AI…' : aiTest.status === 'failed' ? 'Retry the AI test' : 'Run the AI test',
-    'voice-settings': 'Configure Voice (Deepgram)', 'voice-test': voiceTest.status === 'listening' ? (voice.active ? 'Stop voice test' : 'Connecting to microphone…') : (voiceTest.status === 'passed' ? 'Voice test passed' : (audioSource === 'microphone' ? 'Test microphone' : 'Test system audio')),
-    privacy: isLinux ? 'Review Linux visibility risk' : 'Complete privacy check', continue: 'Continue to Live setup',
+    'voice-settings': 'Configure Voice (Deepgram)', 'voice-test': voiceAction.label,
+    privacy: isLinux ? 'Review Linux visibility risk' : privacyBusy ? 'Applying protection…' : protectionStatus === 'passed' ? 'Confirm share preview' : 'Apply OS protection',
+    continue: 'Continue to Live setup',
   }[firstAction]
+  const actionDetail = {
+    'ai-test': 'Sends a sample AI request. API credits may apply.',
+    'voice-test': 'Sends up to 10 seconds of the selected audio to Deepgram.',
+    privacy: isLinux ? 'Review and acknowledge the overlay visibility risk.' : 'Check the meeting preview yourself before continuing.',
+    continue: 'Live starts after you confirm its setup.',
+  }[firstAction] || 'Complete the checks before starting Live.'
 
   const aiStatus = service.status === 'checking' ? 'checking'
     : service.status === 'error' ? 'failed'
@@ -770,10 +759,10 @@ export function ReadyRoom({
             : aiTest.status === 'testing' ? 'testing' : 'idle'
   const aiStatusText = service.status === 'checking' ? 'Checking service…'
     : service.status === 'error' ? 'Service unavailable'
-      : !providerReady ? 'No AI provider detected'
+      : managedRouteIssue || (!providerReady ? 'No AI provider detected'
         : aiTest.status === 'passed' ? 'Round trip verified'
           : aiTest.status === 'failed' ? 'Test failed'
-            : aiTest.status === 'testing' ? 'Testing now…' : 'Configured · not tested'
+            : aiTest.status === 'testing' ? 'Testing now…' : 'Configured · not tested')
   const voiceStatus = service.status === 'checking' ? 'checking'
     : service.status === 'error' ? 'idle'
       : !voiceConfigured ? 'missing'
@@ -788,37 +777,38 @@ export function ReadyRoom({
                 : 'Configured · not tested'
 
   return (
-    <div className="mm-content-medium">
-      <PageHeading eyebrow="LIVE INTERVIEW · PRE-FLIGHT" title="Ready Room" detail="Check the real connections and screen-share conditions before you enter Live. A configured key is not a successful test, and OS protection is not a meeting-preview check." action={kit && <Pill tone="teal">KIT · {kit.title}</Pill>} />
+    <div className="mm-content-medium mm-ready-room">
+      <PageHeading title="Ready Room" detail="Check AI, audio and screen sharing before Live." />
 
       {!kit ? (
-        <section className="mm-panel" style={{ padding: 24, textAlign: 'center', maxWidth: 680, margin: '0 auto' }}>
-          <div style={{ color: 'var(--color-accent)', fontSize: workspaceTextSize(26), marginBottom: 9 }}>▤</div>
-          <h2 className="mm-title" style={{ fontSize: workspaceTextSize(21), fontWeight: 600, margin: '0 0 7px' }}>Choose the context you'll bring.</h2>
-          <p className="mm-body-muted" style={{ margin: '0 auto 15px', maxWidth: 470 }}>A Kit keeps this role's resume and job description separate from your shared profile. Create or select one before running the Live preflight.</p>
-          <Button variant="primary" onClick={onOpenKits}>Open Interview Kits →</Button>
+        <section className="mm-panel" style={panelStyle}>
+          <h2 className="mm-title" style={{ fontSize: workspaceTextSize(18), margin: '0 0 6px' }}>Choose an Interview Kit</h2>
+          <p className="mm-body-muted" style={{ margin: '0 0 13px' }}>A Kit holds the role and materials for this session.</p>
+          <Button variant="primary" onClick={onOpenKits}>Open Interview Kits</Button>
         </section>
       ) : (
         <>
-          <div className="mm-content-narrow mm-section">
-              {/* Session summary leads the linear flow (v1.6.4 layout); it must never be
-                  hidden — the Live readiness panel below it owns the only primary action. */}
-              <section style={{ ...panelStyle, padding: 16, background: 'linear-gradient(145deg, rgba(20,184,166,0.11), rgba(18,21,27,0.98) 62%)' }}>
-                <Eyebrow>THIS SESSION</Eyebrow>
-                <div style={{ color: T.text1, font: `600 ${workspaceTextSize(17)}px ${T.fontDisplay}`, marginTop: 9 }}>{kit.title}</div>
-                <div style={{ color: T.text2, fontSize: workspaceTextSize(11.5), lineHeight: 1.55, marginTop: 5 }}>{[kit.targetRole, kit.targetCompany].filter(Boolean).join(' · ') || 'Add a target role or company in the Kit.'}</div>
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 11 }}><Pill>{kit.interviewType || 'Technical'}</Pill>{kit.yearsExp && <Pill>{kit.yearsExp}</Pill>}<Pill>{kit.language || 'English'}</Pill></div>
-                <Button variant="quiet" onClick={() => onEditKit?.(kit)} style={{ marginTop: 13, width: '100%' }}>Edit Kit context</Button>
-              </section>
-
+          <section className="mm-ready-room-action" style={panelStyle} aria-label="Live readiness">
+            <div style={{ minWidth: 0 }}>
+              <strong>{allReady ? 'Checks complete' : 'Next step'}</strong>
+              <div role="status" style={{ color: primaryMessage ? T.warn : T.text2, fontSize: workspaceTextSize(11), marginTop: 3 }}>
+                {primaryMessage || actionDetail}
+              </div>
+            </div>
+            <Button variant="primary" data-mm-ready-room-primary="1" disabled={primaryDisabled} onClick={primaryAction}>
+              {allReady ? 'Continue to Live setup →' : primaryLabel || 'Complete readiness checks'}
+            </Button>
+          </section>
+          <div className="mm-ready-room-checks">
               <CheckCard number="01" title="Interview context" status={contextReady ? 'passed' : 'missing'} statusText={contextReady ? 'Kit context found' : 'Needs context'} action={<Button variant="quiet" onClick={() => onEditKit?.(kit)}>{contextReady ? 'Review Kit' : 'Add role or materials'}</Button>}>
+                <div style={{ color: T.text1, fontWeight: 650, marginBottom: 6 }}>{kit.title}</div>
                 {contextReady
-                  ? `${kit.targetRole || 'Role not set'}${kit.targetCompany ? ` · ${kit.targetCompany}` : ''}. ${selectedKitMaterialCount ? `${selectedKitMaterialCount} selected Kit-only attachment${selectedKitMaterialCount === 1 ? '' : 's'} can ground Live answers. ` : ''}Session context will be copied into a snapshot; it won’t update your shared profile.`
-                  : 'This Kit has no role, company, resume, job description, focus notes, or selected attachments yet. Add context to keep the session grounded.'}
+                  ? `${kit.targetRole || 'Role not set'}${kit.targetCompany ? ` · ${kit.targetCompany}` : ''}. ${selectedKitMaterialCount ? `${selectedKitMaterialCount} selected Kit-only attachment${selectedKitMaterialCount === 1 ? '' : 's'}. ` : ''}Live uses a snapshot of this Kit.`
+                  : 'Add a role or materials to ground session answers.'}
               </CheckCard>
 
               <CheckCard number="02" title="AI answer service" status={aiStatus} statusText={aiStatusText} action={
-                service.status === 'error'
+                service.status === 'error' || managedRouteIssue
                   ? <Button variant="secondary" onClick={checkServices}>Retry service check</Button>
                   : !providerReady
                     ? <Button variant="secondary" onClick={onSettings}>Open AI settings</Button>
@@ -827,11 +817,18 @@ export function ReadyRoom({
                       : <Button variant={aiTest.status === 'passed' ? 'quiet' : 'secondary'} disabled={aiBusy} onClick={runAiTest}>{aiBusy ? 'Testing…' : aiTest.status === 'passed' ? 'Run test again' : 'Test AI round trip'}</Button>
               }>
                 {service.status === 'error'
-                  ? `The local/managed AI service could not be reached: ${service.error}`
-                  : !providerReady && service.status === 'ready'
-                    ? 'No configured AI provider was reported by the current service. Add or select one in Settings.'
-                    : aiTest.message || 'A provider is configured, but has not completed a real test request in this Ready Room.'}
-                <div style={{ color: T.text3, fontSize: workspaceTextSize(10.5), lineHeight: 1.5, marginTop: 7 }}>The test completes a Live streaming answer, including its final event, and may use API credits. It does not send this Kit, resume, or job description.</div>
+                  ? `Could not reach the AI service. ${service.error}`
+                  : managedRouteIssue
+                    ? 'Retry the service check or switch to BYOK in Settings.'
+                    : !providerReady && service.status === 'ready'
+                      ? 'Add or select a provider in Settings.'
+                      : aiTest.message || 'Verify that your AI provider completes a streaming answer.'}
+                <div style={{ color: T.text2, fontSize: workspaceTextSize(11), lineHeight: 1.5, marginTop: 7 }}>Uses sample text only. API credits may apply.</div>
+                {!previewMode && !isManaged() && aiTest.status === 'failed' && aiTest.pinned && (
+                  <div style={{ marginTop: 8 }}>
+                    <Button variant="quiet" onClick={switchToAutomatic}>Switch Live to Automatic</Button>
+                  </div>
+                )}
               </CheckCard>
 
               <CheckCard number="03" title={audioSource === 'microphone' ? 'Microphone → Deepgram' : 'System Audio → Deepgram'} status={voiceStatus} statusText={voiceStatusText} action={
@@ -841,48 +838,51 @@ export function ReadyRoom({
                     ? <Button variant="secondary" onClick={onSettings}>Open Voice settings</Button>
                     : previewMode
                       ? <Button variant="quiet" disabled>Test disabled in preview</Button>
-                      : voiceTest.status === 'listening'
-                    ? <Button variant="danger" onClick={stopVoiceTest}>{voice.active ? 'Stop voice test' : 'Cancel microphone request'}</Button>
-                    : <Button variant={voiceTest.status === 'passed' ? 'quiet' : 'secondary'} disabled={voiceTest.status === 'finishing'} onClick={startVoiceTest}>{voiceTest.status === 'passed' ? 'Run test again' : (audioSource === 'microphone' ? 'Test microphone' : 'Test system audio')}</Button>
+                      : <Button variant={voiceAction.action === 'stop' ? 'danger' : voiceTest.status === 'passed' ? 'quiet' : 'secondary'}
+                          disabled={voiceAction.disabled} onClick={runVoiceAction}>{voiceAction.label}</Button>
               }>
                 {voiceTest.message || (!voiceConfigured && service.status === 'ready'
-                  ? 'Deepgram isn’t configured or available. Add Voice in Settings before Live.'
-                  : 'A configured Deepgram key does not confirm microphone permission or transcription yet. This test waits for an actual final transcript.')}
+                  ? 'Set up Deepgram in Voice settings.'
+                  : 'Verify that Deepgram receives and transcribes your selected audio source.')}
                 <label style={{ display: 'block', marginTop: 9 }}>Audio source
                   <select aria-label="Ready Room audio source" value={audioSource} disabled={voiceTest.status === 'listening' || voiceTest.status === 'finishing'} onChange={event => selectAudioSource(event.target.value)} style={{ ...controlStyle, marginTop: 5 }}>
-                    <option value="microphone">Microphone — includes your voice; confirm each question</option>
+                    <option value="microphone">Microphone — includes your voice</option>
                     {audioSources.map(source => <option key={source.id} value={source.id}>System Audio — {source.name}</option>)}
                   </select>
                 </label>
-                <div style={{ color: T.text3, fontSize: workspaceTextSize(10.5), lineHeight: 1.5, marginTop: 7 }}>The test captures the selected source for up to 10 seconds and sends audio to Deepgram; provider usage may apply. The transcript is not saved to the Kit or session history.</div>
+                {audioSource === 'microphone' && <div style={{ color: T.text2, fontSize: workspaceTextSize(11), marginTop: 5 }}>Confirm each question in Live when using your microphone.</div>}
+                <div style={{ color: T.text2, fontSize: workspaceTextSize(11), lineHeight: 1.5, marginTop: 7 }}>Sends up to 10 seconds to Deepgram. Usage charges may apply. The test transcript stays out of your Kit and history.</div>
                 <div role="status" style={{ color: T.text2, fontSize: workspaceTextSize(11), lineHeight: 1.5, marginTop: 7 }}>
                   {systemAudioAvailability === 'unavailable'
-                    ? 'No supported System Audio display source was detected here. Microphone transcription is separate; Windows desktop capture requires the installed Electron app and a supported playback path.'
+                    ? 'System Audio is unavailable here. Windows desktop audio needs the installed app and a supported playback source.'
                     : audioSource === 'microphone'
-                      ? 'This verifies only the microphone. To test meeting playback, select a System Audio display source above and play a spoken clip while the test is active.'
-                      : 'System Audio is a separate check from microphone. Speak through the meeting/playback output (not only into your mic) and verify the final transcript before Live.'}
+                      ? 'Microphone and meeting playback are tested separately. To test playback, select System Audio and play a spoken clip.'
+                      : 'Play a spoken clip through your meeting output and check the final transcript.'}
                 </div>
-                <div style={{ color: T.text2, fontSize: workspaceTextSize(11), lineHeight: 1.5, marginTop: 7 }}>Use System Audio for meeting playback. Test with your headphones connected, and speak while playback is paused to check for echo or monitoring. If your own voice appears in system capture, check the meeting and OS audio settings. Changing the output device requires another test.</div>
+                <details style={{ color: T.text2, fontSize: workspaceTextSize(11), lineHeight: 1.5, marginTop: 7 }}>
+                  <summary style={{ cursor: 'pointer' }}>Playback and echo checks</summary>
+                  <p style={{ margin: '5px 0 0' }}>Connect headphones and speak while playback is paused. If your voice appears in System Audio, check your meeting and OS sound settings. Test again after changing output devices.</p>
+                </details>
                 {voice.active && <div aria-live="polite" style={{ color: '#5eead4', fontSize: workspaceTextSize(11), marginTop: 6 }}>{voice.interim ? `Hearing: ${voice.interim}` : 'Listening—play or speak a short sentence, then pause.'}</div>}
                 {voiceTranscript && <div role="status" style={{ padding: '7px 9px', marginTop: 8, borderRadius: 8, background: 'rgba(20,184,166,0.08)', color: T.text1, fontSize: workspaceTextSize(11.5) }}><strong>Transcript:</strong> {voiceTranscript}</div>}
               </CheckCard>
 
-              <div ref={checkRef}>
-                <CheckCard number="04" title="Screen-share privacy" status={privacyReady ? 'passed' : (protectionStatus === 'failed' ? 'failed' : 'idle')} statusText={isLinux ? (linuxAcknowledged ? 'Risk acknowledged' : 'Stealth unavailable') : privacyReady ? 'Preview confirmed' : protectionStatus === 'passed' ? 'Preview still needs your check' : 'Not verified'}>
+              <div ref={checkRef} tabIndex={-1} role="group" aria-label="Screen-share privacy check">
+                <CheckCard number="04" title="Screen-share privacy" status={privacyReady ? 'passed' : (protectionStatus === 'failed' ? 'failed' : 'idle')} statusText={isLinux ? (linuxAcknowledged ? 'Risk acknowledged' : 'Overlay may be visible') : privacyReady ? 'Preview confirmed' : protectionStatus === 'passed' ? 'Preview needs your check' : 'Not verified'}>
                   {isLinux ? (
                     <>
-                      <div style={{ color: '#fcd34d', marginBottom: 8 }}>Linux does not support this overlay’s stealth capture protection. MockMate may be visible to other people in a screen share or recording.</div>
+                      <div style={{ color: '#fcd34d', marginBottom: 8 }}>On Linux, other people may see MockMate in a screen share or recording.</div>
                       <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, color: T.text1, fontSize: workspaceTextSize(11.5), cursor: 'pointer' }}><input type="checkbox" checked={linuxAcknowledged} disabled={previewMode} onChange={event => setLinuxAcknowledged(event.target.checked)} style={{ marginTop: 2 }} /><span>I understand the overlay remains visible on Linux and accept that risk before opening Live.</span></label>
                     </>
                   ) : (
                     <>
-                      <div>{protectionMessage || 'Apply OS capture protection, then check your actual meeting’s share preview. MockMate cannot verify what another app is showing.'}</div>
+                      <div>{protectionMessage || 'Apply OS capture protection, then check your meeting’s share preview.'}</div>
                       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
                         <Button variant="secondary" disabled={privacyBusy || previewMode} onClick={applyProtection}>{previewMode ? 'OS test disabled in preview' : privacyBusy ? 'Applying…' : protectionStatus === 'passed' ? 'Re-apply protection' : 'Apply OS protection'}</Button>
                       </div>
                       <div style={{ marginTop: 10, padding: 10, borderRadius: 9, background: 'rgba(255,255,255,0.035)', border: `1px solid ${T.border}` }}>
                         <div style={{ color: T.text1, fontWeight: 650, fontSize: workspaceTextSize(11.5), marginBottom: 6 }}>Manual preview check</div>
-                        <div style={{ color: T.text3, fontSize: workspaceTextSize(10.5), lineHeight: 1.5, marginBottom: 8 }}>Open the meeting’s share preview or test share. Confirm MockMate is not visible there. Protection being applied is not proof of this.</div>
+                        <div style={{ color: T.text2, fontSize: workspaceTextSize(11), lineHeight: 1.5, marginBottom: 8 }}>Open your meeting’s share preview or test share. Only that preview shows what others can see.</div>
                         <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, color: T.text2, fontSize: workspaceTextSize(11), lineHeight: 1.45, cursor: protectionStatus === 'passed' ? 'pointer' : 'not-allowed', opacity: protectionStatus === 'passed' ? 1 : 0.55 }}><input type="checkbox" checked={sharePreviewConfirmed} disabled={previewMode || protectionStatus !== 'passed'} onChange={event => setSharePreviewConfirmed(event.target.checked)} style={{ marginTop: 2 }} /><span>I checked the meeting share preview and MockMate is not visible.</span></label>
                       </div>
                     </>
@@ -890,25 +890,6 @@ export function ReadyRoom({
                 </CheckCard>
               </div>
 
-            <section style={{ ...panelStyle, padding: 16 }} aria-label="Live readiness">
-              <Eyebrow>LIVE READINESS</Eyebrow>
-              <div style={{ color: T.text1, fontSize: workspaceTextSize(13), fontWeight: 700, marginTop: 9 }}>{allReady ? 'Checks complete' : 'A few checks remain'}</div>
-              <div style={{ color: T.text2, fontSize: workspaceTextSize(11), lineHeight: 1.55, marginTop: 5 }}>{allReady ? 'Continue to the existing Live setup. Its final start gate remains in place.' : 'Each status is based on a real test or an explicit manual confirmation—not just a saved setting.'}</div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: '8px 10px', alignItems: 'center', borderTop: `1px solid ${T.border}`, paddingTop: 12, marginTop: 13 }}>
-                <span style={{ color: T.text3, fontSize: workspaceTextSize(10.5) }}>Kit context</span><Pill tone={contextReady ? 'teal' : 'red'}>{contextReady ? 'OK' : 'Pending'}</Pill>
-                <span style={{ color: T.text3, fontSize: workspaceTextSize(10.5) }}>AI round trip</span><Pill tone={aiTest.status === 'passed' ? 'teal' : aiTest.status === 'failed' ? 'red' : 'neutral'}>{aiTest.status === 'passed' ? 'OK' : aiTest.status === 'failed' ? 'Failed' : aiTest.status === 'testing' ? 'Testing' : 'Pending'}</Pill>
-                <span style={{ color: T.text3, fontSize: workspaceTextSize(10.5) }}>{audioSource === 'microphone' ? 'Microphone transcript' : 'System transcript'}</span><Pill tone={voiceTest.status === 'passed' ? 'teal' : voiceTest.status === 'failed' ? 'red' : 'neutral'}>{voiceTest.status === 'passed' ? 'OK' : voiceTest.status === 'failed' ? 'Failed' : voiceTest.status === 'listening' || voiceTest.status === 'finishing' ? 'Testing' : 'Pending'}</Pill>
-                <span style={{ color: T.text3, fontSize: workspaceTextSize(10.5) }}>Privacy check</span><Pill tone={privacyReady ? 'teal' : 'neutral'}>{privacyReady ? 'OK' : 'Pending'}</Pill>
-              </div>
-            </section>
-
-            <section style={{ ...panelStyle, padding: 15, borderColor: allReady ? 'rgba(20,184,166,0.4)' : T.border }}>
-              <Button variant="primary" data-mm-ready-room-primary="1" disabled={previewMode || aiBusy || service.status === 'checking' || (voiceTest.status === 'listening' && voice.active)} onClick={primaryAction} style={{ width: '100%', minHeight: 45, fontSize: workspaceTextSize(13) }}>
-                {allReady ? 'Continue to Live setup →' : primaryLabel || 'Complete readiness checks'}
-              </Button>
-              {!allReady && <div role="status" style={{ color: primaryMessage ? '#fcd34d' : T.text3, fontSize: workspaceTextSize(10.5), lineHeight: 1.5, marginTop: 8 }}>{primaryMessage || 'Choose the next action above. You can return here at any time.'}</div>}
-              <div style={{ color: T.text3, fontSize: workspaceTextSize(10), lineHeight: 1.5, marginTop: 10 }}>Passing this room does not start a call or audio capture. Live’s existing start gate still checks its required platform protections and inputs.</div>
-            </section>
           </div>
         </>
       )}

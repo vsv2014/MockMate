@@ -1,8 +1,8 @@
 import { workspaceTextSize } from './lib/typography.js'
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import WindowResizeHandles from './WindowResizeHandles'
 import { apiFetch } from './lib/apiClient'
-import { T } from './auth/tokens'
+import { workspaceTheme as T } from './auth/tokens'
 import { isManaged } from './lib/aiMode'
 import { scoreColor } from './lib/ui'
 import { configuredProviderNames } from './lib/modelPicker'
@@ -15,18 +15,34 @@ import { configuredProviderNames } from './lib/modelPicker'
 const isLinuxUA = typeof navigator !== 'undefined' && /linux/i.test(navigator.userAgent) && !/android/i.test(navigator.userAgent)
 
 const NAV = [
-  { id: 'home', icon: '🏠', label: 'Home' },
-  { id: 'kits', icon: '▤', label: 'Interview Kits' },
-  { id: 'ready-room', icon: '🎯', label: 'Ready Room' },
-  { id: 'solo', icon: '🤖', label: 'Solo Practice' },
-  { id: 'duo', icon: '👥', label: 'Duo (Beta)' },
-  { id: 'jobs', icon: '💼', label: 'Jobs' },
-  { id: 'career', icon: '📄', label: 'Resume Studio' },
-  { id: 'sources', icon: '🔗', label: 'Sources & ARCH' },
-  { id: 'operations', icon: '📈', label: 'ARCH Operations' },
-  { id: 'settings', icon: '⚙️', label: 'Settings' },
-  { id: 'history', icon: '🕘', label: 'Sessions' },
+  { group: 'Prepare', items: [
+    { id: 'home', icon: '⌂', label: 'Home' },
+    { id: 'kits', icon: '▤', label: 'Interview Kits' },
+    { id: 'sources', icon: '⛓', label: 'Sources & ARCH' },
+  ] },
+  { group: 'Practice', items: [
+    { id: 'ready-room', icon: '◎', label: 'Ready Room' },
+    { id: 'solo', icon: '◉', label: 'Solo Practice' },
+    { id: 'duo', icon: '◇', label: 'Duo (Beta)' },
+  ] },
+  { group: 'Review', items: [
+    { id: 'history', icon: '◷', label: 'Sessions' },
+  ] },
+  { group: 'Career', items: [
+    { id: 'jobs', icon: '▣', label: 'Jobs' },
+    { id: 'career', icon: '▧', label: 'Resume Studio' },
+  ] },
+  { group: 'Workspace', items: [
+    { id: 'operations', icon: '≋', label: 'ARCH Operations' },
+    { id: 'settings', icon: '⚙', label: 'Settings' },
+  ] },
 ]
+
+function workspaceViewport() {
+  if (typeof window === 'undefined') return 'wide'
+  if (window.matchMedia?.('(max-width: 600px)')?.matches) return 'narrow'
+  return window.matchMedia?.('(max-width: 900px)')?.matches ? 'compact' : 'wide'
+}
 
 function greeting() {
   const h = new Date().getHours()
@@ -79,95 +95,141 @@ export function AppShell({ active, onNav, auth, meetingActive, stealth, onStealt
     } catch {}
     return 'full'
   })
-  function cycleSidebar() {
-    setSidebarMode(m => {
-      const next = m === 'full' ? 'icons' : m === 'icons' ? 'hidden' : 'full'
-      try { localStorage.setItem('mm-sidebar', next) } catch {}
-      return next
-    })
-  }
-  const [compactViewport, setCompactViewport] = useState(() => typeof window !== 'undefined' && !!window.matchMedia?.('(max-width: 900px)').matches)
+  const [viewport, setViewport] = useState(workspaceViewport)
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const toggleRef = useRef(null)
+  const navRef = useRef(null)
+  const contentRef = useRef(null)
+  const previousView = useRef(active)
   useEffect(() => {
-    const query = window.matchMedia?.('(max-width: 900px)')
-    if (!query) return
-    const changed = () => setCompactViewport(query.matches)
+    const queries = ['(max-width: 600px)', '(max-width: 900px)'].map(media => window.matchMedia?.(media))
+    const changed = () => {
+      const next = workspaceViewport()
+      setViewport(next)
+      if (next !== 'narrow') setDrawerOpen(false)
+    }
     changed()
-    query.addEventListener('change', changed)
-    return () => query.removeEventListener('change', changed)
+    for (const query of queries) query?.addEventListener?.('change', changed)
+    return () => { for (const query of queries) query?.removeEventListener?.('change', changed) }
   }, [])
-  const sidebarHidden = sidebarMode === 'hidden'
-  const sidebarIcons = compactViewport || sidebarMode === 'icons'
-  const sidebarW = sidebarHidden ? 0 : sidebarIcons ? 68 : 260
+  const narrow = viewport === 'narrow'
+  const inDrawer = narrow && drawerOpen
+  const effectiveMode = narrow ? (drawerOpen ? 'full' : 'hidden')
+    : viewport === 'compact' && sidebarMode === 'full' ? 'icons' : sidebarMode
+  const sidebarHidden = effectiveMode === 'hidden'
+  const sidebarIcons = effectiveMode === 'icons'
+  const sidebarW = sidebarIcons ? 68 : 228
+  const toggleTitle = narrow
+    ? drawerOpen ? 'Close navigation' : 'Open navigation'
+    : sidebarHidden ? 'Show sidebar' : sidebarIcons ? 'Hide sidebar' : 'Collapse sidebar to icons'
+  function cycleSidebar() {
+    if (narrow) { setDrawerOpen(open => !open); return }
+    const next = sidebarHidden ? (viewport === 'compact' ? 'icons' : 'full') : sidebarIcons ? 'hidden' : 'icons'
+    setSidebarMode(next)
+    try { localStorage.setItem('mm-sidebar', next) } catch {}
+  }
+  function closeDrawer() {
+    setDrawerOpen(false)
+    toggleRef.current?.focus()
+  }
+  function navigate(destination) {
+    if (inDrawer) {
+      setDrawerOpen(false)
+      if (destination === active) toggleRef.current?.focus()
+    }
+    onNav(destination)
+  }
+  useEffect(() => {
+    if (inDrawer) {
+      (navRef.current?.querySelector('[aria-current="page"]') || navRef.current?.querySelector('button'))?.focus()
+    }
+  }, [inDrawer])
+  useEffect(() => {
+    if (previousView.current === active) return
+    previousView.current = active
+    const content = contentRef.current
+    if (!content) return
+    content.scrollTo({ top: 0, left: 0 })
+    const heading = content.querySelector('h1') || content
+    if (!heading.hasAttribute('tabindex')) heading.tabIndex = -1
+    heading.focus({ preventScroll: true })
+  }, [active])
 
   return (
-    <div className="mm-shell" data-mm-surface="opaque" style={{ display: 'flex', flexDirection: 'column', height: '100dvh', minHeight: 0, minWidth: 0, background: T.bg, color: T.text1, fontFamily: T.font, fontSize: 16, lineHeight: 1.5, overflow: 'hidden' }}>
-      <style>{`
-        .mm-shell *{scrollbar-width:auto;scrollbar-color:rgba(255,255,255,0.4) transparent}
-        .mm-shell ::-webkit-scrollbar{width:12px;height:12px}
-        .mm-shell ::-webkit-scrollbar-track{background:transparent}
-        .mm-shell ::-webkit-scrollbar-thumb{background:rgba(255,255,255,0.14);border-radius:4px}
-        .mm-shell ::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,0.26)}
-        .mm-shell ::-webkit-scrollbar-corner{background:transparent}
-      `}</style>
+    <div className="mm-shell" data-mm-surface="opaque"
+      onKeyDown={event => { if (inDrawer && event.key === 'Escape') { event.preventDefault(); closeDrawer() } }}
+      style={{
+        display: 'flex', flexDirection: 'column', height: '100dvh', minHeight: 0, minWidth: 0,
+        background: T.bg, color: T.text1, fontFamily: T.font, fontSize: 16, lineHeight: 1.5, overflow: 'hidden',
+        '--color-surface': T.surface1, '--color-surface-2': T.surface2, '--color-border': T.border,
+        '--color-border-strong': T.borderStrong, '--color-text': T.text1, '--color-text-muted': T.text2,
+        '--color-text-subtle': T.text3, '--color-accent': T.accent, '--shadow-card': T.cardShadow,
+        '--mm-on-accent': T.onAccent, '--mm-focus': T.focus,
+      }}>
 
       {/* Top bar */}
-      <div className="mm-drag" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10, padding: '9px 14px', borderBottom: `1px solid ${T.border}`, flexShrink: 0, background: T.surface1 }}>
+      <header className="mm-drag mm-shell-topbar" style={{ borderBottom: `1px solid ${T.border}`, background: T.rail }}>
         <TopBtn
-          title={sidebarMode === 'full' ? 'Collapse sidebar to icons' : sidebarMode === 'icons' ? 'Hide sidebar' : 'Show sidebar'}
-          onClick={cycleSidebar}
+          title={toggleTitle} onClick={cycleSidebar} ref={toggleRef}
+          aria-controls="workspace-navigation" aria-expanded={!sidebarHidden}
         >{sidebarHidden ? '☰' : '◂'}</TopBtn>
         <img src="/icon.png" alt="" width={26} height={26} style={{ borderRadius: 7, display: 'block' }} />
         <span style={{ fontWeight: 600, fontSize: workspaceTextSize(14.5), letterSpacing: '0.2px', fontFamily: T.fontDisplay }}>MockMate</span>
-        <button type="button" onClick={!isLinuxUA ? onStealth : undefined}
+        <button type="button" className="mm-shell-protection" disabled={isLinuxUA} onClick={!isLinuxUA ? onStealth : undefined}
           title={isLinuxUA ? 'Overlay stealth is not supported on Linux' : `${stealth ? 'Stealth ON' : 'Stealth OFF'} — capture protection ${stealth ? 'enabled' : 'disabled'}. Always verify in your meeting share preview.`}
-          style={{ marginLeft: 14, display: 'flex', alignItems: 'center', gap: 6, fontSize: workspaceTextSize(11), cursor: isLinuxUA ? 'default' : 'pointer', color: isLinuxUA ? '#fdba74' : stealth ? '#5eead4' : T.text3, background: isLinuxUA ? 'rgba(249,115,22,0.1)' : stealth ? 'rgba(13,148,136,0.16)' : 'rgba(255,255,255,0.04)', border: `1px solid ${isLinuxUA ? 'rgba(249,115,22,0.3)' : stealth ? 'rgba(45,212,191,0.4)' : T.border}`, padding: '3px 9px', borderRadius: 999 }}>
+          style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: workspaceTextSize(11), cursor: isLinuxUA ? 'default' : 'pointer', color: isLinuxUA ? T.warn : stealth ? T.accent : T.text2, background: isLinuxUA ? 'rgba(249,115,22,0.1)' : stealth ? 'rgba(13,148,136,0.16)' : T.surface1, border: `1px solid ${T.border}`, padding: '3px 9px', borderRadius: 999 }}>
           <span style={{ width: 6, height: 6, borderRadius: '50%', background: isLinuxUA ? '#fdba74' : stealth ? '#2dd4bf' : '#64748b' }} />
-          {isLinuxUA ? 'Stealth unavailable (Linux)' : stealth ? 'Stealth ON · Verify preview' : 'Stealth OFF'}
+          {isLinuxUA ? 'Capture protection unavailable' : stealth ? 'Capture protection on' : 'Capture protection off'}
         </button>
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 4 }}>
           <TopBtn title="Collapse to pill — click pill to restore" onClick={onMinimize}>—</TopBtn>
           <TopBtn title="Close" onClick={onClose} danger>✕</TopBtn>
         </div>
-      </div>
+      </header>
 
-      <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
-        {/* Sidebar — full labels → icon rail → hidden (cycle via top-bar ☰ / ◂) */}
-        {!sidebarHidden && (
-          <div className="mm-shell-sidebar" style={{
-            width: sidebarW, flexShrink: 0, borderRight: `1px solid ${T.border}`, background: T.surface1,
+      <div className="mm-shell-body">
+        {inDrawer && <button type="button" className="mm-shell-backdrop" onClick={closeDrawer} tabIndex={-1} aria-label="Close workspace navigation" />}
+        <nav id="workspace-navigation" ref={navRef} aria-label="Workspace"
+          hidden={sidebarHidden} className={inDrawer ? 'mm-shell-sidebar mm-shell-drawer' : 'mm-shell-sidebar'} style={{
+            width: sidebarW, flexShrink: 0, borderRight: `1px solid ${T.border}`, background: T.rail,
             display: 'flex', flexDirection: 'column', padding: sidebarIcons ? '12px 8px' : '12px 10px',
-            transition: 'width 0.15s ease', minHeight: 0, overflowY: 'auto', overflowX: 'hidden',
+            minHeight: 0, overflowY: 'auto', overflowX: 'hidden',
           }}>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-              {NAV.map(n => {
+            {NAV.map(({ group, items }) => (
+              <div key={group} role="group" aria-label={group} className="mm-shell-nav-group">
+                {!sidebarIcons && <div aria-hidden="true" className="mm-shell-nav-label">{group}</div>}
+                {items.map(n => {
                 const on = active === n.id
                 return (
-                  <button key={n.id} type="button" onClick={() => onNav(n.id)}
+                  <button key={n.id} type="button" onClick={() => navigate(n.id)}
                     title={sidebarIcons ? n.label : undefined}
-                    aria-label={n.label}
+                    aria-label={n.label} aria-current={on ? 'page' : undefined}
                     style={{
                       position: 'relative',
                       display: 'flex', alignItems: 'center', gap: sidebarIcons ? 0 : 10,
                       minWidth: 0, minHeight: 44, lineHeight: 1.3,
                       justifyContent: sidebarIcons ? 'center' : 'flex-start',
                       padding: sidebarIcons ? '10px 0' : '9px 11px', borderRadius: T.rCtrl,
-                      background: on ? 'rgba(20,184,166,0.16)' : 'transparent',
-                      border: `1px solid ${on ? 'rgba(20,184,166,0.4)' : 'transparent'}`,
-                      color: on ? T.text1 : T.text2, cursor: 'pointer', fontFamily: T.font, fontSize: workspaceTextSize(13), fontWeight: on ? 600 : 400,
+                      background: on ? T.surface2 : 'transparent',
+                      border: `1px solid ${on ? T.border : 'transparent'}`,
+                      boxShadow: on ? `inset 3px 0 ${T.accent}` : 'none',
+                      color: on ? T.accent : T.text2, cursor: 'pointer', fontFamily: T.font, fontSize: workspaceTextSize(13), fontWeight: on ? 650 : 400,
                       textAlign: 'left', width: '100%',
                     }}>
                     <span aria-hidden="true" style={{ display: 'inline-flex', justifyContent: 'center', alignItems: 'center', fontSize: workspaceTextSize(15), width: sidebarIcons ? 32 : 30, minWidth: sidebarIcons ? 32 : 30, flexShrink: 0, lineHeight: 1 }}>{n.icon}</span>
-                    {!sidebarIcons && <span style={{ flex: 1, minWidth: 0, overflowWrap: 'normal', lineHeight: 1.3 }}>{n.label}</span>}
+                    {!sidebarIcons && <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere', lineHeight: 1.3 }}>{n.label}</span>}
                     {!sidebarIcons && n.id === 'ready-room' && meetingActive && <span style={{ width: 7, height: 7, borderRadius: '50%', background: '#ef4444', boxShadow: '0 0 6px #ef4444' }} />}
                     {sidebarIcons && n.id === 'ready-room' && meetingActive && (
                       <span style={{ position: 'absolute', top: 8, right: 10, width: 6, height: 6, borderRadius: '50%', background: '#ef4444' }} />
                     )}
                   </button>
                 )
-              })}
-            </div>
-            <div style={{ marginTop: 'auto' }}>
-              <button type="button" onClick={() => onNav('account')} data-pi-target="nav_account"
+                })}
+              </div>
+            ))}
+            <div style={{ marginTop: 'auto', paddingTop: 12 }}>
+              <button type="button" onClick={() => navigate('account')} data-pi-target="nav_account"
+                aria-label="Account" aria-current={active === 'account' ? 'page' : undefined}
                 title={sidebarIcons ? (auth?.user?.name || auth?.user?.email || 'Account') : undefined}
                 style={{
                   display: 'flex', alignItems: 'center', gap: sidebarIcons ? 0 : 10,
@@ -175,7 +237,7 @@ export function AppShell({ active, onNav, auth, meetingActive, stealth, onStealt
                   padding: sidebarIcons ? '8px 0' : '9px 10px', width: '100%', background: 'transparent',
                   border: `1px solid ${T.border}`, borderRadius: T.rCtrl, cursor: 'pointer', fontFamily: T.font, textAlign: 'left',
                 }}>
-                <span style={{ width: 28, height: 28, borderRadius: '50%', background: T.accent, display: 'grid', placeItems: 'center', fontSize: workspaceTextSize(11), fontWeight: 700, color: '#fff', flexShrink: 0 }}>{initials}</span>
+                <span style={{ width: 28, height: 28, borderRadius: '50%', background: T.accent, display: 'grid', placeItems: 'center', fontSize: workspaceTextSize(11), fontWeight: 700, color: T.onAccent, flexShrink: 0 }}>{initials}</span>
                 {!sidebarIcons && (
                   <span style={{ flex: 1, minWidth: 0 }}>
                     <span style={{ display: 'block', fontSize: workspaceTextSize(12), fontWeight: 500, color: T.text1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{auth?.user?.name || auth?.user?.email || 'Account'}</span>
@@ -189,11 +251,10 @@ export function AppShell({ active, onNav, auth, meetingActive, stealth, onStealt
                 </div>
               )}
             </div>
-          </div>
-        )}
+        </nav>
 
         {/* Content */}
-        <main className="mm-shell-content mm-nodrag" tabIndex={0} aria-label="Page content" style={{ flex: 1, minWidth: 0, minHeight: 0, overflow: 'auto', scrollbarGutter: 'stable', overscrollBehavior: 'contain', padding: 'clamp(12px, 3vw, 22px) clamp(12px, 3vw, 26px)', overflowWrap: 'anywhere' }}>{children}</main>
+        <main className="mm-shell-content mm-nodrag" ref={contentRef} inert={inDrawer || undefined} tabIndex={0} aria-label="Page content">{children}</main>
       </div>
       <WindowResizeHandles disabled={minimized} />
       <UpdateToast />
@@ -231,7 +292,7 @@ export function UpdateToast() {
   const mb = b => (Number(b || 0) / 1e6).toFixed(1)
   const percent = u.percent != null && Number.isFinite(Number(u.percent)) ? Math.max(0, Math.min(100, Number(u.percent))) : null
   return (
-    <div role={failed ? 'alert' : 'status'} aria-live={failed ? 'assertive' : 'polite'} aria-atomic="true" aria-label="MockMate update status" style={{ position: 'fixed', right: 20, bottom: 20, width: 340, zIndex: 100000, background: T.surface1, border: `1px solid ${T.border}`, borderRadius: T.rCard, boxShadow: '0 16px 48px rgba(0,0,0,0.55)', padding: '14px 16px', fontFamily: T.font }}>
+    <div role={failed ? 'alert' : 'status'} aria-live={failed ? 'assertive' : 'polite'} aria-atomic="true" aria-label="MockMate update status" style={{ position: 'fixed', right: 12, bottom: 12, width: 'min(340px, calc(100% - 24px))', maxHeight: 'calc(100dvh - 24px)', overflow: 'auto', overflowWrap: 'anywhere', zIndex: 100000, background: T.surface1, border: `1px solid ${T.border}`, borderRadius: T.rCard, boxShadow: '0 16px 48px rgba(0,0,0,0.55)', padding: '14px 16px', fontFamily: T.font }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
         <span style={{ fontSize: workspaceTextSize(15) }}>⬇️</span>
         <span style={{ flex: 1, fontSize: workspaceTextSize(13), fontWeight: 600, color: T.text1 }}>
@@ -294,10 +355,10 @@ export function UpdateToast() {
   )
 }
 
-function TopBtn({ children, onClick, title, danger }) {
+function TopBtn({ children, onClick, title, danger, ...buttonProps }) {
   const [h, setH] = useState(false)
   return (
-    <button type="button" onClick={onClick} title={title} aria-label={title}
+    <button type="button" onClick={onClick} title={title} aria-label={title} {...buttonProps}
       onMouseEnter={() => setH(true)} onMouseLeave={() => setH(false)}
       style={{ width: 28, height: 28, display: 'grid', placeItems: 'center', border: 'none', borderRadius: 7, cursor: 'pointer',
         background: h ? (danger ? 'rgba(239,68,68,0.2)' : 'rgba(255,255,255,0.1)') : 'transparent',
@@ -356,62 +417,7 @@ const bannerBtn = {
   fontFamily: 'inherit',
 }
 
-// ── Sessions table (Workspace) ──
-export function SessionsTable({ sessions = [], onOpen, onDelete, onRetryEvaluation, evaluationRetryId = null }) {
-  if (!sessions.length) {
-    return (
-      <div style={{ background: T.surface1, border: `1px solid ${T.border}`, borderRadius: T.rCard, padding: '40px 24px', textAlign: 'center', color: T.text3, fontSize: workspaceTextSize(13), lineHeight: 1.6 }}>
-        No saved sessions yet. Your saved practice and Live sessions appear here on this machine.
-      </div>
-    )
-  }
-  const cols = 'minmax(170px, 1.8fr) minmax(80px, .9fr) 60px 60px minmax(150px, 172px)'
-  const cell = { padding: '12px 14px', fontSize: workspaceTextSize(12.5), color: T.text2, display: 'flex', alignItems: 'center', minWidth: 0 }
-  return (
-    <div role="table" aria-label="Saved interview sessions" style={{ background: T.surface1, border: `1px solid ${T.border}`, borderRadius: T.rCard, overflowX: 'auto' }}>
-      <div role="row" style={{ display: 'grid', gridTemplateColumns: cols, background: T.surface2, borderBottom: `1px solid ${T.border}` }}>
-        {['Session', 'Date', 'Score', 'Msgs', 'Actions'].map((h, i) => (
-          <div key={i} role="columnheader" style={{ ...cell, fontSize: workspaceTextSize(10.5), fontWeight: 600, letterSpacing: '0.05em', color: T.text3, textTransform: 'uppercase' }}>{h}</div>
-        ))}
-      </div>
-      {sessions.map((s, i) => {
-        const label = s.label || 'Interview'
-        const date = new Date(s.ts)
-        const dateLabel = Number.isNaN(date.getTime()) ? 'Unknown' : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
-        return (
-          <div key={s.id} role="row" style={{ display: 'grid', gridTemplateColumns: cols, borderBottom: i < sessions.length - 1 ? `1px solid ${T.border}` : 'none' }}
-            onMouseEnter={e => e.currentTarget.style.background = 'rgba(255,255,255,0.02)'}
-            onMouseLeave={e => e.currentTarget.style.background = 'transparent'}>
-            <div role="cell" style={{ ...cell, padding: 0 }}>
-              <button type="button" onClick={() => onOpen?.(s)} data-pi-target="history_session_open" aria-label={`Open session ${label}`}
-                style={{ ...cell, width: '100%', height: '100%', flexDirection: 'column', alignItems: 'flex-start', justifyContent: 'center', gap: 2, background: 'transparent', border: 0, textAlign: 'left', cursor: 'pointer', font: 'inherit' }}>
-                <span style={{ color: T.text1, fontWeight: 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' }}>{label}</span>
-                {s.captureStatus === 'interrupted' && <span style={{ fontSize: workspaceTextSize(11), color: T.text3 }}>Interrupted — captured speech recovered</span>}
-                {s.verdict && <span style={{ fontSize: workspaceTextSize(11), color: T.text3, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' }}>{s.verdict}</span>}
-              </button>
-            </div>
-            <div role="cell" style={cell}>{dateLabel}</div>
-            <div role="cell" style={cell}>{typeof s.score === 'number' ? <span style={{ color: scoreColor(s.score), fontWeight: 600 }}>{(s.score / 10).toFixed(1)}</span> : <span style={{ color: s.report?.error || s.note === 'evaluate_error' ? '#fca5a5' : T.text3 }}>{s.report?.error || s.note === 'evaluate_error' ? 'Err' : '—'}</span>}</div>
-            <div role="cell" style={cell}>{s.transcriptCount ?? s.transcript?.length ?? 0}</div>
-            <div role="cell" style={{ ...cell, gap: 4, flexWrap: 'wrap' }}>
-              <button type="button" onClick={() => onOpen?.(s)} data-pi-target="history_session_view" title="View" aria-label={`View session ${label}`} style={iconBtn}>👁</button>
-              <button type="button" onClick={() => onDelete?.(s.id)} data-pi-target="history_session_delete" title="Delete" aria-label={`Delete session ${label}`} style={iconBtn}>🗑</button>
-              {s.mode === 'live' && s.score == null && ['failed', 'cancelled', 'pending'].includes(s.evaluationStatus) &&
-                s.captureStatus === 'captured' && !s.legacyReadOnly &&
-                <button type="button" disabled={!!evaluationRetryId}
-                  aria-label={`Retry evaluation for ${label}`}
-                  onClick={() => onRetryEvaluation?.(s.id)}
-                  style={{ ...iconBtn, fontSize: workspaceTextSize(10.5), border: `1px solid ${T.borderStrong}`, padding: '4px 5px', borderRadius: 5 }}>
-                  {evaluationRetryId === s.id ? 'Scoring…' : 'Retry score'}
-                </button>}
-            </div>
-          </div>
-        )
-      })}
-    </div>
-  )
-}
-const iconBtn = { background: 'none', border: 'none', cursor: 'pointer', fontSize: workspaceTextSize(13), opacity: 0.8, padding: 4, color: T.text2, borderRadius: 4 }
+export { SessionsTable } from './sessions/SessionsTable'
 
 // ── System status — turns the abstract "managed AI" into visible confidence ──
 function StatusRow({ label, value, ok, warn }) {

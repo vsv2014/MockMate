@@ -1,5 +1,6 @@
 // Usage metering for the managed-AI proxy. Runs after requireAuth.
 import { withManagedTextRouting } from '../../../api/_lib/traceContext.js'
+import { describeManagedTextAvailability } from '../../../api/_lib/core.js'
 import { store, currentPeriod } from '../store.js'
 import { effectivePlan, limitFor, measureInputChars, estimateLlmUnits } from '../plans.js'
 
@@ -107,6 +108,23 @@ export async function releaseLlm(req) {
   catch (e) { console.error('[meter] releaseLlm failed:', e.message) }
 }
 
+function managedTextAliasesForPath(path) {
+  const envName = ['/api/hint-stream', '/api/hint'].includes(path) ? 'MOCKMATE_MANAGED_LIVE_PROVIDERS'
+    : ['/api/interview', '/api/evaluate'].includes(path) ? 'MOCKMATE_MANAGED_SOLO_PROVIDERS' : null
+  const configured = envName && process.env[envName]?.trim()
+  return configured ? [...new Set(configured.split(',').map(alias => alias.trim()).filter(Boolean))] : null
+}
+
+export function describeManagedTextRouting() {
+  const live = managedTextAliasesForPath('/api/hint-stream')
+  const solo = managedTextAliasesForPath('/api/interview')
+  if (!live && !solo) return null
+  return {
+    ...(live ? { live: describeManagedTextAvailability(live) } : {}),
+    ...(solo ? { solo: describeManagedTextAvailability(solo) } : {}),
+  }
+}
+
 export function enforceManagedModelPolicy(req, _res, next) {
   if (!process.env.MONGO_URI) return next()
   const allowedStrategy = req._plan === 'max' ? 'quality' : req._plan === 'pro' ? 'balanced' : 'fast'
@@ -115,9 +133,5 @@ export function enforceManagedModelPolicy(req, _res, next) {
     provider: '',
     profile: { ...(req.body?.profile || {}), modelStrategy: allowedStrategy },
   }
-  const envName = ['/api/hint-stream', '/api/hint'].includes(req.path) ? 'MOCKMATE_MANAGED_LIVE_PROVIDERS'
-    : ['/api/interview', '/api/evaluate'].includes(req.path) ? 'MOCKMATE_MANAGED_SOLO_PROVIDERS' : null
-  const configured = envName && process.env[envName]?.trim()
-  const aliases = configured ? [...new Set(configured.split(',').map(alias => alias.trim()).filter(Boolean))] : null
-  return withManagedTextRouting(aliases, next)
+  return withManagedTextRouting(managedTextAliasesForPath(req.path), next)
 }

@@ -43,6 +43,42 @@ describe('glanceLayers after leak', () => {
   })
 })
 
+describe('Live glance and full answer presentation', () => {
+  it('preserves paragraphs, list lines and the opening fence after prose', () => {
+    const full = 'Use a map.\n\n- Check the key.\n- Store the result.\n\n```js\nconst values = [1, 2];\n```'
+    expect(glanceLayers(full)).toMatchObject({
+      opener: 'Use a map.', keyPoints: ['Check the key.', 'Store the result.'],
+      fullAnswer: full, hasFullAnswer: true,
+    })
+  })
+
+  it('omits overlong compact points without cutting a sentence or discarding its text', () => {
+    const long = 'Use a unique idempotency key and store it for the full transaction lifecycle so multiple attempts safely share the same operation.'
+    const full = `Start with a durable queue. ${long} Monitor lag.`
+    expect(glanceLayers(full)).toMatchObject({ keyPoints: ['Monitor lag.'], fullAnswer: full, hasFullAnswer: true })
+  })
+
+  it('treats soft line wraps inside prose differently from new list items', () => {
+    const full = 'Use a lookup table to\ncache prior results.\n\n- Check expiry\n- Refresh on a miss'
+    expect(glanceLayers(full)).toMatchObject({
+      opener: 'Use a lookup table to cache prior results.', keyPoints: ['Check expiry', 'Refresh on a miss'], fullAnswer: full,
+    })
+  })
+
+  it('offers the full answer when a short response has more than the visible points', () => {
+    const full = 'Use FIFO. Enqueue. Dequeue. Peek. Never sort.'
+    expect(glanceLayers(full)).toMatchObject({
+      opener: 'Use FIFO.', keyPoints: ['Enqueue.', 'Dequeue.', 'Peek.'], fullAnswer: full, hasFullAnswer: true,
+    })
+    expect(glanceLayers('Use FIFO.').hasFullAnswer).toBe(false)
+  })
+
+  it('offers fenced code even when there is no prose for the glance', () => {
+    const code = '```js\nconst values = [1, 2];\n```'
+    expect(glanceLayers(code)).toMatchObject({ opener: '', keyPoints: [], fullAnswer: code, hasFullAnswer: true })
+  })
+})
+
 describe('isHintMetaObject', () => {
   it('detects META and type/confidence shapes', () => {
     expect(isHintMetaObject({ type: 'technical', confidence: 'general' })).toBe(true)

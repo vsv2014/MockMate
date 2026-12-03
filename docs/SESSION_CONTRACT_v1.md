@@ -1,6 +1,6 @@
 # Session contract v1
 
-Status: proposed; not implemented by this document. Baseline: cleanup/debris-166. No hosting, SQLite migration, or upload is enabled here.
+Proposed hosted-sync contract from `cleanup/debris-166`. Current desktop SQLite storage and migration are covered in the [SQLite guide](DESKTOP_SQLITE_PILOT.md). Use the [roadmap](ROADMAP.md) for hosted delivery and the [mobile beta guide](MOBILE_BETA.md) for current mobile behavior.
 
 ## Product and ownership decisions
 

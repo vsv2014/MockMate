@@ -1,6 +1,10 @@
 // Ready Room must check the SAME completed streaming path used by Live.
 // A successful blocking JSON hint does not prove Live streaming works.
 import { stripHintMeta } from '../../shared/hintLayers.js'
+import { isCurrentProviderChoice } from '../../shared/currentModels.js'
+import { isManaged } from '../lib/aiMode'
+import { apiFetch } from '../lib/apiClient'
+import { loadModelSelection } from '../lib/modelPicker'
 import { streamLiveHint } from '../live/hintTransport.js'
 
 function probeError(message, code) {
@@ -14,6 +18,7 @@ const DIAGNOSTIC_CODES = new Set([
   'no_provider', 'provider_auth', 'model_access', 'model_unavailable', 'request_invalid',
   'insufficient_quota', 'rate_limit', 'transient', 'provider_cooling', 'provider_limits',
   'provider_error', 'output_truncated', 'code_missing',
+  'limit_reached', 'metering_unavailable', 'managed_attempt_limit', 'managed_route_unavailable', 'unauthorized',
 ])
 
 export function readyRoomFailureFields(error) {
@@ -26,10 +31,26 @@ export function readyRoomFailureFields(error) {
 }
 
 export async function verifyReadyRoomLiveStream({ body, signal, runStream = streamLiveHint } = {}) {
+  if (!body) {
+    const managed = isManaged()
+    const selected = managed ? '' : loadModelSelection()
+    body = {
+      question: 'In one short sentence, explain why clear communication matters in teamwork.',
+      profile: {}, conversationHistory: [], provider: managed ? '' : selected || 'auto',
+      primaryOnly: Boolean(selected), language: 'English', style: 'balanced', autoSkip: false, mode: 'answer',
+    }
+    // An exact model discovered under this key may need a cold local service
+    // to warm its catalog. Keep probing that selection even if discovery fails.
+    if (selected && !isCurrentProviderChoice(selected)) {
+      await apiFetch('/api/models', { localOnly: true, timeoutMs: 4000, signal }).catch(() => {})
+      signal?.throwIfAborted()
+    }
+  }
   let rawAnswer = ''
   let sawDone = false
   let sawSkip = false
   let streamFailure = null
+  let model = ''
 
   const result = await runStream({
     body, signal,
@@ -41,6 +62,9 @@ export async function verifyReadyRoomLiveStream({ body, signal, runStream = stre
     },
     onEvent: ({ event, data }) => {
       if (event === 'token' && typeof data === 'string') rawAnswer += data
+      if (event === 'provider' && data?.type === 'succeeded' && typeof data.model === 'string') {
+        model = data.model.trim().slice(0, 160)
+      }
       if (event === 'done') sawDone = true
       if (event === 'skip') sawSkip = true
       if (event === 'error') {
@@ -66,5 +90,5 @@ export async function verifyReadyRoomLiveStream({ body, signal, runStream = stre
   if (clean.pending || !String(clean.prose || '').trim()) {
     throw probeError('The Live stream completed without a visible answer. Please retry with another model.', 'empty_output')
   }
-  return { ok: true, completed: true }
+  return { ok: true, completed: true, ...(model ? { model } : {}) }
 }

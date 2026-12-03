@@ -1,6 +1,8 @@
-# Test the integrated MockMate build locally (experimental)
+# Test the November 9 integrated MockMate snapshot
 
-Five PRs were integrated into `main` on 2026-11-09 by [PR #119](https://github.com/vsv2014/MockMate/pull/119). Their original PRs were closed as incorporated, not separately merged. The offline test scaffolds do **not** make the planned connector, VAD, agent or sync product features functional. `package.json` remains at version **1.6.6**; no public release was created by this merge.
+> Historical snapshot. For a current checkout or Windows download, use the [README](../README.md) and [release process](RELEASE.md).
+
+Five PRs were integrated into `main` on 2026-11-09 by [PR #119](https://github.com/vsv2014/MockMate/pull/119). Their original PRs were closed as incorporated, not separately merged. The integrated snapshot used source version **1.6.6** and included offline connector, VAD, agent and sync test scaffolds.
 
 | Source | Included | What actually works |
 |---|---|---|
@@ -10,7 +12,7 @@ Five PRs were integrated into `main` on 2026-11-09 by [PR #119](https://github.c
 | #109 | `spikes/composio-compat/` | Deterministic preview/permission helpers and tests; **no** OAuth or actual account import |
 | #102 | five `docs/SESSION_*` and migration documents | Design reference; **no** automatic cross-device sync |
 
-## Run immediately from source (Windows PowerShell)
+## Reproduce the snapshot from source (Windows PowerShell)
 
 Prerequisites: Git, Node.js **24.x**, npm, and a Windows desktop with a working microphone/system audio device for physical Live tests.
 
@@ -18,8 +20,7 @@ Prerequisites: Git, Node.js **24.x**, npm, and a Windows desktop with a working 
 git clone https://github.com/vsv2014/MockMate.git
 cd MockMate
 git fetch origin
-git switch main
-git pull --ff-only origin main
+git switch --detach a56ab6d
 node --version
 npm ci
 npm --prefix backend ci
@@ -28,7 +29,7 @@ npm run smoke:api
 npm run electron:dev
 ```
 
-Use updated `main` for the integrated code. Keep the source-running development build separate from any installed stable MockMate application. For debugging the exact prior integration snapshot, the historical branch `test/all-open-prs-20261109` is still available.
+This checkout uses the exact [PR #119 integration commit](https://github.com/vsv2014/MockMate/commit/a56ab6d). Keep source experiments in an isolated development profile or VM when an installed app holds existing user data. [Current developer setup](../ONBOARDING.md)
 
 You can run offline experiment tests without API keys:
 

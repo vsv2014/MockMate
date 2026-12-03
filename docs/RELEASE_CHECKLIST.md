@@ -1,21 +1,19 @@
 # MockMate release checklist
 
-**Source version: 1.6.15 (from `package.json` as of November 11, 2026).** This is a source-version identifier, **not proof of a published, signed, or physically certified installer**. Before release, verify the exact candidate SHA, artifact, workflow results, and the [GitHub Releases](https://github.com/vsv2014/MockMate/releases) listing. The historical v1.6.9 preview was published November 9, 2026; its physical Windows Live speaker/score, glossary accuracy, upgrades and privacy verification remained open. No signed v1.6.x stable release is established by this checklist. Missing signing credentials must stop the signed release; never fall back to unsigned. Package and lock versions must match the immutable tag.
+Record the exact commit, workflow run, installer SHA-256, OS, device, and physical acceptance results. Check the applicable items on that packaged build before describing it as physically verified. The source version is `1.6.15`. The December 2, 2026 review distinguishes the published unsigned preview `personal-v1.6.15-1` from local candidate `f7f9b30`. [Validation status](evidence/VALIDATION_STATUS.md) · [GitHub Releases](https://github.com/vsv2014/MockMate/releases)
 
-**Rule: do not describe any build as physically certified until every applicable box below is checked on a REAL packaged build.** The separate explicit manual unsigned-preview path may publish only as an isolated, manual-update pre-release after automated CI; it is not a substitute for these physical checks.
-Every 1.4.2 defect (CSP broke Solo+Live, STT coupled to the LLM cap, dangling `mintToken` import,
-no `.gitignore`, un-closeable login) was a "nobody ran the packaged build and clicked through it"
-bug. Dev (`npm run dev`) hides all of them — Vite serves with no CSP and a real browser window.
-**You must test the packaged artifact, not the dev server.**
+Choose the signed Windows release, isolated Actions artifact, or an explicit public unsigned prerelease before running a workflow. Each path has its own trigger and artifact checks. [Release guide](RELEASE.md)
 
-## 0. Clean-room build (catches missing deps / stale node_modules)
-- [ ] `rm -rf node_modules dist release && npm install` (fresh — mirrors a new machine)
-- [ ] `npm run build` completes with no errors
-- [ ] `npm test` green for the exact candidate commit
-- [ ] `npm run smoke:api` green
-- [ ] `git status` shows no build artifacts tracked (dist/ ignored)
+## 0. Clean checkout and automated checks
+
+- [ ] Use the candidate commit in a fresh checkout with the workflow’s Node 24.21.0. Install with `npm ci` and `npm --prefix backend ci`.
+- [ ] Run `npm run verify:platform`, `npm run verify:react19`, `npm run verify:vitest5`, `npm run verify:dev-tooling`, `npm run verify:auth-config` and `npm run verify:express5`.
+- [ ] Run `npm audit --omit=dev --audit-level=low` and `npm --prefix backend audit --audit-level=low`. Only the manual Actions artifact supports an explicit test-only audit override.
+- [ ] Run `npm test`, `npm run smoke:api`, `npm run build` and `npm run verify:vite-output`. Record the exact command outcomes. Confirm that `git status` shows no tracked build artifacts.
+- [ ] Run `npm run doctor` for install, binaries and Electron bootstrap. `npm run verify` chains doctor, build and tests. If bootstrap is blocked by the environment, record the blocker and run the other checks independently.
 
 ## 0b. Installer user-data retention (Windows)
+
 - [ ] Install a preview or signed candidate with a test account; create a local interview note, settings preference and saved Kit. Record the exact `userData` path.
 - [ ] Upgrade to the next candidate and verify that existing account-scoped data remains readable and scoped to the same account.
 - [ ] Uninstall the candidate and confirm the application binaries are removed but the local user-data directory is retained (`deleteAppDataOnUninstall=false`). Reinstall and verify the test data is still available.
@@ -23,12 +21,15 @@ bug. Dev (`npm run dev`) hides all of them — Vite serves with no CSP and a rea
 - [ ] Test isolated Personal Preview separately from signed MockMate; their identities and user-data directories must not cross-contaminate.
 
 ## 1. Packaged app boots (catches CSP / server-fork / dangling-import bugs)
-- [ ] the Release workflow produces either a verified signed installer or the isolated `UNSIGNED` Personal Preview artifact with no updater metadata
+
+- [ ] Download the artifact from the selected distribution path and verify its SHA-256 and source commit. Run the prepublication smoke in the corresponding Windows job.
 - [ ] Install it fresh and launch — window appears, not blank
 - [ ] DevTools console: **zero red errors**, especially **no CSP `Refused to connect`** to `localhost:4000`
 - [ ] The auth/login window can be **moved, minimized, and closed** without Task Manager
 
-## 2. Auth + backend (managed mode, the default)
+## 2. Auth, local backend and optional Managed AI
+
+- [ ] Confirm the artifact’s actual AI mode. Test local sign-in and Guest/BYOK on the packaged app. Run hosted checks for a release configured with a Managed API base.
 - [ ] Sign up a new account: if email verification is disabled, lands in the app; if `REQUIRE_EMAIL_VERIFICATION=1`, shows the explicit **Check your email** state and stores no session token until verification succeeds
 - [ ] Verification-enabled hosted mode refuses to boot unless mail delivery prerequisites are valid (`RESEND_API_KEY` + HTTPS `VERIFY_URL_BASE`)
 - [ ] Backend reachable: no "Can't reach MockMate" on login/signup
@@ -37,6 +38,7 @@ bug. Dev (`npm run dev`) hides all of them — Vite serves with no CSP and a rea
 - [ ] Upgrade an installation with legacy global jobs and career drafts: schema v3→v4 first-sign-in migration attributes existing data to the intended account; preserve other accounts' scoped state
 
 ## 3. Solo Practice — end to end
+
 - [ ] Start a session → interviewer asks a real question (not an error toast)
 - [ ] With resume+JD filled: ≥8/10 main questions name a resume project or JD skill (manual rubric)
 - [ ] Zero “please answer / go ahead and answer” interviewer turns in a 10-turn dry-run
@@ -45,17 +47,20 @@ bug. Dev (`npm run dev`) hides all of them — Vite serves with no CSP and a rea
 - [ ] Bad-key / over-cap path shows a **clear message** (not a raw 4xx, not "check your API key" in managed mode)
 
 ## 3b. Live glanceable answers
+
 - [ ] After a streamed hint finishes: opener + ≤3 bullets visible; full answer behind Expand
 - [ ] Force stream failure/abort mid-token → the partial hint is visibly incomplete with Retry; do **not** silently issue a second paid LLM call. Only 404/405/501 stream-unavailable responses may use JSON compatibility fallback
 
 ## 3c. Packaged Live dry-run evidence (First 10 #10)
+
 - [ ] Copy `docs/evidence/LIVE_DRY_RUN_TEMPLATE.md` → `docs/evidence/vX.Y.Z.md` for this version
 - [ ] Fill required interruption IDs (I01, I03, I04, I15, I16, I19) as PASS on Windows
-- [ ] Attach the evidence file to the GitHub Release (`npm run check:dry-run`)
+- [ ] Run `npm run check:dry-run` with `MOCKMATE_REQUIRE_DRY_RUN=1` and link the evidence record. The command warns by default. Run this gate explicitly as part of the release review.
 
 ## 4. Live Interview — end to end (the core moment)
+
 - [ ] Start Live in Managed AI → desktop obtains a short-lived **single-use backend WSS ticket**, not a direct Deepgram grant; authenticated gateway reserves at most one bounded segment before provider streaming and enforces PCM/time limits
-- [ ] Speak an interviewer question → a hint **streams** (first word < ~1.5s)
+- [ ] Speak an interviewer question in an authorized practice session and verify that a hint streams. Record time to first visible content from a comparable provider, model and capture setup.
 - [ ] Inspect actual Zoom / Meet / Teams window and full-screen share previews; record whether the overlay is excluded by each mode. Do **not** assume universal invisibility.
 - [ ] Response-length + Coach/Answer toggles change output
 - [ ] Runs 5+ min without losing the interview; survives a brief network blip. For **managed gateway** reconnect, verify new one-use tickets/segment reservations and correct usage settlement; BYOK's direct-to-provider flow is separate. Do not assume hosted grant reuse from the legacy implementation.
@@ -63,14 +68,15 @@ bug. Dev (`npm run dev`) hides all of them — Vite serves with no CSP and a rea
 - [ ] Physically exercise sleep/wake and audio-track `ended` without `devicechange`, and verify capture reacquisition never resurrects after Stop
 
 ## 4b. Live answers, key setup, product insights and Windows overlay (v1.6.3: #93, #94)
+
 - [ ] On the packaged build, replay fragmented definitions, topic changes, duplicate STT finals, coding corrections and short follow-ups ("draw it", "show me the code", "explain the architecture", "give me an example") through capture and generation. Follow-ups resolve against the previous question and AI suggestion, and a question longer than 800 characters is answered in full
-- [ ] Benchmark the same recorded input and context, with the same provider and model, against a **named baseline release**: the one the regression report compared against or, if none was recorded, the latest stable public Windows release (v1.5.3). Record the selected model, TTFT, completion/truncation status, capture-to-answer latency and token usage/cost from diagnostics (never transcript content), with the baseline tag, in `docs/evidence/VALIDATION_STATUS.md`
+- [ ] Benchmark the same authorized input and context with the same provider and model against the named baseline in the regression report, or a verified prior installer. Record baseline tag and hash, selected model, time to first token and visible content, completion or truncation, capture-to-answer latency and token usage or cost. Use redacted diagnostics. [Validation record](evidence/VALIDATION_STATUS.md)
 - [ ] Concise style: coding/design answers still contain complete code or architecture within 1,800 tokens, and simple answers on the blocking `/api/hint` path (Live JSON compatibility fallback, Duo or mobile) finish within **380 tokens** with no truncation and no JSON-repair request (`request_usage` `requestIndex` stays 0)
 - [ ] Windows transparent overlay: collapse to the badge, drag, expand and resize with the custom edge handles at 100% and one non-default page zoom. Transparency survives every step. Repeat with microphone and system-playback sources
 - [ ] **Collapsed badge stays transparent (v1.6.5 blocker — the reported black rectangle):** collapse to the badge on the packaged Windows build with the default display. No black or opaque rectangle may surround it, at any display scaling, and the surrounding desktop must stay visible through the badge window. Drag the badge at least ten times in all four directions and collapse/expand twice: the window must not grow, no artifact may accumulate behind the cursor, and the badge must stay 72×72. Then tick "Include usage breadcrumbs in diagnostic logs", collapse again and drag: the log must contain no `pill_geometry_phantom` row, and `pill_geometry_corrected` rows only if Windows reported a drifted size (a corrected row is a pass — it is the guard working — but include it in the report either way). Repeat on the display with the largest available resolution if reported symptoms were resolution-dependent. Note: if Windows reserves an invisible strip below the badge, it is now transparent but can still intercept clicks in that strip — record it as a residual, not a blocker
 - [ ] **Long answers finish:** with a real provider, a coding or system-design answer that streams for more than 11 seconds completes without an "outage" error. Diagnostics show no `attempt_timed_out`, or only `timeoutKind: first_token` before failover
 - [ ] **Early answer start:** with system audio in BYOK mode, a clear question's answer starts sooner than with `localStorage['mm-live-early-answer'] = '0'`, and diagnostics show `speculative_hint` `claimed`. When the interviewer pauses and then adds to the question, no answer to the shorter question is shown, the answer covers the full question, and diagnostics show `cancelled` with `speech_continued`
-- [ ] **Claude:** with only an Anthropic key, quick answers use Claude Haiku 5.5 and coding/design answers use Claude Sonnet 5.5. First words arrive without a long silent pause, and there is no `thinking_setting_rejected`
+- [ ] **Anthropic:** with an authorized Anthropic key, verify the configured quick and deeper routes with available models. Record the actual model IDs, time to first content and any `thinking_setting_rejected` result.
 - [ ] **Product insights privacy:**
   - Rapid-click a document's Remove button, a History session's buttons and (in icon-sidebar mode) the account button.
   - The panel shows only fixed identifiers (for example `document_remove`, `nav_account`), never names or text.
@@ -84,20 +90,25 @@ bug. Dev (`npm run dev`) hides all of them — Vite serves with no CSP and a rea
 - [ ] **OpenRouter key persists (v1.6.5 hotfix):** on the packaged build, save an OpenRouter key in Settings, restart the app, and confirm it still shows under "Saved AI keys" with the model routing summary populated; `Remove` clears it; the first-run setup screen offers an OpenRouter field; a user with only an OpenRouter key is not returned to setup on every launch.
 
 ## 5. Screenshot solve
-- [ ] Ctrl+Shift+U / F7 on a coding problem **from Live** → answer-first solution, no refusal
-- [ ] Home does **not** show a screen-analysis panel / “Screenshot + solve” CTA
-- [ ] "Faster" vs "Quality" setting changes verbosity
+
+- [ ] In an authorized, visible Live session, use F7 and the capture button with a synthetic coding exercise. Verify the chosen display, answer grounding and Windows/macOS permission behavior.
+- [ ] Verify that capture after End and in Home is denied, dismissing a pending capture clears its context, and selecting an unavailable display produces an error without substituting another display.
+- [ ] Compare the Faster and Quality options on the same exercise and record the response behavior.
 
 ## 5b. Resume Studio
+
 - [ ] Tailor → **Download PDF** produces a readable 1–2 page file with applied summary/bullets
 - [ ] Referral → Copy note / Copy to paste works; no send-email affordance
 - [ ] Minimize-to-pill and restore: analysis JD / tailor draft still present
 
 ## 6. Duo (when enabled)
+
 - [ ] `LIVEKIT_*` set → create room, join from a 2nd client, transcript syncs, End → report
 - [ ] `LIVEKIT_*` unset → Duo shows a clean "not configured" state, **does not crash the app**
+- [ ] Switch between two test accounts. Verify each has its own recent rooms, a previously used room URL stays cleared, and a delayed score after leaving the room cannot enter the next account’s History.
 
 ## 7. Regression sweep
+
 - [ ] Home → Interview Kits → Ready Room → Live works in the packaged release candidate; active Kit selection, create/edit/delete, and no-Kit fallback states behave correctly.
 - [ ] Kit Solo and Live sessions retain the correct role/JD/preferences and selected Kit-document IDs in their session snapshot, keep drafts per Kit, exclude the shared document library, and do not overwrite the shared profile.
 - [ ] Upload/select PDF, TXT, and Markdown supporting materials in a Kit; verify they remain account-local and visible only to that Kit, selected files alone ground its Solo/Live retrieval, removal clears the cached index, and deleting the Kit leaves shared documents unchanged.
@@ -108,36 +119,33 @@ bug. Dev (`npm run dev`) hides all of them — Vite serves with no CSP and a rea
 - [ ] BYOK mode: keys entered in Settings → Solo/Live use them, no hosted account quota is consumed
 - [ ] What's New modal shows once after a version bump, then not again
 
-## 8. Hosted deployment
-- [ ] Vercel deployment completes on Hobby with **≤12 Serverless Functions** (PR #46 consolidated 15 → 12)
+## 8. Hosted deployment (when configured)
+
+- [ ] Verify production HTTPS, WSS, account storage, provider logging, quota and usage reconciliation against the target backend. [Backend deployment guide](DEPLOY_BACKEND.md)
+- [ ] If shipping the Vercel frontend or API, verify the Hobby plan stays within 12 serverless functions (PR #46 consolidated 15 → 12).
 - [ ] Existing public `/api/ats-score`, `/api/referral`, `/api/resume-latex`, and `/api/tailor-resume` URLs still work through rewrites to the consolidated career function
 - [ ] Public Vercel API remains default-deny unless `MOCKMATE_ALLOW_PUBLIC_API=1` is intentionally set
 
 ## 8b. Windows update signing and grant accounting
-- [ ] Public Release CI has `WIN_CSC_LINK`, `WIN_CSC_KEY_PASSWORD` and `MOCKMATE_WINDOWS_PUBLISHER` set, with publisher matching the actual cert Subject.
-- [ ] `Get-AuthenticodeSignature` reports **Valid** on the NSIS installer and unpacked app executable; downloaded updates are publisher-verified.
-- [ ] If all signing settings are intentionally absent, CI instead reports **NotSigned** for both binaries, uses the Personal Preview app identity, publishes only an `UNSIGNED` pre-release plus checksum/notice, and publishes no updater metadata.
-- [ ] An old **unsigned** installation's upgrade path is tested explicitly; use the manually downloaded signed installer if the old updater cannot establish trusted provenance.
+
+- [ ] Signed track. Verify `WIN_CSC_LINK`, `WIN_CSC_KEY_PASSWORD` and `MOCKMATE_WINDOWS_PUBLISHER`. `Get-AuthenticodeSignature` must report **Valid** for the NSIS installer and unpacked executable, with the exact publisher subject. Verify downloaded updater payloads.
+- [ ] Isolated unsigned track. Verify **NotSigned** on both binaries, the Personal Preview app ID and data directory, installer checksum and absence of an embedded updater feed or published sidecars. The public isolated preview workflows’ embedded inspection is advisory. [Release guide](RELEASE.md#public-unsigned-preview-controls)
+- [ ] For migration from an old normal-identity unsigned build, exercise a manually downloaded signed installer if the legacy updater cannot establish trusted provenance. Test isolated preview and stable as separate installations.
 - [ ] Managed mode: every one-use gateway ticket and bounded stream uses authenticated quota reservation/settlement; verify safe behavior across reconnect, duplicate ticket replay, stop and backend graceful shutdown. A host crash still requires durable reservation reconciliation; do not claim precise provider-billed per-second accounting without real E2E evidence.
 - [ ] Repeat an actual 10+ minute Live session with sleep/wake, device change, network flapping and diagnostics redaction on a Windows host.
 
 ## 9. Ship
-- [ ] `package.json` version matches a **new** release tag and CHANGELOG/release notes match the final implementation
-- [ ] Run the signed-only release workflow from reviewed main with a new vX.Y.Z tag only after signing, automated and device acceptance checks.
-- [ ] Post-publish: download the published Windows installer on a clean machine and repeat §1–§4
-- [ ] Keep the last published Windows version **v1.5.3** installed → Check for updates → Downloading → Ready → Restart & install; **do not uninstall** during this test. For unsigned-to-signed migration, verify the safe manual signed-installer path if the legacy updater cannot verify provenance.
-- [ ] Settings → Diagnostics → Export logs; verify updater/provider/STT/session events exist and no key/token/transcript/prompt/screenshot content appears
 
----
-*Scripted pre-checks (fast gate, run before the manual pass):*
-```
-npm ci && npm run verify        # verify = doctor (install/bin integrity) + build + tests
-```
-`npm run doctor` alone catches the "install looks fine but a bin/dep is missing" class (e.g. a
-missing electron shim) that build+test miss. *The manual packaged pass is the part that actually
-protects the moat — do not skip it.*
+- [ ] Verify the reviewed commit, `package.json` and both root lockfile versions, new tag, and changelog. Compare the downloaded artifact and checksum with the recorded evidence.
+- [ ] Use the approved trigger only after the applicable automated, signing and prepublication device gates. For a published build, recheck its signature or unsigned status and run the applicable physical checks against the exact downloaded installer. [Release sequence](RELEASE.md#release-sequence)
+- [ ] For signed updates, start from a prior trusted signed build and keep it installed through Check for updates → Downloading → Ready → Restart & install. Test rollback and data retention as well as clean install.
+- [ ] Export diagnostics from Settings and verify the relevant updater, provider, STT and session events are present, with key, token, transcript, prompt and screenshot content excluded.
 
-## v1.6.6 Live acceptance checks
+## Historical version-specific acceptance
+
+These checklists document the original version-specific regressions. Re-run applicable cases against the current candidate and record the results with that candidate’s SHA.
+
+### v1.6.6 Live acceptance checks
 
 - [ ] Enter Live from Ready Room without collapsing first: initial dimensions fit the display and every edge/corner can resize.
 - [ ] Verify main answer 27px, full answer 26px and code 24px remain readable at supported display scaling; longer content scrolls.
@@ -146,7 +154,7 @@ protects the moat — do not skip it.*
 - [ ] Explicit Answer this and retry never intentionally auto-skip; failures remain visible.
 - [ ] End a session: Back/minimize/close stay reachable on notes. During report generation, leaving works and timeout returns notes without a report.
 
-## v1.6.7 Windows startup regression acceptance (physical host)
+### v1.6.7 Windows startup regression acceptance (physical host)
 
 - [ ] On a computer that experienced v1.6.6 local service timeouts, install the new Personal Preview **without deleting AppData, keys, sessions or local account storage**.
 - [ ] Cold-launch and restart ten times; verify own local UI service on port 3002 and account service on port 4000 become ready and the renderer opens.
@@ -156,7 +164,7 @@ protects the moat — do not skip it.*
 - [ ] Verify local API keys, account sign-in and session history survive an in-place preview upgrade; check Windows Security Protection history if the utility process is blocked.
 - [ ] Record Windows version, antivirus/endpoint protection, exact installer SHA256, boot duration and redacted startup diagnostic events. CI smoke is not physical confirmation.
 
-## v1.6.8 Ready Room and workspace visual/audio acceptance (physical device)
+### v1.6.8 Ready Room and workspace visual/audio acceptance (physical device)
 
 - [ ] On the affected laptop, open Home, Interview Kits, Ready Room, Solo, Jobs, Resume Studio, Settings, and Sessions at Windows 100%, 125%, and 150% scaling. Verify sidebar icons never overlap labels; controls remain clickable and text wraps without clipping. Report other overflowing views for #125.
 - [ ] In Ready Room, run the real provider test that asks what a hash map does in one sentence. It must return an answer (and not a `code_missing` error); a separate actual coding question must still demand complete code.
@@ -166,7 +174,7 @@ protects the moat — do not skip it.*
 - [ ] Confirm Live answer text is still legible and unaffected by management-workspace font sizing. Check Zoom/Teams meeting share-preview privacy manually.
 - [ ] Do not uninstall the existing app, delete local AppData, or reset stored BYOK keys/sessions to run these checks.
 
-## v1.6.9 Live transcript and candidate scoring acceptance (physical Windows laptop)
+### v1.6.9 Live transcript and candidate scoring acceptance (physical Windows laptop)
 
 - [ ] On the real Personal Preview, run a benign mock interview with at least three *different* interviewer questions through System Audio. The saved notes must retain three distinct labeled question turns, not concatenate them into one massive paragraph.
 - [ ] Verify Live displays an unscored/candidate-audio warning while using interviewer-only System Audio; no synthetic AI hints count as candidate answers.

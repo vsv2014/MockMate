@@ -1,14 +1,12 @@
-# MM Prompt — MockMate UI/UX Source of Truth
+# MM Prompt — Early MockMate desktop design review
 
-The single spec for finishing MockMate's UI. Derived from the design reference + a review
-of the live app. Every screen must obey the **Visual Language** and the **Two-Experiences**
-rule below. Where the current app deviates, the **Fixes** section says exactly what to change.
+This review records the v1.4-era workspace and overlay design, the screen inventory at the time, and the proposed build order. The color values, icon draft, and screen fixes describe that review. The current desktop flow is in the [architecture map](ARCHITECTURE.md). The [December desktop review](DESKTOP_OVERLAY_REVIEW_2026-12-02.md) records more recent overlay findings, and the [roadmap](ROADMAP.md) tracks pending design work.
 
 ---
 
-## 1. Product architecture (locked)
+## 1. Workspace and overlay design at the time
 
-Two experiences, one goal — *help you prepare, and assist you live, without being detected.*
+The design separated interview preparation from Live assistance permitted by the assessment rules.
 
 - **Workspace** — the full desktop window (sidebar + content). Everything *before/after* an
   interview: Home, Solo Practice, Resume Studio, Job Matching, Sessions, Settings, Account.
@@ -21,10 +19,9 @@ Live specifically: `Dashboard → Live Setup (in window) → Start → window mi
 
 ---
 
-## 2. Visual language (source of truth: `src/auth/tokens.js`)
+## 2. Visual language in the review
 
-> **Shipped brand accent is teal→emerald** (`#14B8A6` → `#10B981`), not violet. Older purple
-> mock references below are historical — do not reintroduce purple as primary.
+At the time, the shipped primary accent ran from teal (`#14B8A6`) to emerald (`#10B981`). Purple appears in earlier design references and the proposed icon below. See [renderer theme tokens](../src/auth/tokens.js) for the current palette.
 
 **Color**
 | Token | Hex | Use |
@@ -42,8 +39,7 @@ Live specifically: `Dashboard → Live Setup (in window) → Start → window mi
 **Style**: dark · glass · rounded · generous spacing · soft shadows. Teal = brand/primary.
 Emerald = success. Rose = destructive ONLY.
 
-**Logo** — replace the plain purple "M" square everywhere with the MockMate mark: an angular
-"M" whose left stroke is violet and right stroke is emerald. Canonical SVG:
+**Logo proposal.** The review proposed replacing the plain purple "M" square with an angular MockMate mark whose left stroke is violet and right stroke is emerald.
 
 ```html
 <svg viewBox="0 0 32 32" width="28" height="28" fill="none">
@@ -60,7 +56,7 @@ window/tray icon (`build/icon.png`, `iconPath()`), so the taskbar icon matches t
 
 ---
 
-## 3. Screen status (from live review)
+## 3. Screen inventory from the original review
 
 | Screen | State | Action |
 |---|---|---|
@@ -79,7 +75,7 @@ window/tray icon (`build/icon.png`, `iconPath()`), so the taskbar icon matches t
 
 ---
 
-## 4. Fixes (concrete)
+## 4. Proposed changes from the original review
 
 ### Fix #1 — Sessions in the Workspace (done)
 Sessions live in the shell as a table (`history` in `SHELL_VIEWS`). Naming: **Sessions**.
@@ -129,7 +125,7 @@ Rebuild `LiveCompanion` around the architecture:
 
 ---
 
-## 6. Build order
+## 6. Original build order
 1. **Tokens + logo** (Fix #2 visual base) — update `tokens.js`, add the M mark + export the icon.
 2. **Fix #1** Sessions → shell table (done).
 3. **Fix #2** dedupe Account/Settings.

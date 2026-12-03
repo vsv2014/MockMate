@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { preferredEfficientModel, MODEL_LIFECYCLE } from './modelRegistry.js'
+import { preferredEfficientModel, MODEL_LIFECYCLE, modelDisplayName } from './modelRegistry.js'
 import { isCurrentChatModel, isDiscoveredChatModel, isCurrentProviderChoice } from './currentModels.js'
 describe('documented provider lifecycle overrides', () => {
   it('rejects deprecated Cerebras GLM in picker, saved selection and id-only discovery', () => {
@@ -15,5 +15,8 @@ describe('documented provider lifecycle overrides', () => {
     expect(isCurrentChatModel('cerebras', 'gpt-oss-120b')).toBe(true)
     expect(isDiscoveredChatModel('openrouter', 'z-ai/glm-4.7')).toBe(true)
     expect(MODEL_LIFECYCLE.cerebras['zai-glm-4.7'].source).toMatch(/^https:/)
+  })
+  it('shows the exact routed model instead of its generic gateway label', () => {
+    expect(modelDisplayName('anthropic/claude-sonnet-5.5')).toBe('anthropic/claude-sonnet-5.5')
   })
 })

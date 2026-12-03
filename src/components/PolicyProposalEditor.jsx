@@ -1,6 +1,8 @@
 import React, { useState } from 'react'
 import { T } from '../auth/tokens'
 import { readableTextSize } from '../lib/typography.js'
+import { makePolicyReviewEvidence } from '../../shared/operationsReplay.js'
+import { downloadOperationsJson } from './OperationsReplayEvidence.jsx'
 
 // Review is deliberately read-only. The desktop may use a hosted backend,
 // whose policy cannot be changed by editing a renderer-side JSON blob.
@@ -9,7 +11,7 @@ const button = { border: `1px solid ${T.borderStrong}`, borderRadius: 8,
   background: T.surface2, color: T.text1, font: `600 ${readableTextSize(12)}px ${T.font}`,
   padding: '8px 12px', cursor: 'pointer' }
 
-export default function PolicyProposalEditor() {
+export default function PolicyProposalEditor({ replayReport = null }) {
   const [draft, setDraft] = useState('')
   const [preview, setPreview] = useState(null)
   const [reviewedText, setReviewedText] = useState(null)
@@ -43,16 +45,9 @@ export default function PolicyProposalEditor() {
   }
   function downloadReviewed() {
     if (!preview || reviewedText !== draft || !preview.changed) return
-    const blob = new Blob([draft], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = 'mockmate-abl-reviewed-proposal.json'
-    document.body.appendChild(anchor)
-    anchor.click()
-    anchor.remove()
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    downloadOperationsJson('mockmate-abl-reviewed-proposal.json', draft)
   }
+  const evidence = reviewedText === draft ? makePolicyReviewEvidence(preview, replayReport) : null
   return <details style={{ marginTop: 14, borderTop: `1px solid ${T.border}`, paddingTop: 12 }}>
     <summary style={{ cursor: 'pointer', color: T.text1, fontSize: readableTextSize(13), fontWeight: 600 }}>
       Review a policy proposal (local dry-run)
@@ -60,6 +55,8 @@ export default function PolicyProposalEditor() {
     <p style={small}>Load the local validated ABL configuration, edit a copy, and inspect changed fields.
       No policy is published, reloaded or rolled back here. A hosted backend may have a different effective policy.
       Changes still require trusted operator approval, versioned rollback and a fresh Live test.</p>
+    {replayReport && <p style={small}>Selected trace <code>{replayReport.input.trace.requestId}</code> · Replay {replayReport.result.outcome}.</p>}
+    {replayReport && <p style={small}>This fixture exercises screenshot rate limiting. Follow the Live and privacy checks below for changes that affect those areas.</p>}
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
       <button type="button" disabled={busy} onClick={loadCurrent} style={button}>Load local configuration</button>
       <button type="button" disabled={busy || !draft.trim()} onClick={dryRun} style={button}>
@@ -67,6 +64,8 @@ export default function PolicyProposalEditor() {
       </button>
       <button type="button" disabled={!preview?.changed || reviewedText !== draft} onClick={downloadReviewed}
         style={button}>Export validated proposal</button>
+      {evidence && <button type="button" style={button}
+        onClick={() => downloadOperationsJson('mockmate-abl-review-evidence.json', evidence)}>Export linked review evidence</button>}
     </div>
     {source && <p style={small}>Loaded source: {source === 'operator_override' ? 'Private local operator override' : 'Bundled validated default'}</p>}
     <label htmlFor="abl-local-draft" style={{ ...small, display: 'block', marginBottom: 6 }}>Proposed ABL JSON (maximum 128 KiB)</label>
@@ -80,14 +79,16 @@ export default function PolicyProposalEditor() {
       border: `1px solid ${T.border}`, borderRadius: 8 }}>
       <strong style={{ color: T.text1 }}>{preview.changed ? 'Valid schema · proposal has changes' : 'Valid schema · no changes'}</strong>
       <div>Current revision: <code>{preview.currentDigest}</code> · Proposed: <code>{preview.proposedDigest}</code></div>
-      <div>{preview.changedPaths.length} changed path(s) · Risk: {preview.risk}</div>
+      <div>{preview.changedPathsTruncated ? `Showing the first ${preview.changedPaths.length} changed paths` : `${preview.changedPaths.length} changed path(s)`} · Risk: {preview.risk}</div>
       {preview.requiresLiveRetest && <div>Live behavior changed: provider, audio or answer regression tests are required.</div>}
       {preview.requiresPrivacyReview && <div>Privacy policy changed: review consent and retention before approval.</div>}
+      {replayReport && !evidence && <div>A linked evidence export requires a passing replay for this proposed policy digest.</div>}
       {preview.changedPaths.length > 0 && <ul style={{ margin: '5px 0', paddingLeft: 21 }}>
         {preview.changedPaths.map((path, index) => <li key={index} style={{ overflowWrap: 'anywhere' }}><code>{path}</code></li>)}
       </ul>}
       <div>No changes applied. To activate on a private operator-managed backend, use the
         reviewed file with the ABL CLI and <code>--approve {preview.currentDigest}</code>.</div>
+      {evidence && <div>Add <code>--evidence mockmate-abl-review-evidence.json</code> to archive the replay with the approved revision.</div>}
     </div>}
   </details>
 }

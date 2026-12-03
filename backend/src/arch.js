@@ -143,27 +143,26 @@ export async function executeWithFallback({
       if (outerSignal?.aborted) return { ok: false, aborted: true, degraded: true, provider: null, failures }
       const started = Date.now()
       const controller = new AbortController()
-      const relay = () => controller.abort(outerSignal?.reason)
-      if (outerSignal) outerSignal.addEventListener('abort', relay, { once: true })
-      let timer
-      const deadline = new Promise((_, reject) => {
-        timer = setTimeout(() => {
-          const error = new Error('ARCH_TIMEOUT')
-          controller.abort(error)
-          reject(error)
-        }, timeoutMs)
-        timer.unref?.()
-      })
+      const { promise: interrupted, reject: rejectInterrupted } = Promise.withResolvers()
+      const interrupt = reason => {
+        controller.abort(reason)
+        rejectInterrupted(controller.signal.reason)
+      }
+      const relay = () => interrupt(outerSignal.reason)
+      outerSignal?.addEventListener('abort', relay, { once: true })
+      const timer = setTimeout(() => interrupt(new Error('ARCH_TIMEOUT')), timeoutMs)
+      timer.unref?.()
       try {
-        const result = await Promise.race([Promise.resolve().then(() => execute(provider, attempt, controller.signal)), deadline])
-        clearTimeout(timer)
-        outerSignal?.removeEventListener('abort', relay)
+        const pending = Promise.resolve().then(() => {
+          controller.signal.throwIfAborted()
+          return execute(provider, attempt, controller.signal)
+        })
+        const result = await Promise.race([pending, interrupted])
+        controller.signal.throwIfAborted()
         circuits.delete(circuitKey)
         recordArchMetric(`${capability}_provider_ms`, Date.now() - started)
         return { ok: true, degraded: provider !== providers[0], provider, result, failures }
       } catch (error) {
-        clearTimeout(timer)
-        outerSignal?.removeEventListener('abort', relay)
         if (outerSignal?.aborted) return { ok: false, aborted: true, degraded: true, provider: null, failures }
         const timedOut = controller.signal.aborted || error?.message === 'ARCH_TIMEOUT' || error?.name === 'AbortError'
         const reason = timedOut ? 'timeout' : String(error?.message || 'provider-failure').slice(0, 160)
@@ -173,12 +172,16 @@ export async function executeWithFallback({
           if (shouldOpenCircuit(error, { timedOut })) openCircuit(circuitKey, cooldownMs)
           break
         }
+      } finally {
+        clearTimeout(timer)
+        outerSignal?.removeEventListener('abort', relay)
       }
     }
   }
   if (outerSignal?.aborted) return { ok: false, aborted: true, degraded: true, provider: null, failures }
   if (fallback) {
     const result = await fallback(failures)
+    if (outerSignal?.aborted) return { ok: false, aborted: true, degraded: true, provider: null, failures }
     return { ok: true, degraded: true, provider: null, fallback: true, result, failures }
   }
   return { ok: false, degraded: true, provider: null, failures }

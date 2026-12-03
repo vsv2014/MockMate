@@ -1,62 +1,41 @@
-# Signed public Windows release
+# MockMate desktop release guide
 
-Current source version: **1.6.10**, prepared for an **unsigned Personal Preview** of the provider-readiness/streaming recovery changes in merged PR #134 (Linux + Windows CI passed). **v1.6.10 is not yet published or physically tested.** Prior [Personal Preview v1.6.9](https://github.com/vsv2014/MockMate/releases/tag/v1.6.9) was published November 9, 2026. Physical Windows full-session audio, provider quota/streaming, screenshot vision and 90-minute endurance acceptance remain OPEN. The last signed stable remains v1.5.3; no signed v1.6.x release exists.
+## Current release status
 
-The stable `release.yml` workflow is signed-only. Missing or incomplete signing settings fail before packaging; no unsigned fallback is permitted. v1.6.1 through v1.6.8 are historical/published unsigned preview tracks; v1.6.5 is the v1.6.4 hotfix preview. Do not move or replace any existing tags.
+The validation record lists the published Windows preview and its assets, the latest source revision checked, the local candidate, and the physical acceptance still required. Use the release checklist for the artifact being considered. [Validation status](evidence/VALIDATION_STATUS.md) · [Release checklist](RELEASE_CHECKLIST.md)
 
-## Signing configuration
+## Choose the distribution path
 
-Configure in GitHub repository Settings → Secrets and variables → Actions:
+| Intended use | Workflow and trigger | Output |
+| --- | --- | --- |
+| Signed Windows production | [`release.yml`](../.github/workflows/release.yml). Push a matching `vX.Y.Z` tag on reviewed `main` history, dispatch with `tag` on current `main`, or merge an approved change to `.github/release-request.json`. | Public stable Windows x64 NSIS installer, `latest.yml` and blockmap. |
+| Personal testing from a selected branch | [`manual-personal-preview.yml`](../.github/workflows/manual-personal-preview.yml). Dispatch **Build Isolated Windows Test Preview** from the branch under test. | Test-only Actions artifact containing an isolated BYOK installer, checksum and notice. The workflow publishes no GitHub Release. |
+| Public numbered Personal Preview | [`personal-preview.yml`](../.github/workflows/personal-preview.yml). Push a change to `package.json` or this workflow on `main`, or dispatch on current `main` with `preview_number` from 1 to 999. | Public unsigned, isolated BYOK prerelease `personal-vX.Y.Z-N` with installer, checksum and notice. |
+| Explicit public unsigned version | [`unsigned-public.yml`](../.github/workflows/unsigned-public.yml). Merge an approved update to `.github/unsigned-release-request.json` into current `main`. | Public unsigned, isolated BYOK prerelease `vX.Y.Z` with installer, checksum and notice. |
+| Legacy personal-tag release | [`unsigned-personal-prerelease.yml`](../.github/workflows/unsigned-personal-prerelease.yml). Manually dispatch on current `main` with a fresh `release_tag` such as `vX.Y.Z-personal.1`. | Public unsigned prerelease with installer and checksum. The workflow retains the normal MockMate identity and base Windows signing configuration. |
 
-- Secret `WIN_CSC_LINK`: trusted Authenticode certificate PFX/P12 in electron-builder's supported format.
-- Secret `WIN_CSC_KEY_PASSWORD`: certificate password.
-- Variable `MOCKMATE_WINDOWS_PUBLISHER`: exact certificate subject expected by signature verification.
-
-Do not put certificate material or passwords into source, chat, or logs. Merely configuring these names does not prove signature trust. CI verifies `Get-AuthenticodeSignature` is `Valid` for both the packaged app and installer and checks the certificate subject.
-
-The optional `MOCKMATE_API_BASE` must be a valid non-loopback HTTPS backend when configured; otherwise the signed build remains BYOK/local. Signing and Managed AI availability are independent.
+Desktop CI attaches unsigned validation artifacts to runs. The Windows CI installer uses the normal MockMate app identity. Use an isolated Windows VM or profile for those artifacts. Linux CI builds an unpacked runtime directory. Current desktop publication workflows produce Windows assets. macOS DMG/ZIP and Linux AppImage targets in the manifest require their own packaging and acceptance evidence. [Desktop CI](../.github/workflows/desktop-ci.yml) · [Package targets](../package.json)
 
 ## Release sequence
 
-1. Merge reviewed source into `main` after CI passes. Desktop `package.json`, root lock version and root lock package entry must all equal X.Y.Z.
-2. Verify signing settings and device acceptance. Use a new matching immutable vX.Y.Z tag once. Never reuse or force-move an existing release tag.
-3. Push the matching tag on the reviewed main commit, or dispatch `release.yml` from current main with tag `vX.Y.Z`; do not do both.
-4. CI checks source/version provenance, signing configuration, dependency/platform checks, production audits, tests, API smoke, build output, actual signatures and the packaged Windows runtime.
-5. Only after the build job passes, stage exactly `MockMate-Setup-X.Y.Z.exe`, `latest.yml` and its blockmap; publish a public stable release with `draft: false`, `prerelease: false`, `make_latest: true`.
-6. Confirm the tag, artifact versions, Authenticode signer and updater hashes, then test clean installation, upgrade from stable, Settings scrolling/resizing, Solo, Live system audio/headphones and meeting share preview.
+1. For a signed public Windows release, verify the reviewed commit and green Desktop CI. Update the changelog and keep `package.json.version`, the root lockfile version and `packages[""].version` equal to the planned `X.Y.Z`.
+2. Configure the `WIN_CSC_LINK` and `WIN_CSC_KEY_PASSWORD` secrets and the `MOCKMATE_WINDOWS_PUBLISHER` repository variable. The publisher must match the certificate’s exact subject. Signing settings are mandatory for this workflow. The optional `MOCKMATE_API_BASE` configures Managed AI and must be a hosted HTTPS service. Leave it empty to ship BYOK/local mode. [Signing configuration](../SIGNING.md)
+3. Finish the applicable prepublication checks and use one authorized trigger from the table. Use a new immutable tag. A dispatch or release-request run requires current `main`. A tag push requires a commit in `main` history and the same package version.
+4. The workflow checks provenance, dependency contracts, production audits, tests, API smoke, the production build, and the final configured application. It checks for valid Authenticode signatures and the configured publisher on the installer and packaged executable, then runs the packaged Windows smoke. The publish job stages exactly one `MockMate-Setup-X.Y.Z.exe`, one `latest.yml` and one blockmap and marks the release stable and Latest.
+5. Verify the published tag, exact asset versions, Authenticode signer and updater hashes. Record the clean install, upgrade, rollback, local-data retention and relevant physical device results for the downloaded artifact. [Release checklist](RELEASE_CHECKLIST.md)
 
-## Other distribution tracks
+## Personal testing through Actions
 
-Existing `personal-preview.yml` and `unsigned-personal-prerelease.yml` are separate explicit manual preview workflows. They retain isolated identities, warning labels and disabled updater feeds. They are not the signed-public release route and are not invoked as an automatic fallback.
+1. Dispatch **Build Isolated Windows Test Preview** on the branch under test. Record the selected commit in the evidence. Leave `allow_known_advisories` off for a clean run. That flag permits only this test artifact to proceed after an audit failure, and the run still uploads the audit report. Set `endurance_minutes` to the intended elapsed run time when exercising the optional desktop/API soak. The soak uses no paid AI or audio calls.
+2. Wait for the `isolated-personal-preview` job. Download `mockmate-isolated-windows-test-<run number>` within its 14-day retention period. Access follows repository and Actions permissions. The download contains the unsigned EXE, `SHA256SUMS.txt` and `TEST-PREVIEW-NOTICE.txt` with the source ref and commit.
+3. Verify the checksum and manually install. This build has a separate app ID, shortcut and user-data directory. The job checks the installer and executable are unsigned and requires the packaged updater feed to be absent. Install a fresh artifact manually for later commits. Record device results against the installer hash. [Manual preview workflow](../.github/workflows/manual-personal-preview.yml)
 
-## Unsigned public preview (`unsigned-public.yml`)
+## Public unsigned preview controls
 
-This is the route used for v1.6.2, v1.6.3, v1.6.4 and v1.6.5. It is an explicit request, never a fallback from the signed workflow.
+For an explicitly authorized unsigned version release, set the manifest and lockfile versions in the reviewed pull request and update `.github/unsigned-release-request.json` with the matching `tag` and `"mode": "unsigned-public"`. The workflow reads `tag` and `mode`, while `source_commit` records provenance for readers. Reserve `.github/release-request.json` for signed releases. [Unsigned request workflow](../.github/workflows/unsigned-public.yml)
 
-1. In a reviewed pull request, set `package.json`, the root lock version and the root lock package entry to `X.Y.Z`. Add the `CHANGELOG.md` section. Set `.github/unsigned-release-request.json` to `{ "tag": "vX.Y.Z", "mode": "unsigned-public", "source_commit": "<reviewed head>" }`. `source_commit` is informational provenance; the workflow does not check it.
-2. Merge after CI passes. A push to `main` that changes the request file starts the workflow.
-3. The workflow then:
-   - refuses unless it runs on the current `main` head, the tag matches the package and lock versions, and the tag does not exist yet
-   - runs platform, dependency, audit, test, API smoke and build checks
-   - builds an isolated, unsigned personal-preview NSIS installer and runs the packaged smoke test
-   - publishes a GitHub **pre-release** named `MockMate Personal Preview X.Y.Z (UNSIGNED)` with the EXE, `SHA256SUMS.txt` and a notice; updater metadata is never published
-4. Confirm the tag points at the merge commit, the asset names and versions match, and the checksum matches the downloaded EXE.
+The numbered preview’s automatic trigger uses iteration 1. Dispatch with the next unused `preview_number` for another preview of the same version. Both isolated public workflows require production audits and packaged smoke, require a null publish configuration and reject updater sidecars in staging. Embedded `app-update.yml` inspection is advisory in those two workflows. Check the packaged metadata before distribution. The test-only audit override belongs to the Actions artifact flow. [Numbered preview workflow](../.github/workflows/personal-preview.yml) · [Public unsigned workflow](../.github/workflows/unsigned-public.yml)
 
-Do not change `.github/release-request.json` for an unsigned preview: a push that changes it starts the signed `release.yml`.
+The legacy personal-tag workflow explicitly rejects an embedded `app-update.yml` and stages only the EXE and checksum. It uses the normal MockMate identity and leaves the base manifest’s `forceCodeSigning: true` in place, which can block an unsigned package. Use the isolated Actions workflow for personal testing. [Legacy personal-tag workflow](../.github/workflows/unsigned-personal-prerelease.yml)
 
-
-## Install and test every new development build (manual isolated preview)
-
-The separate `.github/workflows/manual-personal-preview.yml` workflow is a **manual, unsigned, BYOK-only Windows testing channel**. It is not the signed public release path and does not publish a GitHub Release. Once this workflow has been reviewed and merged to the default branch:
-
-1. Open GitHub **Actions → Build Isolated Windows Test Preview → Run workflow**. Choose the exact branch containing the code you want to test, not necessarily `main`. It creates an installer from that selected commit.
-2. Leave **allow_known_advisories** unchecked for a clean audit. If a known vulnerability blocks the experimental artifact, inspect the reported advisories first. The optional override explicitly permits a **private testing artifact only**; it never disables the stable release audit. Avoid production/sensitive accounts when advisories are unresolved.
-3. Wait for the **isolated-personal-preview** Windows job to succeed. Download the `mockmate-isolated-windows-test-<run number>` artifact from the run page (artifact retention: 14 days). This is a ZIP containing an unsigned `MockMate-Personal-Preview-*-UNSIGNED.exe`, a SHA-256 checksum and a notice with the exact commit SHA.
-4. Verify the checksum and install manually. Windows SmartScreen may warn because the preview is unsigned. The preview has a **separate application ID, shortcut and user-data directory**, preserving the existing signed MockMate install. There is no auto-update feed; install a fresh preview artifact to test later commits. Back up preview data before changing versions, and do not assume rollback/migration works without checking.
-5. Test Live, Solo, Settings, Interview Kits, key storage, app restart, overlay, logs and any changes under review. Record the source commit, device, observed outcome and reproduction steps in the release evidence log.
-
-All application tests, build and packaged-runtime smoke checks are **hard requirements** to upload a new manual preview. Only the dependency-advisory check permits the explicitly labeled, test-only override. Every advisory is still recorded in a separate artifact. The signed `release.yml` and public unsigned `unsigned-public.yml` security/release gates are **unchanged**.
-
-**Important:** `desktop-ci.yml` also produces validation installers attached to PR checks, but those use the normal MockMate application identity and should be tested only in an isolated Windows VM/profile, not installed over a stable installation. Prefer the manual isolated preview channel for routine local testing.
-
-GitHub CI packaged smoke is automated validation, **not** evidence of real Windows hardware or Zoom/Teams/Meet share-preview certification. A failed workflow does not produce a supported installer. The latest source/branch is not automatically a published release.
+Use a new unused tag for every publication. Record the published asset names and verify the downloaded installer against its checksum. Automated packaged smoke, physical device acceptance and release signing each have their own evidence. [Validation status](evidence/VALIDATION_STATUS.md)

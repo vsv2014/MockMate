@@ -1,7 +1,9 @@
+import { isEnabledEnvValue } from '../../shared/envFlags.js'
+
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1'])
 
 export function envFlag(name) {
-  return ['1', 'true', 'yes', 'on'].includes(String(process.env[name] || '').trim().toLowerCase())
+  return isEnabledEnvValue(process.env[name])
 }
 
 export function isPublicBind(host = process.env.HOST) {

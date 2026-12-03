@@ -1,8 +1,8 @@
 # ARCH professional model (Professional State Graph)
 
-**Status:** design. Graph code (Step 1) has not started; it is gated on Gate 0 and the privacy gate below.
-**Basis:** the "ARCH: unified professional intelligence core" strategy draft (2026-10-13), checked against this repository.
-**Last reviewed:** 2026-10-13, at v1.6.3.
+The current desktop graph supports reviewed sources, quotes, user-entered claims, stale and conflicting evidence, and explicitly approved outcomes. Revision, deletion and native acceptance remain open. [Current architecture](ARCHITECTURE.md#8-arch-runtime-intelligence) · [Roadmap](ROADMAP.md)
+
+The design, baseline inventory and proposed evaluation below come from the October 13, 2026 v1.6.3 review. Keep its step numbers and decision rationale when comparing later implementation.
 
 ## 1. Definition
 
@@ -26,13 +26,15 @@ The loop:
 | Layer | What it is | Code | Data |
 |---|---|---|---|
 | **ARCH runtime and product insights** (exists) | Engineering state. Covers lane routing and latency metrics, the transcription fallback executor, and usage insights. | `backend/src/arch.js`, `arch/mockmate.abl.json`, `/api/arch`, `shared/productIntelligence.js`, `src/lib/productIntelligence.js`, the Settings "Product insights" panel | Metadata only. Process-local metrics, plus a bounded usage ring buffer stored per account on the device. |
-| **ARCH professional model** (planned, this document) | The user's professional evidence and goals. | Not started | Résumé, job and interview evidence, with provenance |
+| **ARCH professional model** | The user's reviewed evidence, claims, goals and approved outcomes. | `src/ConnectedSources.jsx`, `src/lib/archProfessional.js` | Account-scoped source revisions, exact quotations, user-entered claims and linked outcomes |
 
 The two layers stay separate. Product-health events are not facts about the user and never gain access to the professional model.
 
 The Settings panel was renamed from "ARCH · Product Intelligence" to **Product insights**. Its claims now describe only that panel's data, so "never stores résumés" cannot be read as a statement about the professional model. Internal module names still use `arch`/`productIntelligence`.
 
-## 3. What exists today
+## 3. October 2026 baseline inventory
+
+The inventory below describes the starting point of the design. The shipped graph and its current validation are recorded in the latest audit. [December 2026 ARCH and journey audit](JOURNEY_ARCH_MODEL_AUDIT_2026-12-03.md)
 
 ### Data map (desktop, BYOK)
 

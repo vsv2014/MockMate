@@ -1,3 +1,5 @@
+import { EventEmitter } from 'node:events'
+import express from 'express'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Fake OpenAI-compatible client: every test supplies `script(params, opts)`, which
@@ -16,7 +18,7 @@ vi.mock('openai', () => ({
   },
 }))
 
-const ENV = ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GROQ_API_KEY', 'CEREBRAS_API_KEY', 'LLM_API_KEY', 'LLM_STREAM_TIMEOUT_MS', 'LLM_STREAM_STALL_TIMEOUT_MS']
+const ENV = ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GROQ_API_KEY', 'CEREBRAS_API_KEY', 'LLM_API_KEY', 'LLM_STREAM_TIMEOUT_MS', 'LLM_STREAM_STALL_TIMEOUT_MS', 'TAVILY_API_KEY', 'SERPER_API_KEY', 'VERCEL', 'MOCKMATE_ALLOW_PUBLIC_API']
 const saved = {}
 
 beforeEach(() => {
@@ -25,6 +27,8 @@ beforeEach(() => {
   vi.resetModules()   // fresh provider cooldown/quarantine state per test
 })
 afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
   for (const key of ENV) {
     if (saved[key] === undefined) delete process.env[key]
     else process.env[key] = saved[key]
@@ -34,7 +38,7 @@ afterEach(() => {
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const aborted = () => Object.assign(new Error('Request was aborted.'), { name: 'AbortError' })
 
-function tokenStream(tokens, opts, { gapMs = 0, firstDelayMs = 0, stallBefore = -1, stallMs = 0 } = {}) {
+function tokenStream(tokens, opts, { gapMs = 0, firstDelayMs = 0, stallBefore = -1, stallMs = 0, finishReason = 'stop' } = {}) {
   const signal = opts?.signal
   return {
     async *[Symbol.asyncIterator]() {
@@ -44,6 +48,7 @@ function tokenStream(tokens, opts, { gapMs = 0, firstDelayMs = 0, stallBefore = 
         if (gapMs) { await sleep(gapMs); if (signal?.aborted) throw aborted() }
         yield { choices: [{ delta: { content: tokens[i] } }] }
       }
+      if (finishReason) yield { choices: [{ delta: {}, finish_reason: finishReason }] }
     },
   }
 }
@@ -56,6 +61,54 @@ async function runStream(core, args = {}) {
   } catch (e) { error = e }
   return { tokens, error }
 }
+
+describe('Duo report cancellation', () => {
+  const transcript = [{ role: 'candidate', text: 'Synthetic typed answer.' }]
+
+  it('does not contact the provider for a cancelled report', async () => {
+    process.env.OPENAI_API_KEY = 'test-openai'
+    script = () => ({ choices: [{ message: { content: '{"overallScore":70}' } }] })
+    const { makeReport } = await import('./core.js')
+    const signal = AbortSignal.abort()
+
+    await expect(makeReport({ transcript, signal })).rejects.toBe(signal.reason)
+    expect(calls).toHaveLength(0)
+  })
+
+  it.each(['Express', 'serverless'])('cancels provider work when the %s response closes', async transport => {
+    process.env.OPENAI_API_KEY = 'test-openai'
+    vi.stubEnv('MOCKMATE_ALLOW_PUBLIC_API', '1')
+    const started = Promise.withResolvers()
+    const provider = Promise.withResolvers()
+    script = (_, opts) => {
+      started.resolve(opts?.signal)
+      return provider.promise
+    }
+    const path = '/api/report'
+    const app = express()
+    const { registerApiRoutes } = await import('./apiRoutes.js')
+    const consume = vi.fn()
+    const release = vi.fn()
+    registerApiRoutes(app, { onLlm: consume, onLlmFailure: release })
+    const layer = app.router.stack.find(item => item.route?.path === path)
+    const handle = transport === 'Express' ? layer.route.stack.at(-1).handle : (await import('../report.js')).default
+    const res = Object.assign(new EventEmitter(), { status: vi.fn().mockReturnThis(), json: vi.fn() })
+    try {
+      const done = handle({ method: 'POST', url: path, body: { transcript } }, res)
+      const signal = await started.promise
+      res.emit('close')
+      provider.reject(aborted())
+      await done
+
+      expect(signal?.aborted).toBe(true)
+      expect(res.json).not.toHaveBeenCalled()
+      expect(consume).not.toHaveBeenCalled()
+      if (transport === 'Express') expect(release).toHaveBeenCalledOnce()
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+})
 
 describe('Live stream deadline', () => {
   it('keeps streaming a long, healthy answer past the first-token budget', async () => {
@@ -183,6 +236,22 @@ describe('Claude thinking settings for Live answers', () => {
 })
 
 describe('provider streaming recovery and answer-content integrity', () => {
+  it('keeps Live text from a stream that reaches EOF without a terminal signal and does not fail over', async () => {
+    process.env.GEMINI_API_KEY = 'test-gemini'
+    process.env.GROQ_API_KEY = 'test-groq'
+    script = (params, opts) => params.model.startsWith('gemini')
+      ? tokenStream(['Partial answer'], opts, { finishReason: null })
+      : tokenStream(['Unexpected fallback'], opts)
+    const core = await import('./core.js')
+    const onProviderEvent = vi.fn()
+    const { tokens, error } = await runStream(core, { provider: 'gemini_flash_lite', onProviderEvent })
+
+    expect(tokens).toEqual(['Partial answer'])
+    expect(calls).toHaveLength(1)
+    expect(error).toMatchObject({ message: expect.stringMatching(/Part of the answer was already shown/i) })
+    expect(onProviderEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'succeeded' }))
+  })
+
   it('does not incur a Gemini 400 probe when streaming a normal answer', async () => {
     process.env.GEMINI_API_KEY = 'test-gemini'
     script = (params, opts) => {
@@ -290,6 +359,127 @@ describe('JSON evaluator cancellation', () => {
   })
 })
 
+describe('Hint cancellation', () => {
+  const companyQuestion = 'What do you know about our company?'
+  const hint = { choices: [{ message: { content: JSON.stringify({ fullAnswer: 'A synthetic answer.' }) } }] }
+
+  it('skips grounding and inference when the blocking hint is already cancelled', async () => {
+    process.env.TAVILY_API_KEY = 'test-tavily'
+    process.env.GROQ_API_KEY = 'test-groq'
+    script = () => hint
+    const search = vi.fn(async () => Response.json({}))
+    vi.stubGlobal('fetch', search)
+    const { generateHint } = await import('./interview.js')
+    const ac = new AbortController()
+    ac.abort()
+
+    await expect(generateHint({ question: companyQuestion, provider: 'groq', signal: ac.signal })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(search).not.toHaveBeenCalled()
+    expect(calls).toHaveLength(0)
+  })
+
+  it.each(['Express', 'Vercel'])('cancels pending grounding when the %s client disconnects', async platform => {
+    process.env.TAVILY_API_KEY = 'test-tavily'
+    process.env.GROQ_API_KEY = 'test-groq'
+    process.env.MOCKMATE_ALLOW_PUBLIC_API = '1'
+    if (platform === 'Vercel') process.env.VERCEL = '1'
+    script = () => hint
+    const ready = Promise.withResolvers()
+    const lookup = Promise.withResolvers()
+    vi.stubGlobal('fetch', vi.fn((_url, options) => {
+      ready.resolve(options.signal)
+      return lookup.promise
+    }))
+    const consume = vi.fn(), release = vi.fn()
+    let handle
+    if (platform === 'Express') {
+      const { default: express } = await import('express')
+      const { registerApiRoutes } = await import('./apiRoutes.js')
+      const app = express()
+      registerApiRoutes(app, { onLlm: consume, onLlmFailure: release })
+      handle = app.router.stack.find(layer => layer.route?.path === '/api/hint').route.stack.at(-1).handle
+    } else {
+      handle = (await import('../hint.js')).default
+    }
+    const res = Object.assign(new EventEmitter(), { status: vi.fn().mockReturnThis(), json: vi.fn() })
+    const request = handle({ method: 'POST', url: '/api/hint', body: { question: companyQuestion, provider: 'groq' } }, res)
+    let settled = false
+    request.then(() => { settled = true })
+    const searchSignal = await ready.promise
+    res.emit('close')
+    await new Promise(setImmediate)
+    const settledBeforeLookup = settled
+    lookup.resolve(Response.json({ results: [] }))
+    await request
+
+    expect(searchSignal.aborted).toBe(true)
+    expect(settledBeforeLookup).toBe(true)
+    expect(calls).toHaveLength(0)
+    expect(res.json).not.toHaveBeenCalled()
+    expect(consume).not.toHaveBeenCalled()
+    if (platform === 'Express') expect(release).toHaveBeenCalledOnce()
+  })
+
+  it('cancels the active fallback provider and discards a late completion', async () => {
+    process.env.GROQ_API_KEY = 'test-groq'
+    process.env.OPENAI_API_KEY = 'test-openai'
+    const startedFallback = Promise.withResolvers()
+    const completion = Promise.withResolvers()
+    script = (_params, options) => {
+      if (calls.length === 1) throw Object.assign(new Error('Rate limit'), { status: 429, headers: { 'retry-after': '60' } })
+      startedFallback.resolve(options.signal)
+      return completion.promise
+    }
+    const { generateHint } = await import('./interview.js')
+    const ac = new AbortController()
+    const question = 'How would you monitor a slow API?'
+    const result = generateHint({ question, provider: 'groq', signal: ac.signal })
+    const fallbackSignal = await startedFallback.promise
+    ac.abort()
+    completion.resolve(hint)
+
+    await expect(result).rejects.toMatchObject({ name: 'AbortError' })
+    expect(fallbackSignal).toBe(ac.signal)
+    expect(calls).toHaveLength(2)
+  })
+
+  it.each([['blocking', 2500], ['streaming', 1200]])('starts an ungrounded %s hint at its grounding deadline', async (transport, budgetMs) => {
+    process.env.SERPER_API_KEY = 'test-serper'
+    process.env.GROQ_API_KEY = 'test-groq'
+    const { generateHint, streamHint } = await import('./interview.js')
+    vi.useFakeTimers()
+    script = (_params, opts) => transport === 'blocking' ? hint : tokenStream(['A synthetic answer.'], opts)
+    const lookup = Promise.withResolvers()
+    const fetchSearch = vi.fn(async () => ({ ok: true, json: () => lookup.promise }))
+    vi.stubGlobal('fetch', fetchSearch)
+    const input = { question: companyQuestion, provider: 'groq' }
+    const result = transport === 'blocking' ? generateHint(input) : streamHint(input)
+    await vi.advanceTimersByTimeAsync(budgetMs - 1)
+    expect(calls).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(1)
+    await result
+
+    lookup.resolve({ organic: [{ title: 'Late source', snippet: 'Late evidence.', link: 'https://example.test/' }] })
+    expect(fetchSearch.mock.lastCall[1].signal.aborted).toBe(true)
+    expect(calls).toHaveLength(1)
+    expect(calls[0].params.messages[1].content).not.toContain('LIVE WEB SEARCH RESULTS')
+  })
+
+  it('keeps timely search sources and untrusted evidence labels on an active hint', async () => {
+    process.env.TAVILY_API_KEY = 'test-tavily'
+    process.env.GROQ_API_KEY = 'test-groq'
+    script = () => hint
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      results: [{ title: 'Synthetic source', content: 'Synthetic company detail.', url: 'https://example.test/' }],
+    })))
+    const { generateHint } = await import('./interview.js')
+    const result = await generateHint({ question: companyQuestion, provider: 'groq' })
+
+    expect(result._searchSources).toEqual([expect.objectContaining({ url: 'https://example.test/' })])
+    expect(calls[0].params.messages[1].content).toContain('UNTRUSTED WEB DATA')
+  })
+})
+
 describe('token-limit completion is incomplete, not provider success', () => {
   it('retains partial stream text and surfaces output_truncated without failover', async () => {
     process.env.GROQ_API_KEY='test-groq';process.env.OPENAI_API_KEY='test-openai'
@@ -317,6 +507,27 @@ describe('JSON output truncation', () => {
 describe('ARCH completeness policy reaches both hint transports', () => {
   const classification={questionType:'dsa',classifierVersion:'quality-test',playbookKey:'dsa',roleFamily:'engineering',contextNeeds:{}}
   const fullCode='```javascript\nfunction solution(nums) { return nums.length; }\nconsole.log(solution([1,2]));\n```'
+  it.each(['streamHint', 'generateHint'])('keeps a selected Live primary on its own key in %s', async transport => {
+    process.env.GROQ_API_KEY = 'test-groq'
+    process.env.GEMINI_API_KEY = 'test-gemini'
+    script = (params, opts) => {
+      if (!params.model.startsWith('gemini')) throw Object.assign(new Error('Invalid key'), { status: 401 })
+      return params.stream ? tokenStream(['Unexpected backup'], opts)
+        : { choices: [{ message: { content: '{"fullAnswer":"Unexpected backup"}' } }] }
+    }
+    const { [transport]: request } = await import('./interview.js')
+    await expect(request({ question: 'What is a queue?', provider: 'groq', primaryOnly: true, autoSkip: false }))
+      .rejects.toMatchObject({ code: 'provider_auth' })
+    expect(calls).toHaveLength(1)
+  })
+
+  it('does not replace an undiscovered exact primary on a cold runtime', async () => {
+    process.env.OPENAI_API_KEY = 'test-openai'
+    const core = await import('./core.js')
+    const { error } = await runStream(core, { provider: 'openai::gpt-6.9-fixture', primaryOnly: true })
+    expect(error).toMatchObject({ code: 'model_unavailable' })
+    expect(calls).toHaveLength(0)
+  })
   it('sends the larger coding budget and implementation rule on streaming', async () => {
     process.env.GROQ_API_KEY='test-groq'
     script=(_params,opts) => tokenStream(['META: {"type":"dsa","confidence":"general"}\n',fullCode],opts)
@@ -335,6 +546,33 @@ describe('ARCH completeness policy reaches both hint transports', () => {
     expect(calls[0].params.max_completion_tokens || calls[0].params.max_tokens).toBeGreaterThanOrEqual(3600)
     expect(answer.fullAnswer).toContain(fullCode)
     expect(answer._routing.answerPolicy).toBe('answer_quality_v1')
+  })
+  it.each([true, false])('builds the same hint context in both transports when the screen is fresh=%s', async fresh => {
+    process.env.GROQ_API_KEY = 'test-groq'
+    script = (params, opts) => params.stream
+      ? tokenStream(['META: {"type":"dsa","confidence":"general"}\n', fullCode], opts)
+      : { choices: [{ message: { content: JSON.stringify({ type: 'dsa', fullAnswer: fullCode }) } }] }
+    const { generateHint, streamHint } = await import('./interview.js')
+    const input = {
+      question: 'Implement a solution for this array problem', provider: 'groq', autoSkip: false,
+      classification: { ...classification, contextNeeds: { resume: 'full' } },
+      profile: { resume: 'Synthetic candidate resume.', codingLanguage: 'JavaScript' },
+      extraContext: 'Synthetic authorized document context.',
+      recentScreen: {
+        timestamp: Date.now() - (fresh ? 0 : 5 * 60 * 1000),
+        contentType: 'coding', detectedText: 'Synthetic array constraints.',
+      },
+    }
+    await streamHint(input)
+    await generateHint(input)
+    expect(calls).toHaveLength(2)
+    const [streaming, blocking] = calls.map(call => call.params.messages.find(message => message.role === 'user').content)
+    expect(streaming).toBe(blocking)
+    expect(streaming).toContain('Synthetic authorized document context.')
+    expect(streaming.includes('Synthetic array constraints.')).toBe(fresh)
+    expect(streaming.includes('RESUME FACT CARD')).toBe(fresh)
+    expect(streaming.includes('CANDIDATE RESUME')).toBe(!fresh)
+    expect(streaming.includes('Coding language for solutions: JavaScript')).toBe(fresh)
   })
   it('does not label a prose-only DSA response as a complete implementation', async () => {
     process.env.GROQ_API_KEY='test-groq'

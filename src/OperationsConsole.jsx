@@ -3,7 +3,10 @@ import { T } from './auth/tokens'
 import { readableTextSize } from './lib/typography.js'
 import { apiFetch } from './lib/apiClient.js'
 import { activeAccountScope } from './lib/accountScope.js'
+import { flushDiagnostics } from './lib/diagnostics.js'
 import PolicyProposalEditor from './components/PolicyProposalEditor.jsx'
+import OperationsReplayEvidence from './components/OperationsReplayEvidence.jsx'
+import { makeReplayInput, replayMatchesTrace } from '../shared/operationsReplay.js'
 
 // Only receives an allowlisted, on-device read model from Electron; no raw
 // diagnostic bundle, session text, prompts or credentials are exposed here.
@@ -21,17 +24,21 @@ export default function OperationsConsole() {
   const [loading, setLoading] = useState(true)
   const [selected, setSelected] = useState(null)
   const [policy, setPolicy] = useState(null)
+  const [report, setReport] = useState(null)
   async function refresh() {
-    setLoading(true); setError('')
+    setLoading(true)
+    setError('')
+    setPolicy(null)
     try {
+      await flushDiagnostics()
       const res = await window.electronAPI?.readOperationsSummary?.(activeAccountScope())
       if (!res?.ok || !res.data) throw new Error(res?.error || 'This build does not expose operational data')
       setSnapshot(res.data)
       try {
         const response = await apiFetch('/api/arch', { timeoutMs: 8000 })
         if (response.ok) setPolicy((await response.json())?.policyRevision || null)
-      } catch { setPolicy(null) }
-    } catch (err) { setError(err?.message || 'Operational history could not be loaded') }
+      } catch {}
+    } catch (err) { setSnapshot(null); setReport(null); setError(err?.message || 'Operational history could not be loaded') }
     finally { setLoading(false) }
   }
   useEffect(() => { refresh() }, [])
@@ -39,6 +46,8 @@ export default function OperationsConsole() {
   const modules = snapshot?.modules || []
   const usage = snapshot?.usage || []
   const focused = requests.find(x => x.requestId === selected)
+  const replayInput = makeReplayInput(focused)
+  const matchingReport = replayMatchesTrace(report, replayInput) ? report : null
   return (
     <div style={{ maxWidth: 1080, width: '100%', margin: '0 auto', color: T.text1, fontFamily: T.font, display: 'flex', flexDirection: 'column', gap: 14 }}>
       <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
@@ -65,7 +74,7 @@ export default function OperationsConsole() {
       </section>
       <section aria-label="Execution explorer" style={panel}>
         <h2 style={{ fontSize: readableTextSize(16), margin: '0 0 5px' }}>Execution explorer</h2>
-        <p style={{ ...label, margin: '0 0 10px' }}>Latest 50 correlated requests. Select a row to inspect the known sequence of stages; missing links are explicitly left uncorrelated.</p>
+        <p style={{ ...label, margin: '0 0 10px' }}>Latest 50 correlated requests. Select a row to inspect its stages. Hosted provider details stay in hosted logs.</p>
         <div style={label}>{format(snapshot?.uncorrelatedProviderEvents)} provider events without a request ID</div>
         {!requests.length && <p style={label}>No request traces found.</p>}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 10 }}>
@@ -73,22 +82,33 @@ export default function OperationsConsole() {
             aria-expanded={selected === req.requestId} onClick={() => setSelected(id => id === req.requestId ? null : req.requestId)}
             style={{ ...button, display: 'flex', alignItems: 'center', textAlign: 'left', flexWrap: 'wrap', gap: 10,
               background: selected === req.requestId ? T.accentSoft : T.surface2 }}>
-            <span style={{ flex: '1 1 185px', minWidth: 0, overflowWrap: 'anywhere' }}>{req.route || 'Provider-only request'}</span>
+            <span style={{ flex: '1 1 185px', minWidth: 0, overflowWrap: 'anywhere' }}>{req.route || (req.status === 'cached' ? 'Cached screenshot analysis' : 'Other correlated activity')}</span>
             <span style={label}>{req.status}</span>
             <span style={label}>{format(req.durationMs)} ms</span>
             <span style={label}>{req.providerAttempts} provider attempt(s)</span>
           </button>)}
         </div>
         {focused && <div style={{ marginTop: 12, borderTop: `1px solid ${T.border}`, paddingTop: 12 }}>
-          <h3 style={{ fontSize: readableTextSize(12.5), margin: '0 0 8px' }}>Trace {focused.requestId}</h3>
+          <h3 style={{ fontSize: readableTextSize(12.5), margin: '0 0 8px', overflowWrap: 'anywhere' }}>Trace {focused.requestId}</h3>
+          <div style={{ ...label, marginBottom: 8, overflowWrap: 'anywhere' }}>
+            <div>{focused.status}{focused.httpStatus != null && ` · HTTP ${focused.httpStatus}`}{focused.code && ` · ${focused.code}`}</div>
+            {focused.retryAfterMs != null && <div>Retry wait from response {format(focused.retryAfterMs)} ms</div>}
+            {focused.sessionId && <div>Session <code>{focused.sessionId}</code>{focused.turnId && <> · Turn <code>{focused.turnId}</code></>}</div>}
+            {focused.providerFirstContentMs != null && <div>Provider first content {format(focused.providerFirstContentMs)} ms after attempt start</div>}
+            {focused.firstVisibleMs != null && <div>First answer committed to the overlay {format(focused.firstVisibleMs)} ms after request start</div>}
+            {focused.omittedStages > 0 && <div>{focused.omittedStages} middle stages omitted to show the start and outcome.</div>}
+          </div>
           <ol style={{ margin: 0, paddingLeft: 22, display: 'flex', flexDirection: 'column', gap: 6 }}>
             {focused.stages.map((stage, i) => <li key={i} style={{ ...label, overflowWrap: 'anywhere' }}>
               <strong style={{ color: T.text1 }}>{stage.component} · {stage.event}</strong>
               {stage.provider ? ` · ${stage.provider}` : ''}
               {stage.durationMs != null ? ` · ${stage.durationMs} ms` : ''}
               {stage.status != null ? ` · HTTP ${stage.status}` : ''}
+              {stage.code ? ` · ${stage.code}` : ''}
+              {stage.attemptId && <> · <code>{stage.attemptId}</code></>}
             </li>)}
           </ol>
+          {replayInput && <OperationsReplayEvidence key={focused.requestId} input={replayInput} report={matchingReport} onReport={setReport} buttonStyle={button} />}
         </div>}
       </section>
       <section aria-label="Cross-module resource activity" style={panel}>
@@ -109,7 +129,7 @@ export default function OperationsConsole() {
       </section>
       <section aria-label="Effective ABL configuration" style={panel}>
         <h2 style={{ fontSize: readableTextSize(16), margin: '0 0 8px' }}>Effective ABL configuration</h2>
-        {policy
+        {loading ? <p role="status" style={label}>Checking effective policy…</p> : policy
           ? <div style={label}>
               <div>Schema version: <strong>{policy.ablVersion}</strong></div>
               <div>Current revision: <code>{policy.revisionDigest}</code></div>
@@ -121,7 +141,7 @@ export default function OperationsConsole() {
           For safety, applying or rolling back a policy requires trusted local operator access.
           Use the versioned ABL CLI with a private MOCKMATE_ABL_PATH. No remote configuration-write API is exposed.
         </p>
-        <PolicyProposalEditor />
+        <PolicyProposalEditor replayReport={matchingReport} />
       </section>
       <section aria-label="Module consumption ledger" style={panel}>
         <h2 style={{ fontSize: readableTextSize(16), margin: '0 0 5px' }}>Module consumption ledger</h2>
@@ -131,7 +151,9 @@ export default function OperationsConsole() {
           {usage.map((u, i) => <div key={u.module + ':' + u.provider + ':' + i} style={{ borderRadius: 9, padding: 12, background: T.surface2 }}>
             <strong style={{ fontSize: readableTextSize(12.5) }}>{u.module} · {u.provider}</strong>
             <div style={{ ...label, marginTop: 4 }}>{format(u.attempts)} attempts · {format(u.fallbacks)} fallback(s) · {format(u.failed)} failed · {format(u.cancelled)} cancelled</div>
-            <div style={label}>Known tokens: {format(u.confirmedInputTokens)} input / {format(u.confirmedOutputTokens)} output</div>
+            <div style={label}>{u.measuredRequests > 0
+              ? <>Known tokens: {format(u.confirmedInputTokens)} input / {format(u.confirmedOutputTokens)} output</>
+              : 'Provider token counts unavailable'}</div>
             <div style={label}>{format(u.measuredRequests)} measured provider response(s) · {format(u.unmeasuredAttempts)} attempts with unknown usage</div>
           </div>)}
         </div>

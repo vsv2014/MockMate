@@ -82,21 +82,62 @@ function documentExists(record) {
   const rows = record.kitId ? listKitDocs(record.kitId) : listDocs()
   return rows.some(doc => doc.id === record.documentId)
 }
-export async function approveSelectedSource(preview, input, { approved = false } = {}) {
+
+function sameSource(record, source) {
+  return record.provider === source.provider && record.sourceId === source.sourceId
+    && record.connectedAccountId === source.connectedAccountId
+    && (source.connectedAccountId !== null || record.accountLabel === source.accountLabel)
+    && record.kitId === source.kitId
+}
+
+function persistSourceRevision(rows, record, source, { selected, deliverySequence } = {}) {
+  let next
+  const updated = replaceReviewedImportedDoc({
+    documentId: record.documentId, kitId: record.kitId, text: source.text, selected,
+    saveRevision: document => {
+      const changedAt = new Date().toISOString()
+      next = {
+        ...record, sha256: source.sha256, revision: source.revision, sizeBytes: source.sizeBytes,
+        lastSyncedAt: changedAt, selectedForLive: document.selected,
+        ...(deliverySequence ? { deliverySequence } : {}),
+        versions: [...(record.versions || []).slice(-9), { sha256: record.sha256, revision: record.revision, changedAt }],
+      }
+      return saveRecords(rows.map(row => row.id === record.id ? next : row))
+    },
+  })
+  if (!updated) fail(next
+    ? 'Could not save source revision metadata; the previous document was kept'
+    : 'Could not persist the updated source document')
+  return next
+}
+
+export async function approveSelectedSource(preview, input, { approved = false, canCommit = () => true } = {}) {
   if (!approved) fail('Explicit approval is required before importing')
   const scope = activeAccountScope()
   if (!preview || preview.accountScope !== scope) fail('Account changed since preview')
+  const original = preview.connectedAccountId
+    ? loadRecords().findLast(row => sameSource(row, preview) && documentExists(row))
+    : null
   const fresh = await previewSelectedSource(input)
   if (activeAccountScope() !== scope) fail('Account changed during import')
+  if (!canCommit()) return { deferred: true }
   for (const key of ['provider', 'mimeType', 'title', 'sourceId', 'accountLabel', 'connectedAccountId', 'revision', 'kitId', 'sha256']) {
     if (fresh[key] !== preview[key]) fail('Source changed since preview: ' + key)
   }
   const records = loadRecords()
-  const old = records.find(row => row.provider === fresh.provider && row.sourceId === fresh.sourceId
-    && row.connectedAccountId === fresh.connectedAccountId
-    && (fresh.connectedAccountId !== null || row.accountLabel === fresh.accountLabel)
-    && row.kitId === fresh.kitId && row.sha256 === fresh.sha256)
-  if (old && documentExists(old)) return { record: { ...old }, existing: true }
+  const old = records.find(row => sameSource(row, fresh) && row.sha256 === fresh.sha256 && documentExists(row))
+  if (old) return { record: { ...old }, existing: true }
+  if (fresh.connectedAccountId) {
+    const current = records.findLast(row => sameSource(row, fresh) && documentExists(row))
+    if (current?.id !== original?.id || current?.sha256 !== original?.sha256)
+      fail('Approved source changed during import; review the latest revision and try again')
+    if (current) {
+      const record = persistSourceRevision(records, current, fresh, { selected: false })
+      return { record, existing: false, updated: true }
+    }
+  }
+  const retained = records.filter(documentExists)
+  if (retained.length >= MAX_RECORDS) fail('Approved import limit reached; remove an import before adding another')
   const doc = addDoc({
     name: `[${SOURCE_TYPES[fresh.provider].label}] ${fresh.title}`,
     type: fresh.provider === 'googlecalendar' ? 'supporting' : 'knowledge',
@@ -112,7 +153,7 @@ export async function approveSelectedSource(preview, input, { approved = false }
     kitId: fresh.kitId, documentId: doc.id, importedAt: new Date().toISOString(),
     selectedForLive: false,
   }
-  if (!saveRecords([...records.filter(row => documentExists(row)), record])) {
+  if (!saveRecords([...retained, record])) {
     if (fresh.kitId) removeKitDoc(fresh.kitId, doc.id)
     else removeDoc(doc.id)
     fail('Import metadata could not be saved; imported document rolled back')
@@ -131,11 +172,10 @@ export function removeApprovedImport(importId) {
   return true
 }
 
-export async function applyApprovedRemoteUpdate(update) {
+export async function applyApprovedRemoteUpdate(update, { canCommit = () => true } = {}) {
   if (!update?.importId || !update?.accountId) throw new Error('Connected source identity is required')
   const scope = activeAccountScope()
-  const rows = loadRecords()
-  const record = rows.find(x => x.id === update.importId)
+  const record = loadRecords().find(x => x.id === update.importId)
   if (!record || record.connectedAccountId !== update.accountId
     || record.provider !== update.provider || record.sourceId !== update.sourceId)
     throw new Error('Remote update does not match the approved account and source')
@@ -145,17 +185,29 @@ export async function applyApprovedRemoteUpdate(update) {
   })
   if (current.sha256 !== update.sha256 || scope !== activeAccountScope())
     throw new Error('Remote content changed or account switched during verification')
-  if (record.sha256 === current.sha256) return { unchanged: true, record }
-  if (!documentExists(record)) throw new Error('Approved import document is missing')
-  const updated = replaceReviewedImportedDoc({
-    documentId: record.documentId, kitId: record.kitId, text: current.text,
-  })
-  if (!updated) throw new Error('Could not persist the updated source document')
-  const previous = { sha256: record.sha256, revision: record.revision, changedAt: new Date().toISOString() }
-  const next = { ...record, sha256: current.sha256, revision: current.revision, sizeBytes: current.sizeBytes,
-    lastSyncedAt: new Date().toISOString(), versions: [...(record.versions || []).slice(-9), previous] }
-  const newRows = rows.map(x => x.id === record.id ? next : x)
-  if (scope !== activeAccountScope() || !saveRecords(newRows))
-    throw new Error('Remote text saved but metadata update failed; retry synchronization')
-  return { unchanged: false, record: next }
+  if (!canCommit()) return { deferred: true }
+  // SHA-256 yields to other imports and sync passes. Persist against the current
+  // ledger and compare the same import's revision before replacing its document.
+  const rows = loadRecords()
+  const latest = rows.find(row => row.id === record.id)
+  if (!latest || !sameSource(latest, record) || latest.documentId !== record.documentId || !documentExists(latest))
+    throw Object.assign(new Error('Approved import was removed or replaced during synchronization'), { code: 'source_sync_superseded' })
+  const sequence = Number.isSafeInteger(update.deliverySequence) && update.deliverySequence > 0
+    ? update.deliverySequence : null
+  const lastSequence = latest.deliverySequence || 0
+  if (sequence != null && sequence < lastSequence)
+    throw Object.assign(new Error('A newer synchronization result was already applied'), { code: 'source_sync_superseded' })
+  if (latest.sha256 === current.sha256) {
+    if (sequence == null || sequence === lastSequence) return { unchanged: true, record: latest }
+    // Advance the watermark even when reconciliation finds the old content
+    // already in place. An earlier result must not undo a provider revert.
+    const next = { ...latest, deliverySequence: sequence, revision: current.revision }
+    if (!saveRecords(rows.map(row => row.id === latest.id ? next : row)))
+      fail('Could not save reconciled source revision metadata')
+    return { unchanged: true, record: next }
+  }
+  if (sequence === lastSequence || latest.sha256 !== record.sha256 || latest.revision !== record.revision
+    || (Array.isArray(update.expectedPreviousShas) && !update.expectedPreviousShas.includes(latest.sha256)))
+    throw Object.assign(new Error('A newer source revision was already applied; check the source again'), { code: 'source_sync_superseded' })
+  return { unchanged: false, record: persistSourceRevision(rows, latest, current, { deliverySequence: sequence }) }
 }

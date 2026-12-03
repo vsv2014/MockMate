@@ -1,6 +1,6 @@
 # Session API gap audit v1
 
-Baseline: cleanup/debris-166; source references describe existing implementation, not the proposed contract. No runtime hosted configuration or Mongo deployment was inspected.
+Historical gap audit of `cleanup/debris-166` against the [proposed hosted-sync contract](SESSION_CONTRACT_v1.md). File and line references describe that revision. Use [current architecture](ARCHITECTURE.md) and [validation status](evidence/VALIDATION_STATUS.md) for runtime and deployment evidence.
 
 | Contract concern | Current evidence | Gap |
 |---|---|---|

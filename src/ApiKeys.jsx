@@ -2,7 +2,7 @@ import { readableTextSize } from './lib/typography.js'
 import React, { useState, useEffect, useRef } from 'react'
 import { apiFetch } from './lib/apiClient'
 import { T } from './auth/tokens'
-import { getAiMode, setAiMode, MANAGED_AVAILABLE } from './lib/aiMode'
+import { getAiMode, isGuestMode, setAiMode, MANAGED_AVAILABLE } from './lib/aiMode'
 import { keyFieldStatus, configuredKeyRows } from './lib/keyStatus.js'
 import { KEY_PROVIDERS, detectKeyProvider, describeDetection } from './lib/keyDetect.js'
 import { PROVIDER_KEY_LINKS } from '../shared/modelRegistry.js'
@@ -24,8 +24,8 @@ const inp = {
 // Provider ids map to stable credential families returned by /api/providers; display labels
 // and model names may change independently, so they are not used to infer which key is saved.
 const PROVIDERS = [
-  { k: 'GROQ_API_KEY', name: 'Groq', hint: 'Optional text provider', providerIds: ['groq'], testId: 'groq',
-    note: 'Free tier has rate and token limits. Create your key at', link: PROVIDER_KEY_LINKS.groq },
+  { k: 'GROQ_API_KEY', name: 'Groq', hint: 'Groq Cloud · hosted open models', providerIds: ['groq'], testId: 'groq',
+    note: 'Groq Cloud lists the models available to your key. Grok is a separate model family from xAI. Create your Groq key at', link: PROVIDER_KEY_LINKS.groq },
   { k: 'GEMINI_API_KEY', name: 'Google Gemini', hint: 'Suggested starting provider · answers + screenshots', providerIds: ['gemini', 'gemini_flash_lite', 'gemini_3_flash'], testId: 'gemini',
     note: 'Use an existing key or create one in Google AI Studio. Creating a key is free; usage and limits depend on project billing. Open', link: PROVIDER_KEY_LINKS.gemini },
   { k: 'OPENAI_API_KEY', name: 'OpenAI', hint: 'Paid API · automatically chooses the available model', providerIds: ['openai', 'openai_mini', 'gpt_6_astra'], testId: 'openai_mini',
@@ -56,6 +56,9 @@ function KeyField({ name, hint, value, onChange, added, status = 'ready', secret
   const [revealed, setRevealed] = React.useState(false)
   const inputType = secret && !revealed ? 'password' : 'text'
   const hasValue = added || edited
+  const probeDescription = name === 'Deepgram'
+    ? 'Checks whether Deepgram can issue a transcription credential.'
+    : 'Sends a short blocking request and a streaming request. The provider may charge for both.'
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -65,7 +68,7 @@ function KeyField({ name, hint, value, onChange, added, status = 'ready', secret
           <Pill color={statusColor} bg={statusColor === T.success ? 'rgba(34,197,94,0.14)' : 'rgba(251,191,36,0.12)'}>{badge}</Pill>
         </span>
         {added && onTest && <button type="button" onClick={onTest} disabled={testing || edited || status !== 'ready'}
-          title={edited ? 'Save the replacement key before testing it.' : 'Verifies blocking and streaming answers with two small probe requests; the provider may charge.'}
+          title={edited ? 'Save the replacement key before testing it.' : probeDescription}
           aria-label={`Test ${name} connection`} aria-describedby={testState?.message ? testId : undefined}
           style={{ background: 'none', border: '1px solid rgba(94,234,212,0.3)', color: '#5eead4', fontSize: readableTextSize(10), cursor: testing || edited ? 'not-allowed' : 'pointer', opacity: testing || edited ? 0.55 : 1, padding: '3px 7px', borderRadius: 6 }}>
           {testing ? 'Testing…' : testState?.status === 'ok' || testState?.status === 'error' ? 'Test again' : 'Test connection'}
@@ -89,7 +92,7 @@ function KeyField({ name, hint, value, onChange, added, status = 'ready', secret
         )}
       </div>
       {!edited && status === 'ready' && testState?.message && <div id={testId} role={testState.status === 'error' ? 'alert' : 'status'} aria-live={testState.status === 'error' ? 'assertive' : 'polite'} style={{ fontSize: readableTextSize(10.5), color: testState.status === 'error' ? T.danger : T.success }}>{testState.message}</div>}
-      {note && <div id={noteId} style={{ fontSize: readableTextSize(10), color: T.text2, lineHeight: 1.4 }}>{note}{added && onTest && ' Testing sends one short request to the provider and may incur a small usage charge.'}{link && <> <a href={link.href} target="_blank" rel="noopener noreferrer" style={{ color: T.accentFrom }}>{link.label}</a></>}</div>}
+      {note && <div id={noteId} style={{ fontSize: readableTextSize(10), color: T.text2, lineHeight: 1.4 }}>{note}{link && <> <a href={link.href} target="_blank" rel="noopener noreferrer" style={{ color: T.accentFrom }}>{link.label}</a></>}{added && onTest && (' ' + probeDescription)}</div>}
     </div>
   )
 }
@@ -123,9 +126,53 @@ function ProviderCard({ selected, onSelect, value, icon, accent, title, subtitle
   )
 }
 
+const MANAGED_ROUTE_COPY = {
+  configured: 'Eligible model configured',
+  cooling: 'Eligible models are temporarily cooling down',
+  unavailable: 'No eligible model configured',
+}
+
+function ManagedAvailability({ style }) {
+  const [status, setStatus] = useState({ loading: true })
+  const [revision, setRevision] = useState(0)
+  useEffect(() => {
+    const controller = new AbortController()
+    setStatus({ loading: true })
+    apiFetch('/api/providers', { timeoutMs: 8000, signal: controller.signal })
+      .then(response => {
+        if (!response.ok) throw new Error('Hosted availability check failed')
+        return response.json()
+      })
+      .then(data => {
+        if (!data || !Array.isArray(data.providers)) throw new Error('Invalid hosted availability response')
+        if (!controller.signal.aborted) setStatus({ data })
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setStatus({ unavailable: true })
+      })
+    return () => controller.abort()
+  }, [revision])
+
+  const routing = status.data?.managedTextRouting
+  return (
+    <div role="status" style={{ ...style, fontSize: readableTextSize(12), color: T.text2 }}>
+      <div style={{ fontWeight: 600, color: T.text1 }}>Managed AI service status</div>
+      {status.loading && <div>Checking Hosted availability…</div>}
+      {status.unavailable && <div>Hosted status is unavailable. Check your sign-in and connection. <button type="button" onClick={() => setRevision(value => value + 1)}>Retry status check</button></div>}
+      {status.data && <>
+        {(routing?.live || routing?.solo) ? <>
+          <div>Live: {MANAGED_ROUTE_COPY[routing.live] || 'Uses the default hosted route'}</div>
+          <div>Solo: {MANAGED_ROUTE_COPY[routing.solo] || 'Uses the default hosted route'}</div>
+        </> : <div>{status.data.providers?.length ? 'Hosted model configuration found' : 'No hosted model configuration reported'}</div>}
+        <div>Ready Room can verify a complete Live answer on your account.</div>
+      </>}
+    </div>
+  )
+}
+
 // onSaved: called after a successful save so a parent can refresh its provider list.
 // showStatus: when true, shows which providers are currently configured.
-export default function ApiKeysPanel({ onSaved, showStatus = false, onModeChange }) {
+export default function ApiKeysPanel({ onSaved, showStatus = false, onModeChange, firstRun = false, onSkip }) {
   const [keyVals, setKeyVals] = useState(EMPTY)
   const [saving, setSaving] = useState(false)
   const [msg, setMsg] = useState('')
@@ -145,8 +192,19 @@ export default function ApiKeysPanel({ onSaved, showStatus = false, onModeChange
   const [addSaving, setAddSaving] = useState(false)
   const [addMsg, setAddMsg] = useState('')
   const addInputRef = useRef(null)
-  const [mode, setModeState] = useState(getAiMode())
-  const setMode = m => { setAiMode(m); setModeState(m); onModeChange?.(m) }
+  const [mode, setModeState] = useState(getAiMode)
+  const [modeError, setModeError] = useState('')
+  const managedSelectable = MANAGED_AVAILABLE && !isGuestMode()
+  const setMode = requested => {
+    if (!setAiMode(requested)) {
+      setModeError('Could not save the AI mode preference. The previous mode is still active.')
+      return
+    }
+    const effective = getAiMode()
+    setModeState(effective)
+    setModeError('')
+    onModeChange?.(effective)
+  }
 
   // BYOK settings must inspect the local service, even when Managed mode is selected.
   const keyApiFetch = (path, options = {}) => apiFetch(path, { ...options, localOnly: true })
@@ -271,8 +329,10 @@ export default function ApiKeysPanel({ onSaved, showStatus = false, onModeChange
   }
 
   const detection = detectKeyProvider(addKey)
-  const addTarget = replacing || addChoice || detection.provider?.envKey || ''
-  const targetProvider = KEY_PROVIDERS.find(p => p.envKey === addTarget) || null
+  const keyProviders = firstRun ? KEY_PROVIDERS.filter(provider => provider.id !== 'deepgram') : KEY_PROVIDERS
+  const suggestedTarget = replacing || addChoice || detection.provider?.envKey || ''
+  const targetProvider = keyProviders.find(p => p.envKey === suggestedTarget) || null
+  const addTarget = targetProvider?.envKey || ''
   const detectionMismatch = !!(detection.provider && targetProvider && detection.confidence === 'high'
     && detection.provider.envKey !== targetProvider.envKey)
   const providerHelp = targetProvider
@@ -336,8 +396,6 @@ export default function ApiKeysPanel({ onSaved, showStatus = false, onModeChange
   const sectionLabel = { fontSize: readableTextSize(10), fontWeight: 600, letterSpacing: '0.08em', color: T.text3, textTransform: 'uppercase', margin: '2px 0 -2px' }
   const card = { display: 'flex', flexDirection: 'column', gap: 12, background: T.surface1, border: `1px solid ${T.border}`, borderRadius: T.rCard, padding: '13px 14px' }
 
-  const byokRecommended = !MANAGED_AVAILABLE || mode === 'byok'
-  const configuredNames = PROVIDERS.filter(isAdded).map(p => p.name)
   const keyStatus = statusLoading ? 'loading' : providerStatusError ? 'error' : 'ready'
   const hasEdits = Object.values(keyVals).some(value => value.trim())
   const canTestProviders = typeof window !== 'undefined' && !!window.electronAPI?.isElectron
@@ -351,6 +409,64 @@ export default function ApiKeysPanel({ onSaved, showStatus = false, onModeChange
   const smallBtn = (color, border) => ({ background: 'none', border: `1px solid ${border}`, color, fontSize: readableTextSize(10.5), cursor: 'pointer', padding: '3px 8px', borderRadius: 6, fontFamily: T.font })
   const replacingProvider = replacing ? PROVIDERS.find(p => p.k === replacing) : null
   const canSaveAdded = !!detection.value && !!targetProvider && !detection.problem && !addSaving && keyStatus !== 'loading'
+
+  const providerStatusNotice = providerStatusError && (
+    <div role="alert" aria-live="assertive" style={{ display: 'flex', alignItems: 'center', gap: 10, color: T.danger, background: 'rgba(248,113,113,0.08)', border: '1px solid rgba(248,113,113,0.25)', borderRadius: T.rCtrl, padding: '9px 11px', fontSize: readableTextSize(11) }}>
+      <span style={{ flex: 1 }}>Could not refresh provider status: {providerStatusError}</span>
+      <button type="button" onClick={() => refresh().catch(error => setProviderStatusError(error?.message || 'Could not refresh provider status.'))}
+        style={{ background: 'transparent', border: `1px solid ${T.borderStrong}`, color: T.text1, borderRadius: 6, padding: '4px 8px', cursor: 'pointer' }}>Retry</button>
+    </div>
+  )
+  const addKeyFields = (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <label htmlFor="mm-add-api-key" style={{ fontSize: readableTextSize(12.5), fontWeight: 600, color: T.text1 }}>
+        {replacingProvider ? `Replace the ${replacingProvider.name} key` : (firstRun ? 'AI answer key' : 'Add API key')}
+      </label>
+      <input id="mm-add-api-key" ref={addInputRef} type="password" value={addKey} autoComplete="off" spellCheck={false}
+        placeholder={firstRun ? 'Paste the provider key' : replacingProvider ? `Paste the new ${replacingProvider.name} key` : 'Paste a key — its format is checked on this computer'}
+        aria-describedby="mm-add-api-key-detect"
+        onChange={e => { setAddKey(e.target.value); setAddMsg('') }}
+        style={inp}
+        onFocus={e => e.target.style.borderColor = T.accentFrom}
+        onBlur={e => e.target.style.borderColor = T.border} />
+      <div id="mm-add-api-key-detect" role="status" aria-live="polite"
+        style={{ fontSize: readableTextSize(11), lineHeight: 1.4, color: detection.problem ? T.danger : T.text2 }}>
+        {firstRun && detection.providerId === 'deepgram'
+        ? 'This may be a voice key. Add voice keys in Settings.'
+        : addKey ? describeDetection(detection) : firstRun
+          ? 'Provider detection happens on this device.'
+          : 'MockMate suggests the provider from the key format. The key is not sent anywhere to identify it.'}
+      </div>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        <label htmlFor="mm-add-api-key-provider" style={{ fontSize: readableTextSize(11.5), color: T.text2 }}>Provider</label>
+        <select id="mm-add-api-key-provider" value={addTarget} disabled={!!replacing}
+          onChange={e => setAddChoice(e.target.value)}
+          style={{ ...inp, width: 'auto', minWidth: 200, flex: '1 1 200px' }}>
+          <option value="">Choose the provider…</option>
+          {keyProviders.map(p => <option key={p.envKey} value={p.envKey}>{p.name}</option>)}
+        </select>
+        <button type="button" onClick={saveAddedKey} disabled={!canSaveAdded}
+          style={{ height: 36, padding: '0 14px', background: T.accent, color: T.onAccent, border: 'none', borderRadius: T.rCtrl, fontSize: readableTextSize(12), fontWeight: 600, fontFamily: T.font, cursor: canSaveAdded ? 'pointer' : 'not-allowed', opacity: canSaveAdded ? 1 : 0.5 }}>
+          {addSaving ? 'Saving…' : detectionMismatch ? `Save as ${targetProvider.name} anyway` : 'Save key'}
+        </button>
+        {replacing && <button type="button" onClick={cancelReplace} style={smallBtn(T.text2, T.border)}>Cancel</button>}
+        {firstRun && <button type="button" onClick={onSkip} style={{ ...smallBtn(T.text2, T.borderStrong), minHeight: 36, padding: '0 14px' }}>Skip for now</button>}
+      </div>
+      {detectionMismatch && (
+        <div role="alert" style={{ fontSize: readableTextSize(11), color: '#fbbf24', lineHeight: 1.4 }}>
+          This key looks like {detection.provider.name}, not {targetProvider.name}. A key only works with the provider that issued it.
+        </div>
+      )}
+      {targetProvider?.envKey === 'GEMINI_API_KEY' && <div style={muted}>{GEMINI_PRIVACY_NOTE}</div>}
+      {providerHelp?.note && (
+        <div style={muted}>{providerHelp.note}{providerHelp.link && <> <a href={providerHelp.link.href} target="_blank" rel="noopener noreferrer" style={{ color: T.accentFrom }}>{providerHelp.link.label}</a></>}</div>
+      )}
+      {addMsg && <div role={addMsg.startsWith('⚠') ? 'alert' : 'status'} style={{ fontSize: readableTextSize(11), fontWeight: 500, color: addMsg.startsWith('⚠') ? T.danger : T.success }}>{addMsg}</div>}
+      {!firstRun && <div style={muted}>One AI key is enough. A key works only with the provider that issued it — a Claude key does not unlock Gemini — so add a second provider only if you want a backup. Deepgram (above) handles voice separately. Model choice is automatic; you do not need a key for each model.</div>}
+    </div>
+  )
+
+  if (firstRun) return <div style={card}>{addKeyFields}{providerStatusNotice}</div>
 
   return (
     <div className="mm-content-medium" style={{ fontFamily: T.font }}>
@@ -376,39 +492,26 @@ export default function ApiKeysPanel({ onSaved, showStatus = false, onModeChange
       <div role="radiogroup" aria-label="AI mode" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: 12 }}>
         <ProviderCard value="managed" selected={mode === 'managed'} onSelect={() => setMode('managed')}
           icon="✨" accent={T.accentFrom} title="Managed AI" subtitle="Hosted proxy (when configured)"
-          disabled={!MANAGED_AVAILABLE}
-          recommended={MANAGED_AVAILABLE}
+          disabled={!managedSelectable}
+          recommended={managedSelectable}
           desc="Routes through MockMate’s authenticated backend with platform keys. Requires sign-in and a configured hosted API. Until then, add BYOK keys so Live/Solo still work."
           checks={['No personal API keys (when hosted)', 'Automatic model routing', 'Built-in failover', 'Usage caps may apply', 'Needs account + hosted API']}
-          cta={MANAGED_AVAILABLE ? 'Use Managed AI' : 'Coming after hosted launch'} />
+          cta={managedSelectable ? 'Use Managed AI' : (MANAGED_AVAILABLE ? 'Sign in to use Managed AI' : 'Coming after hosted launch')} />
         <ProviderCard value="byok" selected={mode === 'byok'} onSelect={() => setMode('byok')}
-          icon="🔑" accent="#8b5cf6" title="Bring your own API key" subtitle={byokRecommended ? 'Best choice until Managed is hosted' : 'Use your own provider keys'}
-          recommended={!MANAGED_AVAILABLE}
-          desc="Use your OpenAI, Anthropic, Gemini, Groq, or Cerebras keys. Keys stay in local app storage; interview content still goes to those providers."
-          checks={['Automatic AI selection from your keys', 'Use your existing credits', 'Keys encrypted at rest on this device', 'Test connection before an interview']}
+          icon="🔑" accent="#8b5cf6" title="Bring your own API key" subtitle="Use your own provider keys"
+          recommended={!managedSelectable}
+          desc="Use your OpenAI, Anthropic, Gemini, Groq, Cerebras, or OpenRouter API keys. Keys stay in local app storage. Interview content goes to your configured providers."
+          checks={['Automatic AI selection from your keys', 'Use your existing provider credits', 'OS-backed key encryption when available', 'Test connection before an interview']}
           cta="Use my own API key" />
       </div>
+      {modeError && <div role="alert" style={{ color: T.danger, fontSize: readableTextSize(11) }}>{modeError}</div>}
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 9, background: T.surface1, border: `1px solid ${T.border}`, borderRadius: T.rCtrl, padding: '9px 12px', fontSize: readableTextSize(11.5), color: T.text2 }}>
         <span aria-hidden="true">ⓘ</span><span>You can switch anytime. BYOK keys stay local; audio/resume/screenshots still go to the providers you call — not “never leave the device.”</span>
       </div>
 
-      {/* BYOK shows saved keys and routing in its own section below. */}
-      {showStatus && mode !== 'byok' && (
-        <div role="status" style={{ ...card, fontSize: readableTextSize(12), color: T.text2 }}>
-          <div style={{ fontWeight: 600, color: T.text1, marginBottom: 4 }}>Keys detected on this device</div>
-          <div>AI: {keyStatus !== 'ready' ? (statusLoading ? 'Checking…' : 'Status unavailable — retry below') : configuredNames.length ? configuredNames.join(', ') : (mode === 'managed' ? 'No hosted provider reported' : 'None yet')}</div>
-          <div style={{ marginTop: 2 }}>Voice: {keyStatus !== 'ready' ? 'Status not confirmed' : dg ? 'Deepgram key detected · test audio in Ready Room' : 'No Deepgram key detected'}</div>
-          <div>Blank fields keep existing keys. A detected key is not proof that a connection works. Test results apply only to this Settings visit.</div>
-        </div>
-      )}
-      {providerStatusError && (
-        <div role="alert" aria-live="assertive" style={{ display: 'flex', alignItems: 'center', gap: 10, color: T.danger, background: 'rgba(248,113,113,0.08)', border: '1px solid rgba(248,113,113,0.25)', borderRadius: T.rCtrl, padding: '9px 11px', fontSize: readableTextSize(11) }}>
-          <span style={{ flex: 1 }}>Could not refresh provider status: {providerStatusError}</span>
-          <button type="button" onClick={() => refresh().catch(error => setProviderStatusError(error?.message || 'Could not refresh provider status.'))}
-            style={{ background: 'transparent', border: `1px solid ${T.borderStrong}`, color: T.text1, borderRadius: 6, padding: '4px 8px', cursor: 'pointer' }}>Retry</button>
-        </div>
-      )}
+      {showStatus && mode === 'managed' && <ManagedAvailability style={card} />}
+      {providerStatusNotice}
 
       {mode === 'byok' && (<>
       {/* ── AI providers: routing summary, saved keys, one add box ── */}
@@ -471,7 +574,7 @@ export default function ApiKeysPanel({ onSaved, showStatus = false, onModeChange
             <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
               <button type="button" onClick={verifyAndOptimize} disabled={optimizing || statusLoading || !!providerStatusError}
                 aria-label="Verify saved AI keys and optimize automatic model selection"
-                style={{ alignSelf: 'flex-start', padding: '7px 11px', border: `1px solid ${T.accentFrom}`, borderRadius: T.rCtrl, background: T.accent, color: '#fff', fontFamily: T.font, fontSize: readableTextSize(11.5), fontWeight: 600, opacity: optimizing ? 0.6 : 1, cursor: optimizing ? 'wait' : 'pointer' }}>
+                style={{ alignSelf: 'flex-start', padding: '7px 11px', border: `1px solid ${T.accentFrom}`, borderRadius: T.rCtrl, background: T.accent, color: T.onAccent, fontFamily: T.font, fontSize: readableTextSize(11.5), fontWeight: 600, opacity: optimizing ? 0.6 : 1, cursor: optimizing ? 'wait' : 'pointer' }}>
                 {optimizing ? 'Verifying saved AI keys…' : 'Verify keys & optimize model'}
               </button>
               <div style={muted}>Checks available catalog models, then tests one selected model per saved AI key with blocking and full streaming requests. Each provider may charge for two small requests. Speed and quality are estimated, not benchmarked.</div>
@@ -481,47 +584,7 @@ export default function ApiKeysPanel({ onSaved, showStatus = false, onModeChange
         </div>
 
         <div style={{ height: 1, background: T.border }} />
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <label htmlFor="mm-add-api-key" style={{ fontSize: readableTextSize(12.5), fontWeight: 600, color: T.text1 }}>
-            {replacingProvider ? `Replace the ${replacingProvider.name} key` : 'Add API key'}
-          </label>
-          <input id="mm-add-api-key" ref={addInputRef} type="password" value={addKey} autoComplete="off" spellCheck={false}
-            placeholder={replacingProvider ? `Paste the new ${replacingProvider.name} key` : 'Paste a key — its format is checked on this computer'}
-            aria-describedby="mm-add-api-key-detect"
-            onChange={e => { setAddKey(e.target.value); setAddMsg('') }}
-            style={inp}
-            onFocus={e => e.target.style.borderColor = T.accentFrom}
-            onBlur={e => e.target.style.borderColor = T.border} />
-          <div id="mm-add-api-key-detect" role="status" aria-live="polite"
-            style={{ fontSize: readableTextSize(11), lineHeight: 1.4, color: detection.problem ? T.danger : T.text2 }}>
-            {addKey ? describeDetection(detection) : 'MockMate suggests the provider from the key format. The key is not sent anywhere to identify it.'}
-          </div>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            <label htmlFor="mm-add-api-key-provider" style={{ fontSize: readableTextSize(11.5), color: T.text2 }}>Provider</label>
-            <select id="mm-add-api-key-provider" value={addTarget} disabled={!!replacing}
-              onChange={e => setAddChoice(e.target.value)}
-              style={{ ...inp, width: 'auto', minWidth: 200, flex: '1 1 200px' }}>
-              <option value="">Choose the provider…</option>
-              {KEY_PROVIDERS.map(p => <option key={p.envKey} value={p.envKey}>{p.name}</option>)}
-            </select>
-            <button type="button" onClick={saveAddedKey} disabled={!canSaveAdded}
-              style={{ height: 36, padding: '0 14px', background: T.accent, color: '#fff', border: 'none', borderRadius: T.rCtrl, fontSize: readableTextSize(12), fontWeight: 600, fontFamily: T.font, cursor: canSaveAdded ? 'pointer' : 'not-allowed', opacity: canSaveAdded ? 1 : 0.5 }}>
-              {addSaving ? 'Saving…' : detectionMismatch ? `Save as ${targetProvider.name} anyway` : 'Save key'}
-            </button>
-            {replacing && <button type="button" onClick={cancelReplace} style={smallBtn(T.text2, T.border)}>Cancel</button>}
-          </div>
-          {detectionMismatch && (
-            <div role="alert" style={{ fontSize: readableTextSize(11), color: '#fbbf24', lineHeight: 1.4 }}>
-              This key looks like {detection.provider.name}, not {targetProvider.name}. A key only works with the provider that issued it.
-            </div>
-          )}
-          {targetProvider?.envKey === 'GEMINI_API_KEY' && <div style={muted}>{GEMINI_PRIVACY_NOTE}</div>}
-          {providerHelp?.note && (
-            <div style={muted}>{providerHelp.note}{providerHelp.link && <> <a href={providerHelp.link.href} target="_blank" rel="noopener noreferrer" style={{ color: T.accentFrom }}>{providerHelp.link.label}</a></>}</div>
-          )}
-          {addMsg && <div role={addMsg.startsWith('⚠') ? 'alert' : 'status'} style={{ fontSize: readableTextSize(11), fontWeight: 500, color: addMsg.startsWith('⚠') ? T.danger : T.success }}>{addMsg}</div>}
-          <div style={muted}>One AI key is enough. A key works only with the provider that issued it — a Claude key does not unlock Gemini — so add a second provider only if you want a backup. Deepgram (above) handles voice separately. Model choice is automatic; you do not need a key for each model.</div>
-        </div>
+        {addKeyFields}
       </div>
       </>)}
 
@@ -561,7 +624,7 @@ export default function ApiKeysPanel({ onSaved, showStatus = false, onModeChange
       {/* Save stays reachable while scrolling the key form. */}
       <div role="toolbar" aria-label="API key actions" style={{ position: 'sticky', bottom: 0, zIndex: 5, padding: '10px 0', background: T.surface1, borderTop: `1px solid ${T.border}`, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
         <button onClick={save} disabled={saving || !hasEdits}
-          style={{ minWidth: 160, maxWidth: '100%', minHeight: 56, height: 'auto', padding: '10px 18px', lineHeight: 1.3, background: hasEdits ? T.accent : T.surface2, color: hasEdits ? '#fff' : T.text3, border: 'none', borderRadius: T.rCtrl, fontSize: readableTextSize(13), fontWeight: 600, cursor: saving || !hasEdits ? 'default' : 'pointer', opacity: saving ? 0.6 : 1, fontFamily: T.font }}>
+          style={{ minWidth: 160, maxWidth: '100%', minHeight: 56, height: 'auto', padding: '10px 18px', lineHeight: 1.3, background: hasEdits ? T.accent : T.surface2, color: hasEdits ? T.onAccent : T.text3, border: 'none', borderRadius: T.rCtrl, fontSize: readableTextSize(13), fontWeight: 600, cursor: saving || !hasEdits ? 'default' : 'pointer', opacity: saving ? 0.6 : 1, fontFamily: T.font }}>
           {saving ? 'Saving…' : hasEdits ? 'Save key changes' : 'No unsaved key changes'}
         </button>
         {msg && <span role={msg.startsWith('⚠') ? 'alert' : 'status'} aria-live={msg.startsWith('⚠') ? 'assertive' : 'polite'} style={{ fontSize: readableTextSize(11), fontWeight: 500, color: msg.startsWith('⚠') ? T.danger : T.success }}>{msg}</span>}

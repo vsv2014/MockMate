@@ -4,6 +4,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { loadAblSpec, _resetAblCacheForTests } from './abl.js'
 import { currentAblPolicyStatus, listAblRevisions, applyAblRevision, rollbackAblRevision, previewAblRevision } from './ablRevisions.js'
+import { makePolicyReviewEvidence, makeReplayInput, makeReplayReport } from '../../shared/operationsReplay.js'
 const original = process.env.MOCKMATE_ABL_PATH
 const dirs = []
 afterEach(() => {
@@ -82,6 +83,74 @@ describe('versioned ABL policy governance', () => {
     expect(() => previewAblRevision(current)).toThrow(/secrets/)
     expect(() => previewAblRevision('{bad-json')).toThrow()
     expect(() => previewAblRevision('a'.repeat(129 * 1024))).toThrow(/128 KiB/)
+  })
+
+  it('flags changes in nested speech and telemetry capabilities for review', () => {
+    const current = structuredClone(loadAblSpec({ force: true }))
+    current.capabilities.speech.hotPath = 'streaming-proposal'
+    current.capabilities.telemetry.metrics.push('new_proposal_metric')
+    const review = previewAblRevision(current)
+    expect(review.changedPaths).toEqual(expect.arrayContaining(['capabilities.speech.hotPath', 'capabilities.telemetry.metrics']))
+    expect(review.requiresLiveRetest).toBe(true)
+    expect(review.requiresPrivacyReview).toBe(true)
+  })
+
+  it('preserves Live and privacy warnings after the preview path limit', () => {
+    delete process.env.MOCKMATE_ABL_PATH
+    const next = structuredClone(loadAblSpec({ force: true }))
+    for (let index = 0; index < 65; index++) {
+      next.capabilities.reasoning[`previewFixture${index}`] = true
+    }
+    next.capabilities.speech.hotPath += '-proposal'
+    next.capabilities.telemetry.metrics.push('new_proposal_metric')
+
+    const review = previewAblRevision(next)
+
+    expect(review.changedPaths).toHaveLength(60)
+    expect(review).toMatchObject({ changedPathsTruncated: true, requiresLiveRetest: true,
+      requiresPrivacyReview: true, risk: 'live_behavior' })
+  })
+
+  it('ignores object key order and reports a complete preview at exactly 60 changes', () => {
+    delete process.env.MOCKMATE_ABL_PATH
+    const next = structuredClone(loadAblSpec({ force: true }))
+    next.routing.reasoning = Object.fromEntries(Object.entries(next.routing.reasoning).reverse())
+    next.capabilities.telemetry = Object.fromEntries(Object.entries(next.capabilities.telemetry).reverse())
+    expect(previewAblRevision(next)).toMatchObject({ changed: false, changedPathsTruncated: false,
+      requiresLiveRetest: false, requiresPrivacyReview: false, risk: 'none' })
+
+    for (let index = 0; index < 60; index++) next.capabilities.reasoning[`previewFixture${index}`] = true
+    const review = previewAblRevision(next)
+    expect(review.changedPaths).toHaveLength(60)
+    expect(review.changedPathsTruncated).toBe(false)
+  })
+
+  it('archives matched replay evidence only after explicit approval and retains rollback', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mm-abl-evidence-')); dirs.push(dir)
+    const current = structuredClone(loadAblSpec({ force: true }))
+    const file = path.join(dir, 'current.json')
+    const before = JSON.stringify(current)
+    fs.writeFileSync(file, before)
+    process.env.MOCKMATE_ABL_PATH = file
+    const next = structuredClone(current)
+    next.routing.reasoning.interview = next.routing.reasoning.interview === 'fast' ? 'strong' : 'fast'
+    const preview = previewAblRevision(next)
+    const input = makeReplayInput({ route: '/api/analyze-screen', status: 'failed', mode: 'byok',
+      requestId: 'scr_123_abc', httpStatus: 429, code: 'VISION_RATE_LIMITED' })
+    const report = makeReplayReport({ input, result: { commit: 'a'.repeat(40), worktree: 'clean',
+      policyDigest: preview.proposedDigest, policySource: 'candidate', outcome: 'passed' } })
+    const reviewEvidence = makePolicyReviewEvidence(preview, report)
+    expect(() => applyAblRevision(next, { reviewEvidence })).toThrow(/does not match/)
+    const different = structuredClone(next)
+    different.capabilities.speech.hotPath = 'different-proposal'
+    expect(() => applyAblRevision(different, { expectedDigest: preview.currentDigest, reviewEvidence })).toThrow(/does not match/)
+    expect(fs.readFileSync(file, 'utf8')).toBe(before)
+    expect(listAblRevisions()).toEqual([])
+    const applied = applyAblRevision(next, { expectedDigest: preview.currentDigest, reviewEvidence })
+    expect(applied.reviewTraceId).toBe('scr_123_abc')
+    const archive = JSON.parse(fs.readFileSync(path.join(dir, '.abl-revisions', applied.previousRevision + '.json')))
+    expect(archive.appliedReviewEvidence).toEqual(reviewEvidence)
+    expect(rollbackAblRevision(applied.previousRevision, { expectedDigest: applied.revisionDigest }).revisionDigest).toBe(preview.currentDigest)
   })
 
   it('never modifies the bundled default without an explicit private ABL path', () => {

@@ -2,7 +2,7 @@
 // through here — token attachment, JSON handling, and 401 handling live in ONE place.
 import { sqliteEnabled, sqliteRequest } from '../lib/desktopSessionStore'
 import { diagnostic, createDiagnosticRequestId } from '../lib/diagnostics'
-import { setActiveAccountScope, clearActiveAccountScope, purgeScopedStorage } from '../lib/accountScope'
+import { activeAccountScope, setActiveAccountScope, clearActiveAccountScope, purgeScopedStorage } from '../lib/accountScope'
 
 const electronAuth = typeof window !== 'undefined' ? window.electronAPI?.auth : null
 const API_BASE =
@@ -13,11 +13,23 @@ const API_BASE =
 export const usesDeviceLocalAccounts = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/?$/i.test(API_BASE)
 
 let memToken = null
+let credentialRevision = 0
+let authenticationRevision = 0
+let managedVerification = null
 export async function getToken() {
   if (electronAuth) { try { return await electronAuth.getToken() } catch { return null } }
   return memToken
 }
-export async function setToken(token) {
+export async function getRequestCredential() {
+  const revision = credentialRevision
+  const token = await getToken()
+  if (revision !== credentialRevision) throw new ApiError('This request belongs to a previous session.', 401)
+  return { token, revision }
+}
+
+export async function setToken(token, expectedRevision = credentialRevision) {
+  if (expectedRevision !== credentialRevision) return false
+  const revision = ++credentialRevision
   if (electronAuth) {
     let result
     try { result = await electronAuth.setToken(token) }
@@ -31,33 +43,82 @@ export async function setToken(token) {
       diagnostic('auth', 'token_store_failed', { reason: result.error || 'unknown' }, 'error')
       throw new ApiError('MockMate could not securely save your session. Restart the app and try again.', 0)
     }
-    return
+  } else {
+    memToken = token
   }
-  memToken = token
+  return revision === credentialRevision
 }
-export async function clearToken() {
-  if (electronAuth) { try { await electronAuth.clearToken() } catch {} }
-  else memToken = null
+export async function clearToken(expectedRevision = credentialRevision, { requireRemoval = false } = {}) {
+  if (expectedRevision !== credentialRevision) return false
+  const revision = ++credentialRevision
+  if (electronAuth) {
+    let removed
+    try { removed = (await electronAuth.clearToken())?.ok !== false }
+    catch { removed = false }
+    if (!removed && revision === credentialRevision) {
+      diagnostic('auth', 'token_remove_failed', {}, 'error')
+      if (requireRemoval) throw new ApiError('Could not sign out on this device. Please try again.', 0)
+    }
+  } else memToken = null
+  return revision === credentialRevision
+}
+
+async function matchesRequestCredential({ token, revision }) {
+  return revision === credentialRevision && token === await getToken() && revision === credentialRevision
+}
+
+async function clearRequestCredential(revision, options) {
+  if (!await clearToken(revision, options) || credentialRevision !== revision + 1) return false
+  clearActiveAccountScope()
+  return true
 }
 
 let onUnauthorized = () => {}
 export function setUnauthorizedHandler(fn) { onUnauthorized = fn || (() => {}) }
-export async function handleUnauthorized(source = 'api') {
+async function handleUnauthorized(source, credential, canInvalidate = () => true) {
+  const matches = canInvalidate() && await matchesRequestCredential(credential)
+  if (!matches || !canInvalidate()) return false
+  const cleared = await clearRequestCredential(credential.revision)
+  if (!cleared || credentialRevision !== credential.revision + 1) return false
   diagnostic('auth', 'session_unauthorized', { source }, 'warn')
-  try { await clearToken() } catch {}
-  clearActiveAccountScope()
   try { onUnauthorized() } catch {}
+  return true
 }
 
-async function request(path, { method = 'GET', body, auth = false, timeoutMs = 15000 } = {}) {
+export async function verifyManagedAuthorization(credential, signal) {
+  if (!credential.token || credential.revision !== credentialRevision || signal?.aborted) return
+  if (managedVerification?.revision === credential.revision) {
+    managedVerification.signals.add(signal)
+    return
+  }
+  const check = { revision: credential.revision, signals: new Set([signal]) }
+  managedVerification = check
+  const timeout = AbortSignal.timeout(3000)
+  const canInvalidate = () => !timeout.aborted && [...check.signals].some(requestSignal => !requestSignal?.aborted)
+  // Provider authentication can also return 401. Only the account endpoint
+  // can invalidate the exact credential. Use only its HTTP status.
+  try {
+    const response = await fetch(`${API_BASE}/auth/me`, {
+      headers: { Authorization: `Bearer ${credential.token}`, 'X-MockMate-Request-Id': createDiagnosticRequestId('auth') },
+      signal: timeout,
+      redirect: 'error',
+    })
+    void response.body?.cancel().catch(() => {})
+    if (response.status === 401) await handleUnauthorized('/auth/me', credential, canInvalidate)
+  } catch {} finally {
+    if (managedVerification === check) managedVerification = null
+  }
+}
+
+async function request(path, { method = 'GET', body, auth = false, timeoutMs = 15000, credential, invalidateCredential = true } = {}) {
   const requestId = createDiagnosticRequestId('auth')
   const startedAt = performance.now()
   const headers = { 'X-MockMate-Request-Id': requestId }
   if (body !== undefined) headers['Content-Type'] = 'application/json'
-  let requestToken = null
   if (auth) {
-    requestToken = await getToken()
-    if (requestToken) headers.Authorization = `Bearer ${requestToken}`
+    credential ||= await getRequestCredential()
+    if (credential.revision !== credentialRevision) throw new ApiError('This request belongs to a previous session.', 401)
+    if (credential.token) headers.Authorization = `Bearer ${credential.token}`
   }
 
   let res
@@ -82,13 +143,13 @@ async function request(path, { method = 'GET', body, auth = false, timeoutMs = 1
     if (timer) clearTimeout(timer)
   }
 
-  if (res.status === 401 && auth) {
+  controller?.signal.throwIfAborted()
+  if (res.status === 401 && auth && invalidateCredential) {
     // A slow request sent with account A's token must never clear account B's
     // freshly authenticated session after a user switch.
-    if (requestToken !== await getToken()) {
+    if (!await handleUnauthorized(path, credential)) {
       throw new ApiError('This request belongs to a previous session.', 401)
     }
-    await handleUnauthorized(path)
     throw new ApiError('Your session expired. Please sign in again.', 401)
   }
 
@@ -108,6 +169,32 @@ export class ApiError extends Error {
 
 function rememberUser(user) { if (user?.id) setActiveAccountScope(user.id); return user }
 
+function startAuthentication(canCommit = () => true) {
+  const attempt = ++authenticationRevision
+  return () => attempt === authenticationRevision && canCommit()
+}
+
+function assertAuthenticationCurrent(isCurrent) {
+  if (!isCurrent()) throw new ApiError('This request belongs to a previous session.', 401)
+}
+
+async function finishAuthentication(data, isCurrent, withSession) {
+  assertAuthenticationCurrent(isCurrent)
+  // Verify the candidate credential before publishing it to Electron or changing scope.
+  // A rejected candidate cannot clear the currently stored account.
+  const session = withSession ? await request('/auth/me', {
+    auth: true, invalidateCredential: false, credential: { token: data.token, revision: credentialRevision },
+  }) : null
+  assertAuthenticationCurrent(isCurrent)
+  if (withSession && !session?.user) throw new ApiError('Authenticated session has no account identity', 0)
+
+  const writtenRevision = credentialRevision + 1
+  const saved = await setToken(data.token)
+  if (saved && !isCurrent()) await clearToken(writtenRevision)
+  assertAuthenticationCurrent(() => saved && isCurrent())
+  return withSession ? session : rememberUser(data.user)
+}
+
 export async function forgotPassword(email) { return request('/auth/forgot-password', { method: 'POST', body: { email } }) }
 /**
  * Signup response is an EXPLICIT UNION (round-5 review P1):
@@ -116,59 +203,86 @@ export async function forgotPassword(email) { return request('/auth/forgot-passw
  * Callers must branch on verificationRequired and must NEVER proceed into an
  * authenticated session on the verification branch.
  */
-export async function signup({ name, email, password }) {
+export async function signup({ name, email, password }, { canCommit, withSession = false } = {}) {
+  const isCurrent = startAuthentication(canCommit)
   const data = await request('/auth/signup', { method: 'POST', body: { name, email, password } })
+  assertAuthenticationCurrent(isCurrent)
   if (data?.verificationRequired || !data?.token) {
     if (!data?.verificationRequired) diagnostic('auth', 'signup_no_token_no_verification', {}, 'warn')
     return { verificationRequired: true, user: data?.user || null, emailDelivery: data?.emailDelivery || null }
   }
-  await setToken(data.token)
-  return { verificationRequired: false, user: rememberUser(data.user) }
+  const result = await finishAuthentication(data, isCurrent, withSession)
+  return withSession ? { verificationRequired: false, user: result.user, session: result }
+    : { verificationRequired: false, user: result }
 }
 export async function resendVerification(email) {
   return request('/auth/resend-verification', { method: 'POST', body: { email } })
 }
-export async function login({ email, password }) {
+export async function login({ email, password }, { canCommit, withSession = false } = {}) {
+  const isCurrent = startAuthentication(canCommit)
   const data = await request('/auth/login', { method: 'POST', body: { email, password } })
+  assertAuthenticationCurrent(isCurrent)
   if (!data?.token) throw new ApiError('Sign-in did not return a session. Please try again.', 0)
-  await setToken(data.token)
-  return rememberUser(data.user)
+  return finishAuthentication(data, isCurrent, withSession)
 }
 export async function fetchMe() {
   // AuthGate is responsible for applying the account scope only after it
   // confirms this async response still belongs to the active auth generation.
-  return request('/auth/me', { auth: true })
+  const credential = await getRequestCredential()
+  const account = await request('/auth/me', { auth: true, credential })
+  if (credential.revision !== credentialRevision) throw new ApiError('This request belongs to a previous session.', 401)
+  return account
 }
-export async function updateProfile(patch) { const { user } = await request('/me', { method: 'PATCH', body: patch, auth: true }); return rememberUser(user) }
+export async function updateProfile(patch) {
+  const credential = await getRequestCredential()
+  const { user } = await request('/me', { method: 'PATCH', body: patch, auth: true, credential })
+  if (credential.revision !== credentialRevision) throw new ApiError('This request belongs to a previous session.', 401)
+  return rememberUser(user)
+}
 export async function logout() {
-  try { await request('/auth/logout', { method: 'POST', auth: true }) } catch {}
-  await clearToken()
-  clearActiveAccountScope()
+  authenticationRevision += 1
+  const credential = await getRequestCredential().catch(() => null)
+  if (!credential) return false
+  // The server endpoint acknowledges device sign-out without revoking its JWT.
+  // Native removal determines success. The notification keeps the original bearer.
+  void request('/auth/logout', { method: 'POST', auth: true, credential }).catch(() => {})
+  return clearRequestCredential(credential.revision, { requireRemoval: true })
 }
 export async function deleteAccount() {
-  // Local deletion is acknowledged before credentials are removed. A local failure is explicit.
-  // Remove OS-encrypted connector credentials while this signed identity still
-  // exists. If the vault cannot be purged, do not orphan its tokens by deleting
-  // the account first. Older app builds without connector support skip this step.
-  if (typeof window !== 'undefined' && window.electronAPI?.connectors?.request) {
+  const scope = activeAccountScope()
+  const credential = await getRequestCredential()
+  const isCurrent = () => credential.revision === credentialRevision && scope === activeAccountScope()
+  const assertCurrent = () => {
+    if (!isCurrent()) throw new ApiError('This request belongs to a previous session.', 401)
+  }
+  assertCurrent()
+  // The connector vault is available only to accounts signed by the device-local service.
+  // For those accounts, delete the vault entry while its owner can still be authenticated.
+  if (usesDeviceLocalAccounts && typeof window !== 'undefined' && window.electronAPI?.connectors?.request) {
     const result = await window.electronAPI.connectors.request({ op: 'purge' })
     if (!result?.ok) throw new Error('Could not securely remove connected-account credentials. Account deletion was stopped: ' + (result?.error || 'vault unavailable'))
+    assertCurrent()
   }
-  if (await sqliteEnabled()) await sqliteRequest('purge')
-  await request('/me', { method: 'DELETE', auth: true, timeoutMs: 30000 })
-  // Blast-radius review fix: purge ALL account-scoped local data (documents,
-  // persisted vector cache with original text, PI events, playbooks, …) BEFORE
-  // dropping the scope identity.
-  try { purgeScopedStorage() } catch {}
-  await clearToken()
-  clearActiveAccountScope()
-  try { onUnauthorized() } catch {}
+  const hasSqlite = await sqliteEnabled()
+  assertCurrent()
+  if (hasSqlite) await sqliteRequest('purge', {}, scope)
+  assertCurrent()
+  await request('/me', { method: 'DELETE', auth: true, timeoutMs: 30000, credential })
+  // The account was deleted even if the user has since signed into another one.
+  purgeScopedStorage(scope)
+  if (isCurrent() && await clearToken(credential.revision)
+    && credentialRevision === credential.revision + 1 && scope === activeAccountScope()) {
+    clearActiveAccountScope()
+    try { onUnauthorized() } catch {}
+  }
   return true
 }
 export async function refreshSession() {
-  const { token } = await request('/auth/refresh', { method: 'POST', auth: true })
-  if (token) await setToken(token)
-  return token
+  const credential = await getRequestCredential()
+  const { token } = await request('/auth/refresh', { method: 'POST', auth: true, credential })
+  if (!token) return token
+  const matches = await matchesRequestCredential(credential)
+  return matches && await setToken(token, credential.revision) ? token : null
 }
 
 function openUrl(url) {

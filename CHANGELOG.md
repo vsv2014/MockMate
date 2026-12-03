@@ -1,5 +1,21 @@
 # Changelog
 
+## Changes after the published Windows preview
+
+On December 2, 2026, `main` was at `68869c6` and the most recent published preview was built from `c705c0d`. Changes on `main` since that preview include same-question Solo retries and grounded feedback, opt-in OpenRouter Free Models, terminal Live SSE handling, bounded model retries and vision repair, and Google OAuth-denial handling. [Compare the preview to `main`](https://github.com/vsv2014/MockMate/compare/c705c0d...68869c6)
+
+The local desktop review branch adds lifecycle fixes, renderer and API ownership changes, and duplicate-code cleanup. Its tests and outstanding physical acceptance are listed by revision. [PR review record](docs/PR_REVIEW_SEQUENCE_2026-12-02.md) · [Validation status](docs/evidence/VALIDATION_STATUS.md)
+
+## personal-v1.6.15-1 — 2026-11-11 (unsigned Windows preview)
+
+- Adds native connector browsing and approved-source sync improvements, plus ARCH policy proposal and operations review.
+- Improves provider key verification, efficient working-model selection and Ready Room streaming readiness checks.
+- Publishes the isolated Windows x64 BYOK installer, checksum and preview notice from `c705c0d`. Device acceptance is tracked separately. [Published preview](https://github.com/vsv2014/MockMate/releases/tag/personal-v1.6.15-1)
+
+## v1.6.14 — 2026-11-09 (unsigned Windows preview)
+
+- Adds configurable turn pacing, echo guard work, connector OAuth verification and links between approved professional outcomes and evidence. [Published preview](https://github.com/vsv2014/MockMate/releases/tag/v1.6.14)
+
 ## v1.6.13 — 2026-11-09 (unsigned Personal Preview · integration test build)
 
 - Restores explicit BYOK primary-provider selection for Live (Groq GPT-OSS 120B can be pinned) and displays real automatic routing in Settings. A saved key is not proof of provider readiness.
@@ -12,7 +28,7 @@
 **Limitations:** This is a local BYOK unsigned testing build, NOT a signed production release. No 90-minute real audio/LLM interview, physical Windows two-channel capture, meeting share-preview or production connector authorization has been certified. Future Smart Turn/VAD inference, full autonomous professional career graph and other roadmap integrations remain separate work; do not call them complete. Users should verify consent, microphone isolation, key billing and session storage on their own Windows machines.
 
 
-## v1.6.6 — 2026-10-13 (release candidate)
+## v1.6.6 — 2026-10-13 candidate, published 2026-11-09 (unsigned Windows preview)
 
 - Apply readable typography throughout desktop screens: body text 24–28px, supporting text at least 20px; enlarge controls, wrap Settings actions, correct sidebar/content CSS ownership, and expose viewport scrolling and wider resize handles. Make setup resizable and disable click-through upon returning to dashboard.
 - Double Live answer, question and control typography, including code (12→24px); main answer is 27px and full answer is 26px.
@@ -22,7 +38,7 @@
 - Disable automatic skipping for manual answer requests and retries; surface skipped responses as visible failures.
 - Keep Back/minimize/close/resize controls on session notes. Allow leaving report generation, abort abandoned evaluation requests and apply a 30-second evaluation timeout.
 
-Validation: production build and 845 tests pass. Packaged Windows resizing, collapse/drag transparency, display scaling and microphone behavior still need device validation. Claude 400 failures remain unresolved. No v1.6.6 tag or installer has been published.
+The original source candidate passed the production build and 845 tests. At that revision, physical resize, collapse/drag transparency, scaling and microphone checks remained open, as did reported Claude 400 responses. GitHub later published the unsigned installer and checksum from `4f80d22`. [Candidate notes](docs/RELEASE_NOTES_v1.6.6.md) · [Published v1.6.6 preview](https://github.com/vsv2014/MockMate/releases/tag/v1.6.6)
 
 ## v1.6.5 — 2026-10-13 (unsigned personal preview · v1.6.4 hotfix)
 
@@ -124,7 +140,7 @@ Published by `unsigned-public.yml` as an unsigned GitHub pre-release (Windows x6
 - physical Windows collapse, drag and resize checks
 - the Gate 0 session (`docs/EVALS.md`)
 
-## v1.6.2 — 2026-10-12 (signed public release candidate)
+## v1.6.2 — 2026-10-12 (unsigned personal preview)
 
 Published on 2026-10-12 only as an unsigned personal preview (GitHub pre-release). No signed v1.6.2 build was produced.
 
@@ -135,9 +151,11 @@ Published on 2026-10-12 only as an unsigned personal preview (GitHub pre-release
 - Fix collapsed badge minimum-size constraints and transparent backing, preserve drag/expand behavior, and provide consistent dashboard resizing and scrolling with sticky key-save actions.
 - Align desktop package and lockfile versions to 1.6.2. Require signing in the stable workflow and electron-builder; never fall back to an unsigned artifact under the stable v1.6.2 release.
 
-This is prepared source, not proof of a published or physically verified installer. The matching immutable tag/public release must follow CI, trusted Authenticode validation and packaged smoke. No v1.6.2 installer is claimed until its workflow succeeds.
+The published preview includes an unsigned installer and checksum. Physical acceptance is recorded separately. [Published v1.6.2 preview](https://github.com/vsv2014/MockMate/releases/tag/v1.6.2) · [Validation history](docs/evidence/VALIDATION_STATUS.md)
 
 ## v1.6.1 — 2026-10-11 (unsigned delivery correction)
+
+These bullets describe the workflow at that revision. The current signed and unsigned workflows are documented in the release guide. [Current release channels](docs/RELEASE.md)
 
 - Make the Windows release workflow choose one of two explicit modes: trusted signed stable release when all three signing settings exist, or an isolated unsigned BYOK-only pre-release when all three are absent. A partial signing configuration still fails closed.
 - Keep unsigned installs separate from stable MockMate by using the Personal Preview app ID, executable, shortcuts, and user-data identity.
@@ -149,7 +167,7 @@ This is prepared source, not proof of a published or physically verified install
 
 ## v1.6.0 — 2026-10-11 (source release; no Windows installer assets)
 
-PR #85 was merged and tag/release `v1.6.0` was created from commit `15133530c827d684941b27cf5160789026069f27`. Its Windows workflow stopped at the mandatory signing-settings gate because no Authenticode certificate was configured, so the release contains no installer assets. The latest usable signed Windows installer remains v1.5.3. Full feature notes: [`docs/RELEASE_NOTES_v1.6.0.md`](docs/RELEASE_NOTES_v1.6.0.md).
+PR #85 was merged and tag/release `v1.6.0` was created from commit `15133530c827d684941b27cf5160789026069f27`. Its Windows workflow stopped at the mandatory signing-settings gate because no Authenticode certificate was configured, so the release contains no installer assets. The documented upgrade baseline for that cycle was v1.5.3. [v1.6.0 feature notes](docs/RELEASE_NOTES_v1.6.0.md)
 
 ### Interview preparation workspace
 - Add Home, Interview Kits, and Ready Room screens to the desktop shell, including Kit creation/editing, active-Kit selection, and Ready Room handoffs.

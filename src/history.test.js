@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { clearSoloDraft, loadSessions, loadSoloDraft, saveSession, saveSoloDraft, replaceSavedEvaluationAsync } from './history.js'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { clearSoloDraft, deleteSession, deleteSessionAsync, getSessionAsync, loadSessions, loadSessionsAsync, loadSoloDraft, saveSession, saveSoloDraft, replaceSavedEvaluationAsync } from './history.js'
 
 const store = new Map()
 vi.stubGlobal('localStorage', {
@@ -150,5 +150,144 @@ describe('session history persistence', () => {
     const result = saveSession({ report: { overallScore: 90 }, transcript: [{ text: 'new' }] })
     localStorage.setItem = original
     expect(result).toBeNull()
+  })
+})
+
+describe('legacy History deletion (SQLite override)', () => {
+  const originalWindow = globalThis.window
+  const key = 'mm-sessions::guest'
+  const backup = 'mm-sessions-corrupt-backup-v1::guest'
+  const request = vi.fn(async () => ({ enabled: false }))
+
+  beforeEach(() => {
+    store.clear()
+    request.mockClear()
+    globalThis.window = { electronAPI: { sessionStore: { request } } }
+  })
+  afterEach(() => { globalThis.window = originalWindow })
+
+  it.each([
+    ['throws', () => { throw new Error('quota') }],
+    ['drops the write', () => {}],
+  ])('reports a legacy deletion failure when storage %s', async (_, failWrite) => {
+    const raw = JSON.stringify([{ id: 'remove-session', ts: Date.now() }])
+    store.set(key, raw)
+    const original = localStorage.setItem
+    localStorage.setItem = (storageKey, value) => storageKey === key ? failWrite() : original(storageKey, value)
+    try {
+      await expect(deleteSessionAsync('remove-session')).rejects.toThrow(/write failed|could not be verified/)
+      expect(store.get(key)).toBe(raw)
+    } finally { localStorage.setItem = original }
+  })
+
+  it('acknowledges a legacy deletion after persisting the other rows', async () => {
+    const keep = { id: 'keep-session', ts: Date.now() }
+    const remove = { id: 'remove-session', ts: Date.now() }
+    store.set(key, JSON.stringify([keep, remove]))
+    await expect(deleteSessionAsync(remove.id)).resolves.toBeUndefined()
+    expect(JSON.parse(store.get(key))).toEqual([keep])
+    expect(request).toHaveBeenCalledExactlyOnceWith({ op: 'status' })
+  })
+
+  it('leaves malformed legacy history intact when the backup write is dropped', async () => {
+    const raw = '{"incomplete":'
+    store.set(key, raw)
+    const original = localStorage.setItem
+    localStorage.setItem = (storageKey, value) => {
+      if (storageKey !== backup) original(storageKey, value)
+    }
+    try {
+      await expect(deleteSessionAsync('remove-session')).rejects.toThrow(/could not be backed up/)
+      expect(store.get(key)).toBe(raw)
+      expect(store.has(backup)).toBe(false)
+    } finally { localStorage.setItem = original }
+  })
+
+  it('keeps the original malformed bytes in the scoped backup after deletion', async () => {
+    const raw = '{"incomplete":'
+    store.set(key, raw)
+    await expect(deleteSessionAsync('remove-session')).resolves.toBeUndefined()
+    expect(store.get(key)).toBe('[]')
+    expect(store.get(backup)).toBe(raw)
+  })
+
+  it('keeps the synchronous legacy deletion API best-effort', () => {
+    const raw = JSON.stringify([{ id: 'remove-session', ts: Date.now() }])
+    store.set(key, raw)
+    const original = localStorage.setItem
+    localStorage.setItem = () => { throw new Error('quota') }
+    try {
+      expect(deleteSession('remove-session')).toBeUndefined()
+      expect(store.get(key)).toBe(raw)
+    } finally { localStorage.setItem = original }
+  })
+})
+
+describe('desktop history migration', () => {
+  const originalWindow = globalThis.window
+  const originalSessionStorage = globalThis.sessionStorage
+
+  afterEach(() => {
+    globalThis.window = originalWindow
+    globalThis.sessionStorage = originalSessionStorage
+  })
+
+  function desktopHistory(scope, importError) {
+    const row = { id: 'legacy-run', ts: Date.now(), report: { summary: 'Saved interview' } }
+    const original = JSON.stringify([row])
+    store.set(`mm-sessions::${scope}`, original)
+    globalThis.sessionStorage = { getItem: () => scope }
+    const sessions = new Map()
+    const request = vi.fn(async ({ op, runId, raw }) => {
+      switch (op) {
+        case 'status': return { ok: true, enabled: true }
+        case 'list': return { ok: true, value: { sessions: [...sessions.values()], total: sessions.size } }
+        case 'get': return { ok: true, value: sessions.get(runId) ?? null }
+        case 'delete':
+          sessions.delete(runId)
+          return { ok: true }
+        case 'import':
+          if (importError) return { ok: false, code: importError }
+          for (const row of JSON.parse(raw)) sessions.set(row.id, row)
+          return { ok: true, value: { verified: true } }
+      }
+    })
+    globalThis.window = { electronAPI: { sessionStore: { request } } }
+    return { row, original, request }
+  }
+
+  it('keeps an already imported and deleted session closed while preserving original migration bytes', async () => {
+    const { row, original } = desktopHistory('deleted-archive')
+    expect((await loadSessionsAsync()).sessions).toEqual([row])
+    await deleteSessionAsync(row.id)
+
+    expect(await getSessionAsync(row.id)).toBeNull()
+    expect(await getSessionAsync(row.id, { legacyReadOnly: true })).toBeNull()
+    expect(store.get('mm-sessions::deleted-archive')).toBe(original)
+  })
+
+  it('opens original history as read-only only when the user chooses the failed-migration listing', async () => {
+    const { row } = desktopHistory('read-only-archive', 'legacy_id_invalid_or_duplicate')
+    const listing = await loadSessionsAsync()
+    expect(listing.sessions).toEqual([{ ...row, legacyReadOnly: true }])
+
+    expect(await getSessionAsync(row.id)).toBeNull()
+    expect(await getSessionAsync(row.id, { legacyReadOnly: true })).toEqual({ ...row, legacyReadOnly: true })
+  })
+
+  it('does not show stale local rows when an earlier SQLite import already exists', async () => {
+    const { row } = desktopHistory('changed-archive', 'legacy_source_changed')
+    expect((await loadSessionsAsync()).sessions).toEqual([])
+    expect(await getSessionAsync(row.id, { legacyReadOnly: true })).toBeNull()
+  })
+
+  it('does not delete in a different account after the SQLite availability check', async () => {
+    const { request, row } = desktopHistory('deleting-account')
+    request.mockImplementationOnce(async () => {
+      globalThis.sessionStorage = { getItem: () => 'replacement-account' }
+      return { ok: true, enabled: true }
+    })
+    await expect(deleteSessionAsync(row.id)).rejects.toThrow('account_changed')
+    expect(request).toHaveBeenCalledExactlyOnceWith({ op: 'status' })
   })
 })

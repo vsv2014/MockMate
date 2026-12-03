@@ -54,6 +54,8 @@ jobs:
           grep -Fxq '/server-entry.cjs' /tmp/mockmate-asar.txt
           grep -Fxq '/backend/server-entry.cjs' /tmp/mockmate-asar.txt
           grep -Fxq '/api/_lib/core.js' /tmp/mockmate-asar.txt
+      - name: Smoke packaged Mongo-mode routes
+        run: node scripts/packaged-mongo-routes-smoke.mjs release/linux-unpacked/mockmate release/linux-unpacked/resources/app.asar
 
   # Windows validates both the runtime directory and the NSIS package we actually ship.
   # The unpacked executable is launched and both local services are probed so ASAR,
@@ -86,6 +88,8 @@ jobs:
       - name: Smoke packaged Windows runtime
         shell: pwsh
         run: ./scripts/windows-packaged-smoke.ps1
+      - name: Smoke packaged Mongo-mode routes
+        run: node scripts/packaged-mongo-routes-smoke.mjs release/win-unpacked/MockMate.exe release/win-unpacked/resources/app.asar
       - name: Verify Windows validation artifacts and record baselines
         shell: pwsh
         run: |

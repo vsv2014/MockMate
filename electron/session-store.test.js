@@ -59,6 +59,23 @@ describe('transactional encrypted desktop sessions', () => {
     expect(() => store.append('guest','one',[])).toThrow('capture_already_finalized')
     store.purge('guest'); expect(store.list('guest').total).toBe(0); expect(store.list('other').total).toBe(1)
   })
+  it('updates an eligible evaluation once and preserves the current transcript and setup', () => {
+    const transcript = [{ role: 'candidate', text: 'Updated practice answer' }]
+    const captured = { ...entry, mode: 'live', captureStatus: 'captured', evaluationStatus: 'failed',
+      transcript, kitSnapshot: { name: 'Synthetic Kit' } }
+    const report = { overallScore: 82, verdict: 'Strong practice result' }
+    store.save('guest', captured)
+
+    expect(() => store.replaceEvaluation('guest', captured.id, report, [{ role: 'candidate', text: 'Old answer' }]))
+      .toThrow('transcript_changed')
+    expect(store.get('guest', captured.id)).toEqual(captured)
+    expect(store.replaceEvaluation('guest', captured.id, report, transcript)).toMatchObject({
+      id: captured.id, ts: captured.ts, score: 82, report, transcript, kitSnapshot: captured.kitSnapshot,
+    })
+    expect(() => store.replaceEvaluation('guest', captured.id, { overallScore: 90 }, transcript))
+      .toThrow('evaluation_not_eligible')
+    expect(store.get('guest', captured.id).score).toBe(82)
+  })
   it('reports physical disk capacity failure and keeps the previous committed row', () => {
     store.save('guest',entry)
     const pages=store.db.prepare('PRAGMA page_count').get().page_count
@@ -87,10 +104,13 @@ describe('desktop persistence selection', () => {
     const start=main.indexOf("ipcMain.handle('session-store'")
     const source=main.slice(start,main.indexOf("ipcMain.handle('auth-get-token'",start))
     const mainFrame={},webContents={mainFrame}
-    const scope={ mainWindow:{webContents},process:{env:{}},ipcMain:{handle(_name,fn){this.handler=fn}} }
+    const scope={ mainWindow:{webContents},process:{env:{}},Buffer,
+      sessionStoreBridge:{ request: payload => payload },ipcMain:{handle(_name,fn){this.handler=fn}} }
     vm.runInNewContext(source,scope)
     const event={sender:webContents,senderFrame:mainFrame}
     expect(await scope.ipcMain.handler(event,{op:'status'})).toEqual({enabled:true})
+    const retry={op:'replace-evaluation',scope:'guest',runId:'one',report:{overallScore:80},expectedTranscript:[]}
+    expect(await scope.ipcMain.handler(event,retry)).toEqual({enabled:true,ok:true,value:retry})
     scope.process.env.MOCKMATE_SQLITE_PILOT='0'
     expect(await scope.ipcMain.handler(event,{op:'status'})).toEqual({enabled:false})
     expect(await scope.ipcMain.handler({sender:webContents,senderFrame:{}},{op:'status'})).toEqual({ok:false,code:'untrusted_sender'})
