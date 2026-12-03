@@ -241,6 +241,21 @@ describe('TEST D — Tell me about... hardest incident', () => {
 })
 
 describe('TEST E/F — speaker separation', () => {
+  it.each([
+    ['Actually, I would choose Postgres.', { isCandidate: true }],
+    ['Show me the code.', { speakerRole: 'candidate' }],
+    ['How would I design Redis? Actually, how would I handle failover?', { diarizationLocked: true, speaker: 1, interviewerSpeaker: 0 }],
+  ])('keeps candidate speech out of interviewer correction controls (%s)', (text, meta) => {
+    const onRevision = vi.fn()
+    const onRefinement = vi.fn()
+    const { ctrl, buffer, committed } = makeCapture({ hadPrior: true, onRevision, onRefinement })
+    ctrl.ingest({ text, meta, isFinal: true })
+    expect(onRevision).not.toHaveBeenCalled()
+    expect(onRefinement).not.toHaveBeenCalled()
+    expect(committed).toHaveLength(0)
+    expect(buffer.recentFragments().at(-1)).toMatchObject({ speaker: 'candidate', text })
+  })
+
   it('never merges candidate into interviewer question', () => {
     const { ctrl, committed, advance, rejected } = makeCapture()
     ctrl.ingest({ text: 'How would you design Redis caching?', isFinal: true, meta: { speakerRole: 'interviewer' } })

@@ -144,7 +144,7 @@ export function isThinkingModel(providerId, model) {
 export function modelDisplayName(model) {
   const id = String(model || '').trim()
   if (!id) return ''
-  const record = Object.values(MODEL_CATALOG).find(r => r.defaultModel === id
+  const record = Object.values(MODEL_CATALOG).find(r => (r.envKey !== 'OPENROUTER_API_KEY' && r.defaultModel === id)
     || (r.envKey === 'ANTHROPIC_API_KEY' && withoutAnthropicDate(r.defaultModel) === withoutAnthropicDate(id)))
   if (record) return record.label.replace(/^OpenAI · /, '').replace(/\s*\([^)]*\)\s*$/, '')
   const claude = withoutAnthropicDate(id).match(/^claude-([a-z]+)-(\d+)(?:-(\d+))?$/i)

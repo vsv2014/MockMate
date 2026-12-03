@@ -7,7 +7,7 @@ const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
 const lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'))
 
 const expected = {
-  electron: '44.5.1',
+  electron: '44.12.0',
   'electron-builder': '26.17.0',
   'electron-updater': '6.8.10',
 }

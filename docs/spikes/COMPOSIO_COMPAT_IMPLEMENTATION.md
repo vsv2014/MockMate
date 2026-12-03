@@ -1,8 +1,8 @@
-# Connector compatibility — evidence ledger (implementation started)
+# Connector compatibility spike — historical evidence
 
 **Baseline:** MockMate main commit 42034a280bc72f00833c7c31e1bd61091fea6503.
 
-This branch implements ONLY inert source-preview normalization and tests at `spikes/composio-compat/`.
+This ledger records inert source-preview normalization and tests at the stated baseline. Use the [spike README](../../spikes/composio-compat/README.md) for runnable code and the [native connector guide](../TRACK_B_CONNECTED_ACCOUNTS_OAUTH.md) for the desktop product.
 
 | Gate | Status | Evidence |
 |---|---|---|

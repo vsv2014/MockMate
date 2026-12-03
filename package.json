@@ -29,6 +29,7 @@
     "vite": "vite",
     "test": "vitest run",
     "test:watch": "vitest",
+    "eval:operations": "node scripts/operations-replay.mjs",
     "check:dry-run": "node scripts/check-dry-run-evidence.mjs",
     "soak": "node scripts/soak-metrics.mjs",
     "mobile:start": "npm --prefix mobile start",
@@ -172,9 +173,12 @@
     "jspdf": "^4.2.1",
     "livekit-client": "^2.22.3",
     "livekit-server-sdk": "^2.19.1",
+    "mammoth": "1.13.0",
     "mermaid": "^12.2.0",
     "mongoose": "^8.24.8",
+    "multer": "2.5.0",
     "openai": "^6.49.0",
+    "pdf-parse": "2.4.5",
     "pdfjs-dist": "^4.10.38",
     "react": "19.3.0",
     "react-dom": "19.3.0",
@@ -184,14 +188,17 @@
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-react": "6.1.1",
     "concurrently": "10.0.5",
-    "electron": "44.5.1",
+    "electron": "44.12.0",
     "electron-builder": "26.17.0",
     "tailwindcss": "^4.3.3",
-    "vite": "8.3.2",
+    "vite": "8.4.1",
     "vitest": "5.0.3",
     "wait-on": "9.5.1"
   },
   "overrides": {
+    "mammoth": {
+      "argparse": "3.0.2"
+    },
     "proxy-addr": "2.0.8",
     "shell-quote": "1.12.0"
   }

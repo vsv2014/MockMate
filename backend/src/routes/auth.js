@@ -15,7 +15,7 @@ const VERIFY_TTL_MS = 24 * 60 * 60 * 1000
 const GOOGLE_STATE_TTL_MS = 10 * 60 * 1000
 const PASSWORD_MAX_BYTES = 72
 const sha256 = s => crypto.createHash('sha256').update(String(s)).digest('hex')
-const requireEmailVerification = () => ['1', 'true', 'yes', 'on'].includes(String(process.env.REQUIRE_EMAIL_VERIFICATION || '').trim().toLowerCase())
+const requireEmailVerification = () => envFlag('REQUIRE_EMAIL_VERIFICATION')
 const passwordError = password => {
   if (!password || password.length < 8) return 'Password must be at least 8 characters'
   if (Buffer.byteLength(String(password), 'utf8') > PASSWORD_MAX_BYTES) return 'Password is too long. Use 72 UTF-8 bytes or fewer.'

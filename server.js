@@ -79,7 +79,7 @@ app.use(express.json({ limit: '2mb' }))
 app.use('/api', rateLimit({ windowMs: 60_000, limit: 120, standardHeaders: true, legacyHeaders: false }))
 
 const report = e => { if (process.env.SENTRY_DSN && (!e?.status || e.status >= 500)) Sentry.captureException(e) }
-registerApiRoutes(app, { report, reasoningPolicy, enableLocalProviderTest: true })
+registerApiRoutes(app, { report, reasoningPolicy, enableLocalProviderTest: true, enableLifecycleDiagnostics: true })
 
 // Local, non-secret readiness identity for Electron's owned-process probe.
 // Matching the OS PID prevents a different process on the port from impersonating our child.

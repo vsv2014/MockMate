@@ -15,12 +15,12 @@ const jsonAnswer = () => new Response(JSON.stringify({
   choices: [{ index: 0, message: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }],
 }), { status: 200, headers: { 'Content-Type': 'application/json' } })
 
-function streamingAnswer(model = 'test-model') {
+function streamingAnswer(model = 'test-model', { finishReason = null, done = true } = {}) {
   const event = {
     id: 'chatcmpl-test', object: 'chat.completion.chunk', created: 1, model,
-    choices: [{ index: 0, delta: { content: 'OK' }, finish_reason: null }],
+    choices: [{ index: 0, delta: { content: 'OK' }, finish_reason: finishReason }],
   }
-  return new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`, {
+  return new Response(`data: ${JSON.stringify(event)}\n\n${done ? 'data: [DONE]\n\n' : ''}`, {
     status: 200, headers: { 'Content-Type': 'text/event-stream' },
   })
 }
@@ -321,6 +321,32 @@ describe('managed text routing', () => {
 })
 
 describe('readiness requires complete provider answers', () => {
+  it('does not verify a provider that emits answer text and closes without a terminal signal', async () => {
+    process.env.GROQ_API_KEY = 'unit-test-groq'
+    const fetchMock = vi.fn(async (_url, options) => {
+      const request = JSON.parse(options.body)
+      return request.stream ? streamingAnswer(request.model, { done: false }) : jsonAnswer()
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(testProviderConnection('groq')).rejects.toThrow()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(_getProviderHealthForTests().verifiedRoutes).toEqual({})
+    expect(_getProviderHealthForTests().lastWorkingTextProvider).toBeNull()
+  })
+
+  it('accepts a stream that ends with a stop finish reason without a DONE frame', async () => {
+    process.env.GROQ_API_KEY = 'unit-test-groq'
+    const fetchMock = vi.fn(async (_url, options) => {
+      const request = JSON.parse(options.body)
+      return request.stream ? streamingAnswer(request.model, { finishReason: 'stop', done: false }) : jsonAnswer()
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(testProviderConnection('groq')).resolves.toMatchObject({ ok: true, checked: ['blocking', 'streaming'] })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
   it.each([
     ['blocking', 'length'], ['streaming', 'length'],
     ['blocking', 'content_filter'], ['streaming', 'content_filter'],

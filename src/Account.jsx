@@ -37,8 +37,10 @@ export default function Account({ auth, onManageKeys }) {
 
   async function signOut() {
     if (!window.confirm(isGuest ? 'Leave guest session and return to sign-in?' : 'Sign out of MockMate?')) return
-    setSigningOut(true)
-    try { await auth?.logout?.() } catch { setSigningOut(false) }
+    setSigningOut(true); setAccountMsg('')
+    try { await auth?.logout?.() }
+    catch (error) { setAccountMsg(error?.message || 'Could not sign out on this device. Please try again.') }
+    finally { setSigningOut(false) }
   }
 
   async function removeAccount() {

@@ -1,11 +1,12 @@
-import { readableTextSize } from './lib/typography.js'
+import { workspaceTextSize } from './lib/typography.js'
 import React, { useEffect, useRef, useState } from 'react'
-import { T } from './auth/tokens'
+import { workspaceTheme as T } from './auth/tokens'
 import { scoreColor } from './lib/ui'
 import { feedbackToText, transcriptToText } from './history'
 import { CopyBtn as SharedCopyBtn } from './lib/secondaryUi'
 
 import { apiFetch } from './lib/apiClient'
+import './solo-layout.css'
 
 function Ring({ value, size = 128 }) {
   const pct = Math.max(0, Math.min(100, value))
@@ -20,7 +21,7 @@ function Ring({ value, size = 128 }) {
       <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', textAlign: 'center' }}>
         <div>
           <div style={{ fontSize: size * 0.28, fontWeight: 600, color: T.text1, lineHeight: 1 }}>{(pct / 10).toFixed(1)}</div>
-          <div style={{ fontSize: readableTextSize(11), color: T.text3, marginTop: 3 }}>/ 10</div>
+          <div style={{ fontSize: workspaceTextSize(11), color: T.text3, marginTop: 3 }}>/ 10</div>
         </div>
       </div>
     </div>
@@ -31,8 +32,17 @@ function CopyBtn({ text, label }) {
   return <SharedCopyBtn text={text} label={label} variant="button" />
 }
 
-const panel = { background: T.surface1, border: `1px solid ${T.border}`, borderRadius: T.rCard, padding: '18px 20px' }
-const h2 = { fontSize: readableTextSize(13), fontWeight: 600, color: T.text2, letterSpacing: '0.03em', marginBottom: 12 }
+const panel = { background: T.surface1, border: `1px solid ${T.border}`, borderRadius: T.rCard, padding: '14px 16px', minWidth: 0 }
+const h2 = { margin: '0 0 10px', fontSize: workspaceTextSize(14), fontWeight: 600, color: T.text1 }
+
+function FeedbackHeader({ title, onAgain, actionLabel }) {
+  return (
+    <header className="mm-solo-feedback-header">
+      <h1 style={{ margin: 0, fontSize: workspaceTextSize(24), fontWeight: 600, color: T.text1 }}>{title}</h1>
+      <button type="button" onClick={onAgain} style={{ minHeight: 44, padding: '0 16px', background: T.accent, color: T.onAccent, border: 'none', borderRadius: T.rCtrl, fontSize: workspaceTextSize(13), fontWeight: 600, cursor: 'pointer', fontFamily: T.font }}>{actionLabel}</button>
+    </header>
+  )
+}
 
 // Pair the transcript into Question → Answer items for the timeline.
 function pairs(transcript) {
@@ -59,20 +69,19 @@ export default function SoloFeedback({ report, onAgain, transcript = [], allowRe
   if (!report || report.error) {
     const qa = pairs(transcript)
     return (
-      <div style={{ maxWidth: 720, margin: '0 auto', fontFamily: T.font, display: 'flex', flexDirection: 'column', gap: 14 }}>
-        <div style={{ fontSize: readableTextSize(22), fontWeight: 600, color: T.text1 }}>Scoring unavailable</div>
-        <div role="alert" style={{ ...panel, borderColor: 'rgba(248,113,113,0.35)', background: 'rgba(248,113,113,0.08)', color: '#fca5a5', fontSize: readableTextSize(13), lineHeight: 1.5 }}>
+      <div className="mm-solo-feedback" style={{ maxWidth: 720, fontFamily: T.font }}>
+        <FeedbackHeader title="Scoring unavailable" onAgain={onAgain} actionLabel={onAgainLabel} />
+        <div role="alert" style={{ ...panel, borderColor: 'rgba(248,113,113,0.35)', background: 'rgba(248,113,113,0.08)', color: '#fca5a5', fontSize: workspaceTextSize(13), lineHeight: 1.5 }}>
           <div style={{ fontWeight: 600, marginBottom: 6 }}>{report?._storageWarning ? 'Evaluation and local save need attention' : 'Session saved — evaluation failed'}</div>
           <div>{report?.error || 'The session ended without enough answers to score.'}</div>
-          <div style={{ marginTop: 8, color: '#fda4af', fontSize: readableTextSize(12) }}>{report?._storageWarning || 'Your transcript is kept in Sessions. You can practice again when ready.'}</div>
+          <div style={{ marginTop: 8, color: '#fda4af', fontSize: workspaceTextSize(12) }}>{report?._storageWarning || 'Your transcript is kept in Sessions. You can practice again when ready.'}</div>
         </div>
         {qa.length > 0 && (
           <div style={panel}>
-            <div style={h2}>WHAT YOU PRACTICED</div>
-            <div style={{ fontSize: readableTextSize(12.5), color: T.text2 }}>{qa.length} question{qa.length === 1 ? '' : 's'} · transcript kept locally</div>
+            <h2 style={h2}>What you practiced</h2>
+            <div style={{ fontSize: workspaceTextSize(12.5), color: T.text2 }}>{qa.length} question{qa.length === 1 ? '' : 's'} · transcript kept locally</div>
           </div>
         )}
-        <button onClick={onAgain} style={{ alignSelf: 'flex-start', height: 44, padding: '0 22px', background: T.accent, color: '#fff', border: 'none', borderRadius: T.rCtrl, fontSize: readableTextSize(14), fontWeight: 600, cursor: 'pointer', fontFamily: T.font }}>← {onAgainLabel}</button>
       </div>
     )
   }
@@ -92,14 +101,11 @@ export default function SoloFeedback({ report, onAgain, transcript = [], allowRe
   const mostlyTyped = answered.length > 0 && typedN >= spokenN
 
   return (
-    <div style={{ maxWidth: 900, margin: '0 auto', fontFamily: T.font, display: 'flex', flexDirection: 'column', gap: 16, paddingBottom: 24 }}>
-      <div>
-        <div style={{ fontSize: readableTextSize(22), fontWeight: 600, color: T.text1 }}>Your feedback</div>
-        <div style={{ fontSize: readableTextSize(13), color: T.text2, marginTop: 3 }}>Honest, specific notes to help you improve — not a verdict on you.</div>
-      </div>
+    <div className="mm-solo-feedback" style={{ fontFamily: T.font }}>
+      <FeedbackHeader title="Your feedback" onAgain={onAgain} actionLabel={onAgainLabel} />
 
       {report._storageWarning && (
-        <div role="alert" style={{ ...panel, borderColor: 'rgba(245,158,11,0.4)', background: 'rgba(245,158,11,0.08)', color: '#fbbf24', fontSize: readableTextSize(12.5), lineHeight: 1.5 }}>
+        <div role="alert" style={{ ...panel, borderColor: 'rgba(245,158,11,0.4)', background: 'rgba(245,158,11,0.08)', color: '#fbbf24', fontSize: workspaceTextSize(12.5), lineHeight: 1.5 }}>
           {report._storageWarning}
         </div>
       )}
@@ -119,13 +125,13 @@ export default function SoloFeedback({ report, onAgain, transcript = [], allowRe
       {retryItem && <AnswerRetry key={retryIndex} item={retryItem} provider={retryProvider} onClose={() => setRetryIndex(null)} />}
 
       {/* Overall + summary */}
-      <div style={{ ...panel, display: 'flex', alignItems: 'center', gap: 24, flexWrap: 'wrap' }}>
+      <div style={{ ...panel, display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
         {pct != null && <Ring value={pct} />}
-        <div style={{ flex: 1, minWidth: 240 }}>
-          {report.verdict && <div style={{ fontSize: readableTextSize(16), fontWeight: 600, color: T.text1, marginBottom: 6 }}>{report.verdict}</div>}
-          {report.summary && <div style={{ fontSize: readableTextSize(13.5), color: T.text2, lineHeight: 1.6 }}>{report.summary}</div>}
+        <div style={{ flex: '1 1 190px', minWidth: 0 }}>
+          {report.verdict && <div style={{ fontSize: workspaceTextSize(16), fontWeight: 600, color: T.text1, marginBottom: 6 }}>{report.verdict}</div>}
+          {report.summary && <div style={{ fontSize: workspaceTextSize(13.5), color: T.text2, lineHeight: 1.6 }}>{report.summary}</div>}
           {answered.length > 0 && (
-            <div style={{ fontSize: readableTextSize(12), color: T.text3, marginTop: 8 }}>
+            <div style={{ fontSize: workspaceTextSize(12), color: T.text3, marginTop: 8 }}>
               Answers: {spokenN} spoken · {typedN} typed
             </div>
           )}
@@ -135,8 +141,8 @@ export default function SoloFeedback({ report, onAgain, transcript = [], allowRe
       {/* Score breakdown */}
       {report.dimensions?.length > 0 && (
         <div style={panel}>
-          <div style={h2}>SCORE BREAKDOWN</div>
-          <div style={{ fontSize: readableTextSize(11.5), color: T.text3, marginBottom: 12, lineHeight: 1.4 }}>
+          <h2 style={h2}>Score breakdown</h2>
+          <div style={{ fontSize: workspaceTextSize(11.5), color: T.text3, marginBottom: 12, lineHeight: 1.4 }}>
             Overall above is out of 10. Each dimension below is scored out of 5.
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -144,14 +150,14 @@ export default function SoloFeedback({ report, onAgain, transcript = [], allowRe
               const s = Math.max(0, Math.min(5, Number(dim.score) || 0))
               return (
                 <div key={i}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: readableTextSize(13), marginBottom: 5 }}>
-                    <span style={{ color: T.text1, fontWeight: 500 }}>{dim.name}</span>
-                    <span style={{ color: scoreColor((s / 5) * 100), fontWeight: 600 }}>{s} / 5</span>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: workspaceTextSize(13), marginBottom: 5 }}>
+                    <span style={{ color: T.text1, fontWeight: 500, minWidth: 0 }}>{dim.name}</span>
+                    <span style={{ color: scoreColor((s / 5) * 100), fontWeight: 600, flexShrink: 0 }}>{s} / 5</span>
                   </div>
                   <div style={{ height: 6, background: 'rgba(255,255,255,0.07)', borderRadius: 3, overflow: 'hidden' }}>
                     <div style={{ height: '100%', width: `${(s / 5) * 100}%`, background: scoreColor((s / 5) * 100), borderRadius: 3 }} />
                   </div>
-                  {dim.comment && <div style={{ fontSize: readableTextSize(11.5), color: T.text3, marginTop: 5, lineHeight: 1.45 }}>{dim.comment}</div>}
+                  {dim.comment && <div style={{ fontSize: workspaceTextSize(11.5), color: T.text3, marginTop: 5, lineHeight: 1.45 }}>{dim.comment}</div>}
                 </div>
               )
             })}
@@ -161,10 +167,10 @@ export default function SoloFeedback({ report, onAgain, transcript = [], allowRe
 
       {/* Strengths + recommendations */}
       {(strengths.length || recs.length) ? (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 16 }}>
+        <div className="mm-solo-feedback-grid">
           {strengths.length > 0 && (
             <div style={panel}>
-              <div style={{ ...h2, color: T.success }}>STRENGTHS</div>
+              <h2 style={{ ...h2, color: T.success }}>Strengths</h2>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
                 {strengths.map((s, i) => <Bullet key={i} color={T.success} mark="✓">{s}</Bullet>)}
               </div>
@@ -172,7 +178,7 @@ export default function SoloFeedback({ report, onAgain, transcript = [], allowRe
           )}
           {recs.length > 0 && (
             <div style={panel}>
-              <div style={{ ...h2, color: T.accentFrom }}>TOP RECOMMENDATIONS</div>
+              <h2 style={{ ...h2, color: T.accentFrom }}>Recommendations</h2>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
                 {recs.slice(0, 5).map((s, i) => <Bullet key={i} color={T.accentFrom} mark={`${i + 1}`}>{s}</Bullet>)}
               </div>
@@ -184,9 +190,9 @@ export default function SoloFeedback({ report, onAgain, transcript = [], allowRe
       {/* Delivery (measured locally) */}
       {d && (
         <div style={panel}>
-          <div style={h2}>DELIVERY</div>
+          <h2 style={h2}>Delivery</h2>
           {mostlyTyped && (
-            <div role="status" style={{ fontSize: readableTextSize(12), color: '#fbbf24', marginBottom: 10, lineHeight: 1.45 }}>
+            <div role="status" style={{ fontSize: workspaceTextSize(12), color: '#fbbf24', marginBottom: 10, lineHeight: 1.45 }}>
               Most answers were typed — pace/filler stats reflect text, not spoken delivery.
             </div>
           )}
@@ -198,7 +204,7 @@ export default function SoloFeedback({ report, onAgain, transcript = [], allowRe
             {d.hedges?.count > 0 && <Stat>{d.hedges.count} hedges</Stat>}
           </div>
           {report.delivery?.tip && !mostlyTyped && (
-            <div style={{ fontSize: readableTextSize(12.5), color: '#fbbf24', marginTop: 12, lineHeight: 1.5 }}>Next time: {report.delivery.tip}</div>
+            <div style={{ fontSize: workspaceTextSize(12.5), color: '#fbbf24', marginTop: 12, lineHeight: 1.5 }}>Next time: {report.delivery.tip}</div>
           )}
         </div>
       )}
@@ -206,34 +212,34 @@ export default function SoloFeedback({ report, onAgain, transcript = [], allowRe
       {/* Question timeline */}
       {qa.length > 0 && (
         <div style={panel}>
-          <div style={h2}>QUESTION TIMELINE</div>
+          <h2 style={h2}>Question timeline</h2>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {qa.map((item, i) => {
               const open = openQ === i
               return (
                 <div key={i} style={{ border: `1px solid ${T.border}`, borderRadius: T.rCtrl, overflow: 'hidden' }}>
-                  <button aria-expanded={open} onClick={() => setOpenQ(open ? null : i)}
+                  <button type="button" aria-expanded={open} onClick={() => setOpenQ(open ? null : i)}
                     style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%', padding: '10px 12px', background: open ? T.surface2 : 'transparent', border: 'none', cursor: 'pointer', textAlign: 'left', fontFamily: T.font }}>
-                    <span style={{ width: 24, height: 24, flexShrink: 0, borderRadius: 6, background: 'rgba(20,184,166,0.16)', color: T.accentFrom, display: 'grid', placeItems: 'center', fontSize: readableTextSize(11), fontWeight: 700 }}>Q{i + 1}</span>
-                    <span style={{ flex: 1, minWidth: 0, fontSize: readableTextSize(13), color: T.text1, whiteSpace: open ? 'normal' : 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.q}</span>
+                    <span style={{ width: 24, height: 24, flexShrink: 0, borderRadius: 6, background: 'rgba(20,184,166,0.16)', color: T.accentFrom, display: 'grid', placeItems: 'center', fontSize: workspaceTextSize(11), fontWeight: 700 }}>Q{i + 1}</span>
+                    <span style={{ flex: 1, minWidth: 0, fontSize: workspaceTextSize(13), color: T.text1, whiteSpace: open ? 'normal' : 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.q}</span>
                     {item.hasMeta && (
-                      <span style={{ flexShrink: 0, fontSize: readableTextSize(10), fontWeight: 600, color: item.spoken ? '#5eead4' : T.text3, background: item.spoken ? 'rgba(20,184,166,0.12)' : T.surface2, border: `1px solid ${item.spoken ? 'rgba(20,184,166,0.3)' : T.border}`, borderRadius: 999, padding: '2px 8px' }}>
+                      <span style={{ flexShrink: 0, fontSize: workspaceTextSize(10), fontWeight: 600, color: item.spoken ? '#5eead4' : T.text3, background: item.spoken ? 'rgba(20,184,166,0.12)' : T.surface2, border: `1px solid ${item.spoken ? 'rgba(20,184,166,0.3)' : T.border}`, borderRadius: 999, padding: '2px 8px' }}>
                         {item.spoken ? 'Spoken' : 'Typed'}
                       </span>
                     )}
-                    <span style={{ color: T.text3, fontSize: readableTextSize(12) }}>{open ? '▾' : '▸'}</span>
+                    <span style={{ color: T.text3, fontSize: workspaceTextSize(12) }}>{open ? '▾' : '▸'}</span>
                   </button>
                   {open && (
-                    <div style={{ padding: '2px 14px 14px 46px', display: 'flex', flexDirection: 'column', gap: 8 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <div style={{ fontSize: readableTextSize(10.5), fontWeight: 600, color: T.text3, letterSpacing: '0.04em' }}>YOUR ANSWER</div>
+                    <div style={{ padding: '6px 12px 12px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <div style={{ fontSize: workspaceTextSize(10.5), fontWeight: 600, color: T.text3, letterSpacing: '0.04em' }}>YOUR ANSWER</div>
                         {item.hasMeta && (
-                          <span style={{ fontSize: readableTextSize(10), color: item.spoken ? '#5eead4' : T.text3 }}>
+                          <span style={{ fontSize: workspaceTextSize(10), color: item.spoken ? '#5eead4' : T.text3 }}>
                             {item.spoken ? 'Spoken (voice contributed)' : 'Typed'}
                           </span>
                         )}
                       </div>
-                      <div style={{ fontSize: readableTextSize(13), color: T.text2, lineHeight: 1.6 }}>{item.a || <span style={{ color: T.text3, fontStyle: 'italic' }}>No answer recorded.</span>}</div>
+                      <div style={{ fontSize: workspaceTextSize(13), color: T.text2, lineHeight: 1.6 }}>{item.a || <span style={{ color: T.text3, fontStyle: 'italic' }}>No answer recorded.</span>}</div>
                       {allowRetry && item.answerIndex !== null && item.a?.trim() && <button type="button" style={{ ...retryButton, alignSelf: 'flex-start' }} onClick={() => setRetryIndex(item.answerIndex)}>Retry this question</button>}
                     </div>
                   )}
@@ -246,7 +252,6 @@ export default function SoloFeedback({ report, onAgain, transcript = [], allowRe
 
       {/* Actions */}
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-        <button onClick={onAgain} style={{ height: 44, padding: '0 22px', background: T.accent, color: '#fff', border: 'none', borderRadius: T.rCtrl, fontSize: readableTextSize(14), fontWeight: 600, cursor: 'pointer', fontFamily: T.font }}>{onAgainLabel}</button>
         <CopyBtn text={feedbackToText(report)} label="Copy feedback" />
         {transcript.length > 0 && <CopyBtn text={transcriptToText(transcript)} label="Copy transcript" />}
       </div>
@@ -323,12 +328,12 @@ function AnswerRetry({ item, provider, onClose }) {
 
 function Bullet({ children, color, mark }) {
   return (
-    <div style={{ display: 'flex', gap: 9, fontSize: readableTextSize(13), color: T.text2, lineHeight: 1.5 }}>
-      <span style={{ flexShrink: 0, width: 18, height: 18, borderRadius: 5, background: `${color}22`, color, display: 'grid', placeItems: 'center', fontSize: readableTextSize(10.5), fontWeight: 700, marginTop: 1 }}>{mark}</span>
+    <div style={{ display: 'flex', gap: 9, fontSize: workspaceTextSize(13), color: T.text2, lineHeight: 1.5 }}>
+      <span style={{ flexShrink: 0, width: 18, height: 18, borderRadius: 5, background: `${color}22`, color, display: 'grid', placeItems: 'center', fontSize: workspaceTextSize(10.5), fontWeight: 700, marginTop: 1 }}>{mark}</span>
       <span>{children}</span>
     </div>
   )
 }
 function Stat({ children }) {
-  return <span style={{ fontSize: readableTextSize(11.5), color: T.text2, background: T.surface2, border: `1px solid ${T.border}`, borderRadius: 999, padding: '4px 11px' }}>{children}</span>
+  return <span style={{ fontSize: workspaceTextSize(11.5), color: T.text2, background: T.surface2, border: `1px solid ${T.border}`, borderRadius: 999, padding: '4px 11px' }}>{children}</span>
 }

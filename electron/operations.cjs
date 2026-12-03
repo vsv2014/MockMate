@@ -9,9 +9,17 @@ const SAFE_NAME = /^[a-zA-Z0-9_./:-]{1,100}$/
 const USAGE_EVENTS = new Set(['attempt_started', 'attempt_succeeded', 'attempt_failed',
   'attempt_timed_out', 'attempt_cancelled', 'request_usage'])
 const REQUEST_EVENTS = new Set(['request_started', 'request_completed', 'request_failed'])
+const EXECUTION_OUTCOMES = new Map([
+  ['screen/analysis_completed', 'completed'], ['screen/analysis_failed', 'failed'], ['screen/analysis_cancelled', 'cancelled'],
+  ['screen/analysis_cache_hit', 'cached'],
+  ['live/hint_completed', 'completed'], ['live/hint_failed', 'failed'], ['live/hint_cancelled', 'cancelled'],
+  ['live/hint_skipped', 'skipped'],
+])
 const numberOrNull = n => Number.isFinite(n) && n >= 0 ? n : null
 const textSafe = (v, max = 100) => typeof v === 'string' && SAFE_NAME.test(v)
   ? v.slice(0, max) : null
+const opaqueId = v => typeof v === 'string' && SAFE_ID.test(v) ? v : null
+const time = value => Date.parse(value) || 0
 
 function ledgerRow(row) {
   if (row?.component !== 'llm' || !USAGE_EVENTS.has(row.event)) return null
@@ -202,58 +210,84 @@ function summarizeModuleActivity(rows = []) {
 function filterAccountOperations(rows = [], ledgerEntries = [], scope = 'guest') {
   if (!/^[a-zA-Z0-9._-]{1,160}$/.test(String(scope)))
     throw new Error('Invalid operational account scope')
-  const linked = new Set(rows.filter(row =>
-    row?.component === 'api' && row.accountScope === scope &&
-    SAFE_ID.test(String(row.requestId || ''))).map(row => row.requestId))
+  const owners = new Map()
+  for (const row of rows) {
+    if (row?.component !== 'api' || row.event !== 'request_started' || !row.accountScope || !opaqueId(row.requestId)) continue
+    const owner = owners.get(row.requestId)
+    owners.set(row.requestId, owner === undefined || owner === row.accountScope ? row.accountScope : null)
+  }
+  const linked = row => !row.accountScope && owners.get(row.requestId) === scope
   const own = rows.filter(row => row?.accountScope === scope ||
-    (row?.component === 'llm' && linked.has(row.requestId)))
-  const usage = ledgerEntries.filter(row => row?.accountScope === scope ||
-    (row?.requestId && linked.has(row.requestId)))
+    (row && (row.component === 'llm' || row.component === 'service') && linked(row)))
+  const usage = ledgerEntries.filter(row => row && (row.accountScope === scope || linked(row)))
   return { rows: own, ledgerEntries: usage }
 }
 
 function summarizeOperations(rows = [], ledgerEntries = []) {
-  const recent = rows.slice(-5000)
+  const recent = rows.slice(-5000).sort((a, b) => time(a?.ts) - time(b?.ts))
   const requests = new Map()
   const modules = new Map()
   let uncorrelatedProviderEvents = 0
-  const acceptedComponents = new Set(['api', 'llm', 'stt', 'rag', 'connectors', 'session', 'screen'])
+  const acceptedComponents = new Set(['api', 'llm', 'stt', 'rag', 'connectors', 'session', 'screen', 'service', 'live'])
   for (const row of recent) {
-    if (!acceptedComponents.has(row?.component) || !row.event) continue
+    if (!acceptedComponents.has(row?.component) || !textSafe(row.event)) continue
     const component = row.component
     const stats = modules.get(component) || { component, events: 0, failures: 0, durations: [] }
     stats.events += 1
     if (/failed|error|timed_out|timeout/i.test(row.event) || row.level === 'error') stats.failures += 1
     if (numberOrNull(row.durationMs) != null) stats.durations.push(row.durationMs)
     modules.set(component, stats)
-    const requestId = row.requestId
-    if (!SAFE_ID.test(String(requestId || ''))) {
+    const requestId = opaqueId(row.requestId)
+    if (!requestId) {
       if (component === 'llm') uncorrelatedProviderEvents += 1
       continue
     }
     if (!requests.has(requestId)) requests.set(requestId, {
       requestId, route: null, startedAt: null, completedAt: null,
-      status: 'unknown', durationMs: null, stages: [], providerAttempts: 0,
+      status: 'unknown', durationMs: null, stages: [], providerAttempts: 0, attemptIds: new Set(),
+      sessionId: null, turnId: null, mode: null, code: null, retryAfterMs: null, httpStatus: null,
+      firstVisibleMs: null, providerFirstContentMs: null, executionOutcome: null,
     })
     const group = requests.get(requestId)
     if (component === 'api' && REQUEST_EVENTS.has(row.event)) {
       if (row.event === 'request_started') {
         group.startedAt = row.ts
         group.route = typeof row.path === 'string' && /^\/api\/[a-z0-9/-]+$/i.test(row.path) ? row.path : '/api/other'
-        group.status = 'in_progress'
+        if (!group.completedAt) group.status = 'in_progress'
+        group.mode = ['byok', 'managed'].includes(row.mode) ? row.mode : null
       } else {
         group.completedAt = row.ts
         group.status = row.event === 'request_failed' || row.ok === false ? 'failed' : 'completed'
         group.durationMs = numberOrNull(row.durationMs)
+        group.httpStatus = numberOrNull(row.status)
       }
     }
-    if (component === 'llm' && row.event === 'attempt_started') group.providerAttempts += 1
-    if (group.stages.length < 45) group.stages.push({
-      ts: row.ts, component, event: row.event,
+    group.sessionId ??= opaqueId(row.sessionId)
+    group.turnId ??= opaqueId(row.turnId)
+    const outcome = EXECUTION_OUTCOMES.get(`${component}/${row.event}`)
+    if (outcome) {
+      group.executionOutcome = outcome
+      group.code = opaqueId(row.code)
+      group.retryAfterMs = numberOrNull(row.retryAfterMs)
+    }
+    if (component === 'live' && row.event === 'hint_first_visible') group.firstVisibleMs ??= numberOrNull(row.durationMs)
+    if (component === 'llm') {
+      const attemptId = opaqueId(row.attemptId)
+      if (row.event === 'attempt_started' && (!attemptId || !group.attemptIds.has(attemptId))) {
+        group.providerAttempts += 1
+        if (attemptId) group.attemptIds.add(attemptId)
+      }
+      group.providerFirstContentMs ??= numberOrNull(row.ttftMs)
+    }
+    group.stages.push({
+      ts: typeof row.ts === 'string' && time(row.ts) ? row.ts : null, component, event: row.event,
       durationMs: numberOrNull(row.durationMs),
       status: numberOrNull(row.status),
       provider: textSafe(row.provider),
+      attemptId: opaqueId(row.attemptId),
       attemptIndex: numberOrNull(row.attemptIndex),
+      code: opaqueId(row.code),
+      retryAfterMs: numberOrNull(row.retryAfterMs),
     })
   }
   const moduleSummaries = [...modules.values()].map(item => {
@@ -264,7 +298,12 @@ function summarizeOperations(rows = [], ledgerEntries = []) {
   })
   return {
     scope: 'device_metadata_all_local_profiles',
-    requests: [...requests.values()].sort((a,b)=>String(b.startedAt || b.completedAt || '').localeCompare(String(a.startedAt || a.completedAt || ''))).slice(0, 50),
+    requests: [...requests.values()].sort((a, b) => time(b.startedAt || b.completedAt) - time(a.startedAt || a.completedAt))
+      .slice(0, 50).map(({ attemptIds, executionOutcome, ...request }) => ({ ...request,
+        status: executionOutcome || request.status,
+        stages: request.stages.length > 45 ? [...request.stages.slice(0, 20), ...request.stages.slice(-25)] : request.stages,
+        omittedStages: Math.max(0, request.stages.length - 45),
+      })),
     modules: moduleSummaries,
     usage: summarizeUsage(ledgerEntries),
     moduleActivity: summarizeModuleActivity(recent),

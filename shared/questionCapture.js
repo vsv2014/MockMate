@@ -407,26 +407,29 @@ export function createQuestionCaptureController(opts = {}) {
   function ingest(fragment) {
     lastSilenceAt = now()
     let incoming = sanitizeCaptureText(fragment?.text)
-    if (isRevisionSignal(incoming)) {
-      debug('QUESTION_REVISION_SIGNAL', { text: incoming })
-      onRevision({ text: incoming, reason: 'interviewer_revision' })
-      reset()
-      onLive({ text: '', status: 'listening', reason: 'interviewer_revision' })
-      return { liveText: '', flushed: null, rejected: 'revision_signal' }
-    }
-    const correctedIncoming = applyUtteranceCorrection(incoming)
-    if (correctedIncoming && normalizeCaptureText(correctedIncoming) !== normalizeCaptureText(incoming)) {
-      debug('QUESTION_REVISION_CONTINUATION', { text: incoming, corrected: correctedIncoming })
-      onRevision({ text: incoming, correctedText: correctedIncoming, reason: 'interviewer_revision_continuation' })
-      reset()
-      incoming = correctedIncoming
-    }
-    if (isRefinementSignal(incoming) && getHadPriorQuestion()) {
-      debug('QUESTION_REFINEMENT', { text: incoming })
-      onRefinement({ text: incoming, reason: 'interviewer_refinement' })
-      reset()
-      onLive({ text: '', status: 'listening', reason: 'interviewer_refinement' })
-      return { liveText: '', flushed: null, rejected: 'refinement_signal' }
+    const candidateSpeech = buffer.roleFromMeta(fragment?.meta) === 'candidate'
+    if (!candidateSpeech) {
+      if (isRevisionSignal(incoming)) {
+        debug('QUESTION_REVISION_SIGNAL', { text: incoming })
+        onRevision({ text: incoming, reason: 'interviewer_revision' })
+        reset()
+        onLive({ text: '', status: 'listening', reason: 'interviewer_revision' })
+        return { liveText: '', flushed: null, rejected: 'revision_signal' }
+      }
+      const correctedIncoming = applyUtteranceCorrection(incoming)
+      if (correctedIncoming && normalizeCaptureText(correctedIncoming) !== normalizeCaptureText(incoming)) {
+        debug('QUESTION_REVISION_CONTINUATION', { text: incoming, corrected: correctedIncoming })
+        onRevision({ text: incoming, correctedText: correctedIncoming, reason: 'interviewer_revision_continuation' })
+        reset()
+        incoming = correctedIncoming
+      }
+      if (isRefinementSignal(incoming) && getHadPriorQuestion()) {
+        debug('QUESTION_REFINEMENT', { text: incoming })
+        onRefinement({ text: incoming, reason: 'interviewer_refinement' })
+        reset()
+        onLive({ text: '', status: 'listening', reason: 'interviewer_refinement' })
+        return { liveText: '', flushed: null, rejected: 'refinement_signal' }
+      }
     }
     fragment = { ...fragment, text: incoming }
 
@@ -474,7 +477,7 @@ export function createQuestionCaptureController(opts = {}) {
       void snap
     }
 
-    if (result.laneSpeaker === 'candidate' || fragment.meta?.isCandidate || fragment.meta?.speakerRole === 'candidate') {
+    if (candidateSpeech) {
       reject('candidate_speech', { text: result.liveText || fragment.text })
       onLive({ text: '', status: 'listening', reason: 'candidate_speech' })
       buffer.clearLane()

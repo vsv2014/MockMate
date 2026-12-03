@@ -1,35 +1,55 @@
-# MockMate v1.5 mobile beta
+# MockMate mobile beta runbook
 
-## What this branch can do
+The iOS and Android client is private-beta source at mobile version `1.5.0`, using Expo SDK 57, React Native 0.86 and TypeScript. The mobile version is tracked independently of desktop. [Mobile package](../mobile/package.json) · [Expo app configuration](../mobile/app.json)
 
-- Run one Expo/React Native client on iOS and Android.
-- Sign up and sign in against the hosted MockMate API with the token in OS-protected storage.
-- Create job-specific Live, Mock and Coding attempts for any company and role.
-- Save a reusable Interview Playbook and snapshot it with the selected answer depth per attempt.
-- Add hosted text sources, classify them as résumé/JD/knowledge/supporting, explicitly select the relevant sources and retrieve question-relevant excerpts for generated questions and answers.
-- Run text-input Mock and Answer Assist sessions and sync bounded transcripts.
-- Record microphone audio with explicit consent and a persistent recording indicator, then upload it through the authenticated `/transcribe` endpoint for managed Deepgram transcription.
-- View shared history, account plan/usage and the consent-first Duo shell.
+Mobile supports interview preparation, practice and assistance permitted by the assessment. Capture is limited to user-initiated microphone clips.
 
-## Local validation
+## Current source capabilities
+
+- Email/password sign-in stores the issued token in OS-backed SecureStore and opens Prepare, History, Duo and Account. An authenticated `401` clears the session and returns to sign-in. Account includes plan and usage, sign-out and confirmation before deleting the account and hosted data. [Mobile client](../mobile/App.tsx) · [API adapter](../mobile/src/api.ts) · [Account deletion](../backend/src/routes/me.js)
+- Prepare creates a Mock, Live or Coding attempt with a role and optional objective. Live requires a company. An account playbook and answer-depth preference can be saved and captured in each attempt. Mock requests questions and follow-ups through `/api/interview`. Live and Coding use Answer Assist through `/api/hint` for a typed or transcribed question. End syncs the bounded transcript, and History lists hosted attempts from the same account. [Session setup](../mobile/src/domain/session.ts) · [Interview screen](../mobile/src/components/InterviewSession.tsx) · [Hosted sessions](../backend/src/routes/sessions.js)
+- Paste text or pick a PDF, DOCX, TXT or Markdown file. The authenticated `/documents/upload` route extracts text server-side, up to a 5 MiB file and 300,000 extracted characters. The attempt uses explicitly selected hosted documents. If retrieval for that selection fails, the screen surfaces the error before generation. Device file picking, multipart transfer and extraction need end-to-end acceptance. [Document picker](../mobile/src/components/DocumentSetup.tsx) · [Upload route](../backend/src/routes/uploads.js) · [Document context](../backend/src/routes/documents.js)
+- Record requests microphone permission and shows a recording control with Stop. Stopping uploads the clip to authenticated `/transcribe` for server-side Deepgram. The transcript fills an editable answer or question. Typing remains available when permission or transcription fails. Hosted transcription probes audio duration and reserves STT quota before contacting the provider. [Recording flow](../mobile/src/components/InterviewSession.tsx) · [Transcription route](../backend/src/routes/transcribe.js)
+- Duo shares a code-based invitation or hands off to the desktop-created room in a WebRTC-capable browser. Native pairing and remote controls remain roadmap work. [Duo screen](../mobile/App.tsx) · [Mobile and Duo roadmap](ROADMAP.md#mobile-and-duo)
+
+## Run source checks
+
+From the repository root with Node 24, install the mobile lockfile and run TypeScript and domain tests. Expo exports provide an additional bundle check for each platform.
 
 ```bash
+npm --prefix mobile ci
 npm run mobile:verify
 cd mobile
 EXPO_OFFLINE=1 npx expo export --platform ios --output-dir dist-ios
 EXPO_OFFLINE=1 npx expo export --platform android --output-dir dist-android
 ```
 
-Set `EXPO_PUBLIC_API_BASE` to a real HTTPS backend. Hosted documents and sessions require MongoDB; the public backend must also set `MOCKMATE_HOSTED=1`, a stable `JWT_SECRET`, provider credentials, and an explicit production CORS allowlist.
+The mobile workflow runs verification on mobile or workflow PR changes. Its verify job also runs root tests, API smoke and the renderer build. Exports and PR checks provide source evidence. Record the EAS build ID and physical test results separately. [Mobile workflow](../.github/workflows/mobile-beta.yml)
 
-## Private distribution
+On December 2, 2026, source revision `f7f9b30` passed TypeScript, all eight mobile domain tests and offline Expo exports for iOS and Android on Node 24.22.3.
 
-`mobile/eas.json` contains development, internal preview and production profiles. Before the first EAS build, the owner must supply the Expo account/project binding and configure `EXPO_PUBLIC_API_BASE` for the selected profile. Use `eas build --profile preview --platform all` for internal builds after Apple/Google signing access is available.
+For an interactive source run, set `EXPO_PUBLIC_API_BASE` and run `npm run mobile:start` from the root. `npm run mobile:ios` and `npm run mobile:android` open the corresponding emulator or simulator when installed. [Source commands](../package.json)
 
-## Not yet a store-ready claim
+## Configure the hosted beta
 
-- Microphone recording/transcription is implemented, but voice remains private-beta until physical-device interruption/background/network-loss testing is complete.
-- Hosted PDF/DOCX picking/extraction is not yet a production-ready mobile claim; text-backed hosted sources are the verified grounding path today.
-- Duo pairing is still a consent-model shell, not a working remote companion.
-- Production billing configuration, token-expiry/account-deletion recovery, privacy labels, and physical-device tests remain release gates.
-- iOS/Android do not promise desktop Stealth or universal same-device meeting-audio capture.
+1. Set `EXPO_PUBLIC_API_BASE` to the full hosted backend's public HTTPS base URL, without an `/api` suffix, embedded credentials or a fragment. The app calls `/auth`, `/sessions`, `/documents`, `/transcribe` and `/api/*` from that base. The build workflow requires `/health` to return HTTP success with `ok: true`. [API adapter](../mobile/src/api.ts) · [Build environment validation](../mobile/scripts/validate-build-env.mjs)
+2. Use `MOCKMATE_HOSTED=1`, a stable `JWT_SECRET` of at least 32 characters, `MONGO_URI`, explicit `CORS_ORIGIN` entries, a server-side LLM provider key and `DEEPGRAM_API_KEY`. The full backend mounts session, document and upload routes after connecting to MongoDB. Keep all provider credentials on the server. [Hosted config](../backend/src/hostedConfig.js) · [Backend mounts](../backend/server.js)
+3. When `REQUIRE_EMAIL_VERIFICATION` is enabled, deploy a valid `VERIFY_URL_BASE` and email delivery using `RESEND_API_KEY`. Signup then returns a verification request without a token. The mobile API handles that response, and the sign-up screen still needs an explicit check-your-email state. Exercise the verification and sign-in round trip before inviting testers. [Hosted signup](../backend/src/routes/auth.js) · [Mobile signup screen](../mobile/App.tsx)
+
+## Distribute a private build
+
+Use the manual **Mobile beta builds** workflow after the owner links an EAS project in `mobile/app.json`, configures signing credentials and sets `EXPO_TOKEN` and `EXPO_PUBLIC_API_BASE` in the `mobile-beta` GitHub environment. The reviewed app config has no `extra.eas.projectId`, so this configuration gate is still open. [Expo app configuration](../mobile/app.json) · [Mobile workflow](../.github/workflows/mobile-beta.yml)
+
+| Target | Workflow build | Distribution |
+| --- | --- | --- |
+| Android | `preview` | Signed internal APK for authorized testers. |
+| iOS | `production` | Signed iOS build. Optional `submit_testflight` requires iOS and configured Apple and App Store Connect credentials. |
+
+As of December 2, 2026, the latest publicly listed mobile workflow run was an October 4 PR run. Verification passed and the build job was skipped. Public workflow history showed zero manually dispatched runs. Signed build and device installation evidence remain open for the reviewed source. [PR verification run](https://github.com/vsv2014/MockMate/actions/runs/37173761091) · [Mobile workflow history](https://github.com/vsv2014/MockMate/actions/workflows/mobile-beta.yml)
+
+## Physical acceptance before store distribution
+
+- Record the exact commit, app build ID, backend environment, OS and device model. Run on one iPhone and two materially different Android devices. Use synthetic practice accounts, audio and documents. [Mobile and Duo roadmap](ROADMAP.md#mobile-and-duo)
+- Check login, verification where enabled, token expiry, sign-out, plan limits and confirmed account deletion. Use a disposable account for deletion. Check that its hosted sessions and documents are gone and that another account retains its own data. Verify billing entitlements in the intended hosted configuration. [Account flows](../mobile/src/api.ts) · [Hosted account deletion](../backend/src/routes/me.js)
+- Complete a ten-minute Mock and an Answer Assist session. Exercise microphone denial, interruption, backgrounding and lost connectivity during recording and upload. Check editable transcription, typed fallback, End and History after relaunch. The current session submits its transcript on End, and interruption recovery remains open. [Interview screen](../mobile/src/components/InterviewSession.tsx)
+- Pick and extract PDF and DOCX files through the hosted service. Include empty or image-only PDFs, oversized files and a deleted selected source. Confirm diagnostics and store privacy disclosures match actual hosted text/audio transfers and retention. [Upload route](../backend/src/routes/uploads.js) · [Release evidence](evidence/VALIDATION_STATUS.md)

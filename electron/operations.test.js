@@ -83,6 +83,39 @@ describe('privacy-safe operational ledger and execution explorer', () => {
     expect(() => filterAccountOperations(rows, ledger, 'bad/../alice')).toThrow(/Invalid/)
   })
 
+  it('fails closed when two accounts claim an ID or only a late completion proves ownership', () => {
+    const start = (accountScope, requestId) => ({ component: 'api', event: 'request_started', accountScope, requestId })
+    const rows = [start('alice', 'collision'), start('bob', 'collision'), start('alice', 'own'),
+      { component: 'api', event: 'request_completed', accountScope: 'alice', requestId: 'late' },
+      { component: 'llm', requestId: 'collision' }, { component: 'llm', requestId: 'late' },
+      { component: 'llm', requestId: 'own', accountScope: 'bob' },
+      { component: 'service', requestId: 'own' }]
+    const ledger = [{ requestId: 'collision' }, { requestId: 'late' }, { requestId: 'own', accountScope: 'bob' }, { requestId: 'own' }]
+    const result = filterAccountOperations(rows, ledger, 'alice')
+    expect(result.rows.filter(row => row.component !== 'api')).toEqual([{ component: 'service', requestId: 'own' }])
+    expect(result.ledgerEntries).toEqual([{ requestId: 'own' }])
+  })
+
+  it('preserves terminal screen and stream outcomes even when their HTTP headers succeeded', () => {
+    const view = summarizeOperations([
+      { component: 'live', event: 'hint_failed', requestId: 'hint', code: 'empty_output', ts: '2026-12-03T09:00:02Z' },
+      { component: 'api', event: 'request_completed', requestId: 'hint', ok: true, status: 200, ts: '2026-12-03T09:00:01Z' },
+      { component: 'api', event: 'request_started', requestId: 'hint', path: '/api/hint-stream', ts: '2026-12-03T09:00:00Z' },
+      { component: 'live', event: 'hint_first_visible', requestId: 'hint', sessionId: 'sess_1', turnId: 'turn_1', durationMs: 51, ts: '2026-12-03T09:00:01.500Z' },
+      { component: 'api', event: 'request_started', requestId: 'shot', path: '/api/analyze-screen', ts: '2026-12-03T09:00:00Z' },
+      { component: 'llm', event: 'attempt_started', requestId: 'shot', attemptId: 'v1' },
+      { component: 'llm', event: 'attempt_started', requestId: 'shot', attemptId: 'v1' },
+      { component: 'screen', event: 'analysis_failed', requestId: 'shot', code: 'VISION_RATE_LIMITED', status: 429, retryAfterMs: 180000 },
+      { component: 'api', event: 'request_completed', requestId: 'shot', ok: false, status: 429 },
+    ])
+    const hint = view.requests.find(row => row.requestId === 'hint')
+    expect(hint).toMatchObject({ status: 'failed', httpStatus: 200, code: 'empty_output', firstVisibleMs: 51, sessionId: 'sess_1', turnId: 'turn_1' })
+    expect(hint.stages.map(row => row.event)).toEqual(['request_started', 'request_completed', 'hint_first_visible', 'hint_failed'])
+    expect(view.requests.find(row => row.requestId === 'shot')).toMatchObject({
+      status: 'failed', httpStatus: 429, code: 'VISION_RATE_LIMITED', retryAfterMs: 180000, providerAttempts: 1,
+    })
+  })
+
   it('drains every pending usage batch before reading or shutting down', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mm-ledger-burst-'))
     const ledger = new UsageLedger(dir)

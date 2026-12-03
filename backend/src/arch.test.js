@@ -78,6 +78,52 @@ describe('ARCH runtime fallback', () => {
     expect(result.ok).toBe(true); expect(result.fallback).toBe(true); expect(result.result).toEqual({ typedInputRequired: true, failures: 1 })
   })
 
+  it('settles cancellation promptly and never accepts a late provider result', async () => {
+    vi.useFakeTimers()
+    const controller = new AbortController()
+    const started = Promise.withResolvers()
+    const late = Promise.withResolvers()
+    const fallback = vi.fn()
+    const execute = vi.fn((_provider, _attempt, signal) => {
+      started.resolve(signal)
+      return late.promise
+    })
+    let result
+    const pending = executeWithFallback({
+      capability: 'transcription', providers: ['primary', 'secondary'],
+      execute, fallback, signal: controller.signal, timeoutMs: 1000,
+    }).then(value => { result = value })
+    try {
+      const providerSignal = await started.promise
+      controller.abort()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(providerSignal.aborted).toBe(true)
+      expect(result).toMatchObject({ ok: false, aborted: true, provider: null })
+    } finally {
+      late.resolve('late transcript')
+      await pending
+      vi.useRealTimers()
+    }
+    expect(execute).toHaveBeenCalledOnce()
+    expect(fallback).not.toHaveBeenCalled()
+    expect(performanceSnapshot().transcription_provider_ms).toBeUndefined()
+  })
+
+  it('ignores a fallback result if the user cancelled during the fallback', async () => {
+    const controller = new AbortController()
+    const started = Promise.withResolvers()
+    const late = Promise.withResolvers()
+    const pending = executeWithFallback({
+      capability: 'transcription', providers: [],
+      fallback: () => { started.resolve(); return late.promise },
+      signal: controller.signal,
+    })
+    await started.promise
+    controller.abort()
+    late.resolve({ typedInputRequired: true })
+    await expect(pending).resolves.toMatchObject({ ok: false, aborted: true })
+  })
+
   it('opens a short circuit so repeated requests fail over immediately', async () => {
     const execute = vi.fn(async provider => { if (provider === 'primary') throw new Error('down'); return 'ok' })
     await executeWithFallback({ capability: 'transcription', providers: ['primary', 'secondary'], retries: 0, execute, cooldownMs: 60_000 }); execute.mockClear()

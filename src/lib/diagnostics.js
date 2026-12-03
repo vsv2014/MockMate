@@ -23,7 +23,7 @@ export function clearDiagnosticContext(...keys) {
   common = next
 }
 
-export function diagnostic(component, event, fields = {}, level = 'info') {
+export function diagnostic(component, event, fields = {}, level = 'info', { accountScope = activeAccountScope() } = {}) {
   try {
     const safe = {}
     for (const [k, v] of Object.entries(fields || {})) {
@@ -35,18 +35,21 @@ export function diagnostic(component, event, fields = {}, level = 'info') {
       else if (typeof v === 'object') safe[k] = v
     }
     queue.push({ ts: new Date().toISOString(), level, component, event,
-      ...common, ...safe, accountScope: activeAccountScope() })
+      ...common, ...safe, accountScope })
     if (queue.length > 1000) queue.splice(0, queue.length - 1000)
     if (!timer) timer = setTimeout(flushDiagnostics, 250)
   } catch {}
 }
 
 export function flushDiagnostics() {
+  if (timer) clearTimeout(timer)
   timer = null
   if (!queue.length) return
   const rows = queue.splice(0, 100)
-  try { window.electronAPI?.appendDiagnostics?.(rows)?.catch?.(() => {}) } catch {}
+  let append
+  try { append = window.electronAPI?.appendDiagnostics?.(rows)?.catch?.(() => {}) } catch {}
   if (queue.length && !timer) timer = setTimeout(flushDiagnostics, 250)
+  return append
 }
 
 export function createDiagnosticRequestId(prefix = 'req') {

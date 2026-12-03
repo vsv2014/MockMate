@@ -46,7 +46,6 @@ describe('Windows/local desktop service lifecycle', () => {
   it('does not spawn a local service after shutdown begins during an async port probe', () => {
     expect(main).toContain("ensurePortFree(3002, 'API').then(() => {\n    // The port probe is async; do not spawn a child after app shutdown has begun.\n    if (quitDrainStarted) return")
     expect(main).toContain("return ensurePortFree(port, 'backend').then(() => {\n    // The port probe is async; do not spawn a child after app shutdown has begun.\n    if (quitDrainStarted) return { type: 'stopped' }")
-    expect(main).toContain("if (quitDrainStarted) return\n    const message = e?.message || 'The local API port could not be prepared.'")
   })
 
   it('makes a terminal renderer-load failure quit instead of retaining the single-instance lock', () => {

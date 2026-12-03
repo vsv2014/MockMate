@@ -43,6 +43,12 @@ describe('ARCH interview completeness policy', () => {
   })
 })
 
+it('does not count a Mermaid diagram as a requested code implementation', () => {
+  const diagram = '```mermaid\nflowchart TD\n  A --> B\n```'
+  expect(implementationIssue(diagram, true)).toBe('code_missing')
+  expect(implementationIssue(`${diagram}\n\n\`\`\`js\nfunction f() { return 1 }\n\`\`\``, true)).toBeNull()
+})
+
  describe('ARCH diagram requests', () => {
   it.each(['draw that', 'show the architecture diagram', 'visualize the RAG pipeline'])('provides a renderable diagram contract for %s', question => {
     const policy = interviewAnswerPolicy({question,classification:{isFollowUp:true,parentType:'system_design'},baseBudget:380})

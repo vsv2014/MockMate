@@ -1,14 +1,16 @@
 import { readableTextSize } from './lib/typography.js'
-import React, { useState } from 'react'
+import React, { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { T } from './auth/tokens'
 import Room from './Room'
 import SoloFeedback from './SoloFeedback'
 import { loadProfile, saveProfile } from './lib/profile'
 import { saveSessionAsync as saveSession } from './history'
 import { downloadTextFile } from './lib/clipboard'
+import { activeAccountScope, getScopedItem, setScopedItem } from './lib/accountScope'
 
 // MockMate Duo — shared room (LiveKit) + private candidate co-pilot.
 const RECENT_DUO_KEY = 'mm-duo-recent-v1'
+const ROOM_CODE = /^mock-[a-f0-9]{32,64}$/i
 
 function randomToken(bytes = 16) {
   try {
@@ -24,14 +26,27 @@ function randomIdentity(name) { return `${String(name || 'peer').replace(/[^a-z0
 function paramRoom() {
   try {
     const p = new URLSearchParams(location.search)
-    return p.get('room') || p.get('duo') || ''
+    const code = p.get('room') || p.get('duo') || ''
+    return ROOM_CODE.test(code) ? code : ''
   } catch { return '' }
+}
+
+function consumeRoomInvitation(room) {
+  if (paramRoom() !== room) return
+  try {
+    const url = new URL(location.href)
+    url.searchParams.delete('room')
+    url.searchParams.delete('duo')
+    history.replaceState(history.state, '', url)
+  } catch {}
 }
 
 function loadRecentRooms() {
   try {
-    const raw = JSON.parse(localStorage.getItem(RECENT_DUO_KEY) || '[]')
-    return Array.isArray(raw) ? raw.filter(r => r && /^mock-[a-f0-9]{32,64}$/i.test(r.room)).slice(0, 3) : []
+    // Installation-wide entries have no recorded owner. Keep those bytes out
+    // of every account's room list.
+    const raw = JSON.parse(getScopedItem(RECENT_DUO_KEY, '[]'))
+    return Array.isArray(raw) ? raw.filter(r => r && ROOM_CODE.test(r.room)).slice(0, 3) : []
   } catch { return [] }
 }
 
@@ -39,8 +54,7 @@ function saveRecentRoom(entry) {
   try {
     const prev = loadRecentRooms().filter(r => r.room !== entry.room)
     const next = [entry, ...prev].slice(0, 3)
-    localStorage.setItem(RECENT_DUO_KEY, JSON.stringify(next))
-    return next
+    return setScopedItem(RECENT_DUO_KEY, JSON.stringify(next)) ? next : []
   } catch { return [] }
 }
 
@@ -61,6 +75,8 @@ function RoleBtn({ label, hint, active, onSelect }) {
 }
 
 export default function Duo({ onHome }) {
+  const scope = useRef(activeAccountScope()).current
+  const activeSession = useRef(null)
   const invited = paramRoom()
   const prof = loadProfile()
   const [phase, setPhase] = useState('lobby')
@@ -75,13 +91,18 @@ export default function Duo({ onHome }) {
   const [jobDescription, setJobDescription] = useState(prof.jobDescription || '')
   const [recentRooms, setRecentRooms] = useState(loadRecentRooms)
   const [err, setErr] = useState('')
+  useLayoutEffect(() => () => { activeSession.current = null }, [])
+
+  const isCurrent = useCallback(() => !!session && activeSession.current === session
+    && scope === activeAccountScope(), [scope, session])
 
   const effectivePlaybook = String(prof.customInstructions || '').trim()
 
   function start(create, overrideRoom = '') {
+    if (scope !== activeAccountScope() || activeSession.current) return
     if (!name.trim()) { setErr('Enter your name first.'); return }
     const r = (overrideRoom || (create ? randomRoom() : room)).trim()
-    if (!/^mock-[a-f0-9]{32,64}$/i.test(r)) { setErr('Enter a valid MockMate room code (e.g. mock-7f3a...), or create a new room.'); return }
+    if (!ROOM_CODE.test(r)) { setErr('Enter a valid MockMate room code (e.g. mock-7f3a...), or create a new room.'); return }
     setErr('')
     try {
       saveProfile({
@@ -92,7 +113,7 @@ export default function Duo({ onHome }) {
         jobDescription: jobDescription.trim(),
       })
     } catch {}
-    try { history.replaceState(null, '', `?room=${encodeURIComponent(r)}`) } catch {}
+    consumeRoomInvitation(r)
     const nextRecents = saveRecentRoom({
       room: r,
       role,
@@ -101,7 +122,7 @@ export default function Duo({ onHome }) {
       ts: Date.now(),
     })
     setRecentRooms(nextRecents)
-    setSession({
+    const nextSession = {
       room: r,
       name: name.trim(),
       role,
@@ -111,7 +132,9 @@ export default function Duo({ onHome }) {
       jobDescription: jobDescription.trim(),
       customInstructions: effectivePlaybook,
       resume: prof.resume || '',
-    })
+    }
+    activeSession.current = nextSession
+    setSession(nextSession)
     setPhase('room')
   }
 
@@ -130,14 +153,15 @@ export default function Duo({ onHome }) {
     downloadTextFile(`mockmate-duo-${Date.now()}.md`, lines, 'text/markdown;charset=utf-8')
   }
 
+  if (scope !== activeAccountScope()) return null
+
   if (phase === 'room' && session) {
-    return <Room session={session}
+    return <Room session={session} isCurrent={isCurrent}
       onEnd={async (rep, tr) => {
-        setReport(rep)
-        setConvo(tr || [])
+        if (!isCurrent()) return
         try {
           await saveSession({
-            report: rep || { overallScore: 0, summary: 'Duo session completed.' },
+            report: rep || { error: 'No report returned.' },
             transcript: (tr || []).map(row => ({
               role: row.role === 'candidate' ? 'candidate' : 'interviewer',
               text: row.text,
@@ -154,11 +178,20 @@ export default function Duo({ onHome }) {
               targetRole: session.targetRole,
               targetCompany: session.targetCompany,
             },
-          })
+          }, { canCommit: isCurrent })
         } catch {}
+        if (!isCurrent()) return
+        activeSession.current = null
+        setReport(rep)
+        setConvo(tr || [])
         setPhase('report')
       }}
-      onLeave={() => { setPhase('lobby'); try { history.replaceState(null, '', location.pathname) } catch {} }} />
+      onLeave={() => {
+        if (!isCurrent()) return
+        activeSession.current = null
+        setSession(null)
+        setPhase('lobby')
+      }} />
   }
 
   if (phase === 'report') {
@@ -179,7 +212,7 @@ export default function Duo({ onHome }) {
         <SoloFeedback
           report={report || { error: 'No report.' }}
           transcript={convo}
-          onAgain={() => { setReport(null); setRoom(''); try { history.replaceState(null, '', location.pathname) } catch {}; setPhase('lobby') }}
+          onAgain={() => { setReport(null); setSession(null); setConvo([]); setRoom(paramRoom()); setPhase('lobby') }}
           onAgainLabel="← Back to Duo"
         />
       </div>

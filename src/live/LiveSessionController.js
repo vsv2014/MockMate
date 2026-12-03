@@ -26,6 +26,7 @@ export function createLiveSessionController(deps) {
     onMarkFallback,
     onSkip,
     getPrefetchedResponse,
+    requestId,
   } = deps
 
   async function runFallback() {
@@ -46,10 +47,11 @@ export function createLiveSessionController(deps) {
       body: getHintBody(),
       signal: getSignal?.(),
       isCurrent,
+      requestId,
       response: getPrefetchedResponse?.() || null,
       onEvent: onStreamEvent,
-      onFallback: async () => {
-        onMarkFallback?.()
+      onFallback: async status => {
+        onMarkFallback?.(status)
         await runFallback()
       },
     })

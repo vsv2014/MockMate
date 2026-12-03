@@ -1,4 +1,5 @@
 import React from 'react'
+import { readFileSync } from 'node:fs'
 import { renderToString } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 vi.mock('./lib/apiClient', () => ({ apiFetch: vi.fn(() => new Promise(() => {})) }))
@@ -22,9 +23,10 @@ describe('readable and reachable desktop pages', () => {
   })
   it('preserves shell content scrolling and keyboard focus for long settings', () => {
     const html=renderToString(<AppShell active="settings" auth={{guest:true}} onNav={() => {}}><div>Long settings</div></AppShell>)
+    const styles = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
     expect(html).toContain('class="mm-shell-content mm-nodrag"')
     expect(html).toContain('tabindex="0"')
-    expect(html).toContain('min-height:0;overflow:auto')
+    expect(styles).toMatch(/\.mm-shell-content\s*\{[^}]*min-height:\s*0;[^}]*overflow:\s*auto;/)
     expect(html).toContain('height:100dvh')
   })
 })

@@ -1,5 +1,5 @@
 import { OPENROUTER_FREE_ROUTE } from '../shared/modelRegistry.js'
-import { readableTextSize } from './lib/typography.js'
+import { workspaceTextSize } from './lib/typography.js'
 import React, { useState, useRef, useEffect, useMemo, useId } from 'react'
 import { apiFetch } from './lib/apiClient'
 import { useDeepgram } from './useDeepgram'
@@ -9,8 +9,9 @@ import { saveSessionAsync as saveSession, saveSoloDraft, loadSoloDraft, clearSol
 import { loadProfile, saveProfile as persistProfile } from './lib/profile'
 import { fmtClock } from './lib/ui'
 import { LANGUAGES, STT_LANG } from './lib/languages'
-import { T } from './auth/tokens'
+import { workspaceTheme as T } from './auth/tokens'
 import { isManaged } from './lib/aiMode'
+import { activeAccountScope } from './lib/accountScope'
 import { createSessionId, createGeneration, hasEnoughAnswerLength } from './lib/sessionGen'
 import { retrieveContext, warmDocs, addDoc, getSelectedDocIds, getKitSelectedDocIds } from './lib/docs'
 import { buildInterviewConfig, CUSTOM_INSTRUCTIONS_STORE_MAX, CUSTOM_INSTRUCTIONS_PACK_MAX } from './lib/interviewConfig'
@@ -18,6 +19,7 @@ import Documents from './Documents'
 import CustomPromptStudio from './components/CustomPromptStudio'
 import { extractPdfText } from './pdf'
 import { trackProductEvent } from './lib/productIntelligence'
+import './solo-layout.css'
 
 function speak(text, on, onDone, lang = 'en-US') {
   // onDone fires when speech finishes (or immediately if TTS is off/unsupported) so the
@@ -32,34 +34,38 @@ function speak(text, on, onDone, lang = 'en-US') {
   } catch { onDone?.() }
 }
 
-// ── Small design-system building blocks (dark / glass / rounded / spacious) ──
-function Section({ title, hint, children }) {
+function Section({ title, collapsible = false, open, children }) {
+  const panel = { background: T.surface1, border: `1px solid ${T.border}`, borderRadius: T.rCard }
+  const heading = { margin: 0, fontSize: workspaceTextSize(14), fontWeight: 600, color: T.text1 }
+  if (collapsible) return (
+    <details className="mm-solo-section" style={panel} open={open}>
+      <summary style={heading}>{title}</summary>
+      <div className="mm-solo-section-content">{children}</div>
+    </details>
+  )
   return (
-    <div style={{ background: T.surface1, border: `1px solid ${T.border}`, borderRadius: T.rCard, padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <div>
-        <div style={{ fontSize: readableTextSize(14), fontWeight: 600, color: T.text1 }}>{title}</div>
-        {hint && <div style={{ fontSize: readableTextSize(11.5), color: T.text3, marginTop: 2 }}>{hint}</div>}
-      </div>
-      {children}
-    </div>
+    <section className="mm-solo-section" style={panel}>
+      <h2 style={heading}>{title}</h2>
+      <div className="mm-solo-section-content">{children}</div>
+    </section>
   )
 }
 function Label({ children, htmlFor }) {
-  const style = { display: 'block', fontSize: readableTextSize(12), color: T.text2, marginBottom: 7 }
+  const style = { display: 'block', fontSize: workspaceTextSize(12), color: T.text2, marginBottom: 7 }
   return htmlFor ? <label htmlFor={htmlFor} style={style}>{children}</label> : <div style={style}>{children}</div>
 }
 function Chips({ label, options, value, onChange }) {
   const labelId = useId()
   return (
     <div>
-      <div id={labelId} style={{ fontSize: readableTextSize(12), color: T.text2, marginBottom: 7 }}>{label}</div>
+      <div id={labelId} style={{ fontSize: workspaceTextSize(12), color: T.text2, marginBottom: 7 }}>{label}</div>
       <div role="group" aria-labelledby={labelId} style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
         {options.map(o => {
           const [val, text] = Array.isArray(o) ? o : [o, o]
           const on = value === val
           return (
             <button key={val} type="button" aria-pressed={on} onClick={() => onChange(val)}
-              style={{ padding: '8px 14px', borderRadius: 999, cursor: 'pointer', fontFamily: T.font, fontSize: readableTextSize(12.5), fontWeight: on ? 600 : 400,
+              style={{ padding: '8px 14px', borderRadius: 999, cursor: 'pointer', fontFamily: T.font, fontSize: workspaceTextSize(12.5), fontWeight: on ? 600 : 400,
                 background: on ? 'rgba(20,184,166,0.18)' : T.surface2, color: on ? T.text1 : T.text2,
                 border: `1px solid ${on ? 'rgba(20,184,166,0.5)' : T.border}` }}>{text}</button>
           )
@@ -68,7 +74,7 @@ function Chips({ label, options, value, onChange }) {
     </div>
   )
 }
-const textInput = { width: '100%', boxSizing: 'border-box', padding: '10px 12px', background: T.surface2, border: `1px solid ${T.border}`, borderRadius: T.rCtrl, color: T.text1, fontSize: readableTextSize(13), fontFamily: T.font }
+const textInput = { width: '100%', boxSizing: 'border-box', padding: '10px 12px', background: T.surface2, border: `1px solid ${T.border}`, borderRadius: T.rCtrl, color: T.text1, fontSize: workspaceTextSize(13), fontFamily: T.font }
 
 // Honest listening indicator — soft pulse when active, static dim when not. No fake dancing bars.
 function Waveform({ active }) {
@@ -80,7 +86,7 @@ function Waveform({ active }) {
         boxShadow: active ? `0 0 0 0 ${T.accentFrom}` : 'none',
         animation: active ? 'mmpulse 1.6s ease-out infinite' : 'none',
       }} />
-      <span style={{ fontSize: readableTextSize(12), color: active ? T.text2 : T.text3, fontWeight: active ? 600 : 400 }}>
+      <span style={{ fontSize: workspaceTextSize(12), color: active ? T.text2 : T.text3, fontWeight: active ? 600 : 400 }}>
         {active ? '● Listening' : 'Mic idle'}
       </span>
       <style>{`@keyframes mmpulse{0%{box-shadow:0 0 0 0 rgba(20,184,166,0.45)}70%{box-shadow:0 0 0 10px rgba(20,184,166,0)}100%{box-shadow:0 0 0 0 rgba(20,184,166,0)}}`}</style>
@@ -97,6 +103,7 @@ const TIPS_BY_TYPE = {
 
 export default function Solo({ onHome, noProviders, initialProfile, kitId, kitName, draftScope, onProfileChange }) {
   const kitScoped = Boolean(kitId && initialProfile)
+  const [ownerScope] = useState(activeAccountScope)
   const [phase, setPhase] = useState('setup')   // setup | live | evaluating | report
   const [profile, setProfile] = useState(() => initialProfile ? { ...initialProfile } : loadProfile())
   const [interviewType, setInterviewType] = useState(() => initialProfile?.interviewType || loadProfile().interviewType || 'Technical')
@@ -145,7 +152,7 @@ export default function Solo({ onHome, noProviders, initialProfile, kitId, kitNa
 
   const startedAt = useRef(Date.now())
   const answerStart = useRef(null)
-  const bottomRef = useRef(null)
+  const conversationRef = useRef(null)
   const transcriptRef = useRef([])
   const voiceRef = useRef(false)
   const answerRef = useRef('')
@@ -162,6 +169,7 @@ export default function Solo({ onHome, noProviders, initialProfile, kitId, kitNa
   const ttsGen = useRef(createGeneration('tts'))
   const startLockRef = useRef(false)
   const submitLockRef = useRef(false)
+  const retryTranscriptRef = useRef(null)
   const answerSpokenRef = useRef(false)
   const ttsWatchdogRef = useRef(null)
   const endConfirmRef = useRef(false)
@@ -177,15 +185,19 @@ export default function Solo({ onHome, noProviders, initialProfile, kitId, kitNa
 
   // Checkpoint active practice locally. This is intentionally separate from completed history:
   // a renderer reload/crash can resume without pretending an interrupted interview was scored.
-  useEffect(() => {
-    if (phase !== 'live' || !sessionActiveRef.current) return
-    const timer = setTimeout(() => saveSoloDraft({
+  function checkpoint(draftTranscript = transcript) {
+    if (activeAccountScope() !== ownerScope) return
+    saveSoloDraft({
       sessionId: sessionIdRef.current,
-      transcript, answer, practiceQ, currentQuestion,
+      transcript: draftTranscript, answer, practiceQ, currentQuestion,
       elapsedMs: Math.max(0, Date.now() - startedAt.current),
       profile, interviewConfig: interviewConfigRef.current,
       interviewType, voiceStyle, followupDepth, relentless, tts, freeModels,
-    }, draftScope), 250)
+    }, draftScope)
+  }
+  useEffect(() => {
+    if (phase !== 'live' || !sessionActiveRef.current) return
+    const timer = setTimeout(checkpoint, 250)
     return () => clearTimeout(timer)
   }, [phase, transcript, answer, practiceQ, currentQuestion, profile, interviewType, voiceStyle, followupDepth, relentless, tts, freeModels, draftScope])
 
@@ -310,7 +322,12 @@ export default function Solo({ onHome, noProviders, initialProfile, kitId, kitNa
   }
   useEffect(() => { if (speech.active) setMicStarting(false) }, [speech.active])
 
-  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: 'smooth' }) }, [transcript, thinking, speech.interim])
+  useEffect(() => {
+    const conversation = conversationRef.current
+    if (conversation && conversation.scrollHeight > conversation.clientHeight) {
+      conversation.scrollTop = conversation.scrollHeight
+    }
+  }, [transcript, thinking])
   useEffect(() => {
     if (phase !== 'live') return
     const id = setInterval(() => setClock(Date.now() - startedAt.current), 1000)
@@ -343,39 +360,42 @@ export default function Solo({ onHome, noProviders, initialProfile, kitId, kitNa
     || (kitScoped && [profile.targetRole, profile.targetCompany, profile.customPrompt].some(value => String(value || '').trim()))
   )
   const canStartSolo = !noProviders && (hasContext || isDevLocal)
+  const [materialsInitiallyOpen] = useState(() => !kitScoped || !hasContext)
 
-  async function requestTurn(current, attempt = 0, gen = null) {
-    const turnG = attempt === 0 ? turnGen.current.bump() : gen
-    const isCurrent = () => sessionActiveRef.current && phaseRef.current === 'live' && turnGen.current.isCurrent(turnG)
+  function isActivePractice() {
+    return sessionActiveRef.current && phaseRef.current === 'live' && activeAccountScope() === ownerScope
+  }
 
-    if (isCurrent()) {
-      setThinking(true)
-      if (attempt === 0) setError('')
-    } else return null
+  async function requestTurn(current) {
+    if (!isActivePractice()) return null
+    retryTranscriptRef.current = null
+    const request = turnGen.current.start()
+    const isCurrent = () => request.isCurrent() && isActivePractice()
 
-    const retryTransient = async (msg, status) => {
+    setThinking(true)
+    setError('')
+
+    const failTurn = (msg, status) => {
       if (!isCurrent()) return null
       // The shared core adapter already performs bounded provider retry/failover. Never repeat the
       // entire interview request here: doing so multiplies latency/cost and can duplicate turns.
       // Any final failure rolls the candidate turn back so the user explicitly chooses Retry.
-      // Hard failure — orphan rollback if last turn is a committed candidate
-      if (isCurrent()) {
-        const last = current[current.length - 1]
-        if (last?.role === 'candidate') {
-          const rolled = current.slice(0, -1)
-          setTranscript(rolled)
-          transcriptRef.current = rolled
-          setAnswer(last.text || '')
-          answerRef.current = last.text || ''
-          answerSpokenRef.current = !!last.meta?.spoken
-          setError((msg || `Service error (${status || '?'})`) + ' — tap Retry turn, or edit and Continue.')
-        } else {
-          setError(msg || `Service error (${status || '?'})`)
-        }
-        setThinking(false)
-        startLockRef.current = false
-        submitLockRef.current = false
+      retryTranscriptRef.current = current
+      const last = current[current.length - 1]
+      if (last?.role === 'candidate') {
+        const rolled = current.slice(0, -1)
+        setTranscript(rolled)
+        transcriptRef.current = rolled
+        setAnswer(last.text || '')
+        answerRef.current = last.text || ''
+        answerSpokenRef.current = !!last.meta?.spoken
+        setError((msg || `Service error (${status || '?'})`) + ' — tap Retry turn, or edit and Continue.')
+      } else {
+        setError(msg || `Service error (${status || '?'})`)
       }
+      setThinking(false)
+      startLockRef.current = false
+      submitLockRef.current = false
       return null
     }
 
@@ -385,6 +405,7 @@ export default function Solo({ onHome, noProviders, initialProfile, kitId, kitNa
       const cfg = interviewConfigRef.current
       const extraContext = await retrieveContext(lastAsk, {
         budgetMs: 1800,
+        signal: request.signal,
         docIds: Array.isArray(cfg?.selectedDocumentIds) ? cfg.selectedDocumentIds : currentSelectedDocIds(),
         kitId: cfg?.kitId || (kitScoped ? kitId : null),
       }).catch(() => '')
@@ -393,6 +414,7 @@ export default function Solo({ onHome, noProviders, initialProfile, kitId, kitNa
       const res = await apiFetch('/api/interview', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         timeoutMs: 60000,
+        signal: request.signal,
         body: JSON.stringify({
           config, transcript: current, profile, provider: effProvider,
           language: profile.language || 'English',
@@ -403,9 +425,8 @@ export default function Solo({ onHome, noProviders, initialProfile, kitId, kitNa
 
       let data = {}; try { data = await res.json() } catch { data = {} }
       if (!isCurrent()) return null
-      if (!res.ok || data.error || !data.turn?.say) return await retryTransient(data.error, res.status)
+      if (!res.ok || data.error || !data.turn?.say) return failTurn(data.error, res.status)
 
-      if (!isCurrent()) return null
       setThinking(false)
       startLockRef.current = false
       submitLockRef.current = false
@@ -420,14 +441,17 @@ export default function Solo({ onHome, noProviders, initialProfile, kitId, kitNa
     } catch (e) {
       if (!isCurrent()) return null
       const aborted = e?.name === 'AbortError' || /aborted|AbortError/i.test(e?.message || '')
-      return await retryTransient(
+      return failTurn(
         aborted ? 'Interviewer request timed out — tap Retry turn.' : (e.message || 'Request failed'),
         aborted ? 408 : 0
       )
+    } finally {
+      request.finish()
     }
   }
 
   function resumeInterrupted() {
+    if (activeAccountScope() !== ownerScope) return
     const draft = resumeDraft
     if (!draft?.transcript?.length) { clearSoloDraft(draftScope); setResumeDraft(null); return }
     if (draft.freeModels && managed) { setSetupError('Switch to your own API keys to resume this OpenRouter Free session.'); return }
@@ -460,7 +484,7 @@ export default function Solo({ onHome, noProviders, initialProfile, kitId, kitNa
   }
 
   async function start() {
-    if (startLockRef.current) return
+    if (startLockRef.current || activeAccountScope() !== ownerScope) return
     if (!canStartSolo) {
       setError(noProviders
         ? 'Add an AI key in Settings before starting.'
@@ -513,12 +537,12 @@ export default function Solo({ onHome, noProviders, initialProfile, kitId, kitNa
     if (!result) startLockRef.current = false
   }
 
-  async function submit() {
+  async function submit(retryTranscript = null) {
     cancelAutoSubmit()
-    if (submitLockRef.current) return
-    if (!sessionActiveRef.current || phaseRef.current !== 'live') return
+    if (startLockRef.current || submitLockRef.current) return
+    if (!isActivePractice()) return
     if (thinkingRef.current || ttsBusy.current) return
-    const text = (answerRef.current || answer).trim()
+    const text = answerRef.current.trim()
     if (!text) return
     if (!hasEnoughAnswerLength(text)) {
       setError('Say a bit more (a few sentences) so the interviewer can follow up — then Continue.')
@@ -526,10 +550,12 @@ export default function Solo({ onHome, noProviders, initialProfile, kitId, kitNa
     }
     submitLockRef.current = true
     // Keep STT graph alive; thinking/ttsBusy gates ignore finals until next answer.
-    const durationMs = answerStart.current ? Date.now() - answerStart.current : null
-    const spoken = !!answerSpokenRef.current
-    const meta = { ...analyze(text, durationMs), spoken }
-    const next = [...transcriptRef.current, { role: 'candidate', text, meta }]
+    let next = retryTranscript
+    if (!next) {
+      const durationMs = answerStart.current ? Date.now() - answerStart.current : null
+      const meta = { ...analyze(text, durationMs), spoken: !!answerSpokenRef.current }
+      next = [...transcriptRef.current, { role: 'candidate', text, meta }]
+    }
     setTranscript(next)
     transcriptRef.current = next
     setAnswer('')
@@ -561,10 +587,16 @@ export default function Solo({ onHome, noProviders, initialProfile, kitId, kitNa
   }
 
   function retryTurn() {
-    if (!sessionActiveRef.current || phaseRef.current !== 'live') return
+    const retry = retryTranscriptRef.current
+    if (!retry || !isActivePractice() || startLockRef.current || submitLockRef.current) return
     if (thinkingRef.current || ttsBusy.current) return
-    setError('')
-    requestTurn(transcriptRef.current)
+    const last = retry.at(-1)
+    if (last?.role === 'candidate') {
+      if (last.text === answerRef.current.trim()) return submit(retry)
+      return
+    }
+    startLockRef.current = true
+    return requestTurn(retry)
   }
 
   function repeatQuestion() {
@@ -579,8 +611,10 @@ export default function Solo({ onHome, noProviders, initialProfile, kitId, kitNa
   }
 
   async function end() {
+    if (!isActivePractice()) return
     turnGen.current.bump()
     ttsGen.current.bump()
+    retryTranscriptRef.current = null
     cancelAutoSubmit()
     clearTimeout(ttsWatchdogRef.current)
     ttsBusy.current = false
@@ -591,7 +625,8 @@ export default function Solo({ onHome, noProviders, initialProfile, kitId, kitNa
     setThinking(false)
     submitLockRef.current = false
 
-    const hasAnswers = transcriptRef.current.some(t => t.role === 'candidate')
+    const completedTranscript = transcriptRef.current
+    const hasAnswers = completedTranscript.some(t => t.role === 'candidate')
     if (!hasAnswers) {
       if (!endConfirmRef.current) {
         endConfirmRef.current = true
@@ -607,40 +642,49 @@ export default function Solo({ onHome, noProviders, initialProfile, kitId, kitNa
 
     endConfirmRef.current = false
     setEndingEmpty(false)
-    // Scoring: leave live so requestTurn isCurrent fails; keep sessionActive until done
+    // Flush the latest transcript before async scoring so unmount can leave a recoverable draft.
+    checkpoint(completedTranscript)
+    const evaluation = turnGen.current.start()
+    const canCommit = () => evaluation.isCurrent() && phaseRef.current === 'evaluating'
+      && activeAccountScope() === ownerScope
     setEvaluating(true)
     setPhase('evaluating')
     phaseRef.current = 'evaluating'
 
     try {
-      const res = await apiFetch('/api/evaluate', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ config, transcript: transcriptRef.current, profile, provider: effProvider })
-      }).then(r => r.json())
-      let rep = res.report || { error: res.error || 'Evaluation failed' }
-      const stored = await saveSession({ report: rep, transcript: transcriptRef.current, config: { ...config, freeModels, interviewSetup: interviewConfigRef.current }, profile })
+      let rep
+      try {
+        const res = await apiFetch('/api/evaluate', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: evaluation.signal,
+          body: JSON.stringify({ config, transcript: completedTranscript, profile, provider: effProvider })
+        }).then(r => r.json())
+        rep = res.report || { error: res.error || 'Evaluation failed' }
+      } catch (e) {
+        rep = { error: e.message || 'Evaluation failed' }
+      }
+      if (!canCommit()) return
+      const stored = await saveSession({
+        report: rep, transcript: completedTranscript,
+        config: { ...config, freeModels, interviewSetup: interviewConfigRef.current }, profile,
+      }, { canCommit }).catch(() => null)
+      if (!canCommit()) return
       if (!stored) rep = { ...rep, _storageWarning: 'This session could not be saved. Copy the transcript before leaving this screen.' }
       else if (stored.storagePruned) rep = { ...rep, _storageWarning: `Saved this session after removing ${stored.storagePruned} oldest local session${stored.storagePruned === 1 ? '' : 's'} to free space.` }
+      if (stored) clearSoloDraft(draftScope)
       setReport(rep)
       setPhase('report')
       phaseRef.current = 'report'
-    } catch (e) {
-      let rep = { error: e.message || 'Evaluation failed' }
-      const stored = await saveSession({ report: rep, transcript: transcriptRef.current, config: { ...config, freeModels, interviewSetup: interviewConfigRef.current }, profile, note: 'evaluate_error' })
-      if (!stored) rep = { ...rep, _storageWarning: 'This session could not be saved. Copy the transcript before leaving this screen.' }
-      else if (stored.storagePruned) rep = { ...rep, _storageWarning: `Saved this session after removing ${stored.storagePruned} oldest local session${stored.storagePruned === 1 ? '' : 's'} to free space.` }
-      setReport(rep)
-      setPhase('report')
-      phaseRef.current = 'report'
+      sessionActiveRef.current = false
+      setResumeDraft(null)
+      setEvaluating(false)
+      trackProductEvent('solo_evaluated', { ok: true })
+    } finally {
+      evaluation.finish()
     }
-    sessionActiveRef.current = false
-    clearSoloDraft(draftScope)
-    setResumeDraft(null)
-    setEvaluating(false)
-    trackProductEvent('solo_evaluated', { ok: true })
   }
 
   function practiceAgain() {
+    if (activeAccountScope() !== ownerScope) return
     try { window.speechSynthesis?.cancel() } catch {}
     clearTimeout(ttsWatchdogRef.current)
     cancelAutoSubmit()
@@ -677,55 +721,52 @@ export default function Solo({ onHome, noProviders, initialProfile, kitId, kitNa
 
   // ── SETUP ─────────────────────────────────────────────────────────────────────
   if (phase === 'setup') return (
-    <div style={{ maxWidth: 760, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 16, fontFamily: T.font, paddingBottom: 20 }}>
+    <div className="mm-solo-setup" style={{ fontFamily: T.font }}>
       <div>
-        <div style={{ fontSize: readableTextSize(22), fontWeight: 600, color: T.text1 }}>Solo Practice</div>
-        <div style={{ fontSize: readableTextSize(13), color: T.text2, marginTop: 3 }}>Practice with an interviewer who has read your resume &amp; JD — a real conversation, not a question bank.</div>
+        <h1 style={{ margin: 0, fontSize: workspaceTextSize(28), fontWeight: 600, color: T.text1 }}>Solo practice</h1>
+        {kitScoped && <p style={{ margin: '4px 0 0', fontSize: workspaceTextSize(13), color: T.text2 }}>{kitName || 'Interview Kit'}</p>}
       </div>
 
       {noProviders && (
-        <div style={{ background: 'rgba(244,63,94,0.1)', border: '1px solid rgba(244,63,94,0.35)', borderRadius: T.rCtrl, padding: '10px 12px', fontSize: readableTextSize(12), color: '#fca5a5' }}>
+        <div style={{ background: 'rgba(244,63,94,0.1)', border: '1px solid rgba(244,63,94,0.35)', borderRadius: T.rCtrl, padding: '10px 12px', fontSize: workspaceTextSize(12), color: '#fca5a5' }}>
           ⚠ No AI configured — the interviewer needs a model to run. Add an AI key in <strong>Settings</strong> (or switch to MockMate AI) before starting.
         </div>
       )}
-      {setupError && <div role="alert" style={{ fontSize: readableTextSize(12), color: '#fca5a5' }}>⚠ {setupError}</div>}
+      {setupError && <div role="alert" style={{ fontSize: workspaceTextSize(12), color: '#fca5a5' }}>⚠ {setupError}</div>}
       {resumeDraft?.transcript?.length > 0 && (
-        <div style={{ background: 'rgba(20,184,166,0.1)', border: '1px solid rgba(20,184,166,0.35)', borderRadius: T.rCtrl, padding: '10px 12px', fontSize: readableTextSize(12), color: T.text2 }}>
+        <div style={{ background: 'rgba(20,184,166,0.1)', border: '1px solid rgba(20,184,166,0.35)', borderRadius: T.rCtrl, padding: '10px 12px', fontSize: workspaceTextSize(12), color: T.text2 }}>
           <strong style={{ color: '#5eead4' }}>Interrupted practice found.</strong> {resumeDraft.transcript.length} saved turn{resumeDraft.transcript.length === 1 ? '' : 's'} can be recovered.
-          <span style={{ float: 'right', display: 'inline-flex', gap: 6 }}>
+          <span className="mm-solo-setup-actions" style={{ marginTop: 8 }}>
             <button onClick={resumeInterrupted} style={{ ...textInput, width: 'auto', padding: '5px 10px', cursor: 'pointer' }}>Resume</button>
             <button onClick={() => { clearSoloDraft(draftScope); setResumeDraft(null) }} style={{ ...textInput, width: 'auto', padding: '5px 10px', cursor: 'pointer' }}>Discard</button>
           </span>
         </div>
       )}
-      {error && phase === 'setup' && <div role="alert" style={{ fontSize: readableTextSize(12), color: '#fca5a5' }}>⚠ {error}</div>}
+      {error && <div role="alert" style={{ fontSize: workspaceTextSize(12), color: T.danger }}>⚠ {error}</div>}
 
-      <div role="status" style={{
-        display: 'flex', alignItems: 'center', gap: 10, padding: '10px 14px',
-        background: canSpeak ? 'rgba(20,184,166,0.1)' : T.surface1,
-        border: `1px solid ${canSpeak ? 'rgba(20,184,166,0.35)' : T.border}`,
-        borderRadius: T.rCtrl, fontSize: readableTextSize(13), color: T.text2,
-      }}>
-        <span style={{ fontWeight: 600, color: canSpeak ? '#5eead4' : T.text3 }}>
-          {canSpeak ? 'Voice On' : 'Voice Off'}
-        </span>
-        <span style={{ color: T.text3 }}>
-          {canSpeak
-            ? '— answer out loud or type.'
-            : '— type your replies. Add a Deepgram key in Settings for voice.'}
-        </span>
+      <div className="mm-solo-setup-actions">
+        <button type="button" onClick={start} disabled={!canStartSolo}
+          style={{ minHeight: 44, padding: '0 18px', background: canStartSolo ? T.accent : T.surface2, color: canStartSolo ? T.onAccent : T.text3, border: 'none', borderRadius: T.rCtrl, fontSize: workspaceTextSize(14), fontWeight: 600, cursor: canStartSolo ? 'pointer' : 'default', fontFamily: T.font }}>
+          Begin interview
+        </button>
+        <button type="button" onClick={onHome} style={{ minHeight: 44, padding: '0 16px', background: 'transparent', color: T.text2, border: `1px solid ${T.borderStrong}`, borderRadius: T.rCtrl, fontSize: workspaceTextSize(13), cursor: 'pointer', fontFamily: T.font }}>Back</button>
+      </div>
+      <div role="status" style={{ fontSize: workspaceTextSize(12), color: T.text2 }}>
+        {canSpeak ? 'Type your answers or use the microphone during practice.'
+          : managed ? 'Type your answers. Voice is currently unavailable.'
+          : 'Type your answers. Add a Deepgram key in Settings to use voice.'}
       </div>
 
-      <Section title="Your materials" hint="Resume + JD for the interviewer · optional knowledge bank for grounding.">
-        <div style={{ fontSize: readableTextSize(11.5), color: T.text3, lineHeight: 1.45, marginBottom: 4 }}>
-          {kitScoped ? 'Use this Kit’s role, resume, JD, focus notes, and checked Kit-only materials for practice.' : 'Paste resume & JD here (required for good questions). Extra knowledge banks go below — checked items are retrieved during the session.'}
+      <Section title="Your materials" collapsible open={materialsInitiallyOpen}>
+        <div style={{ fontSize: workspaceTextSize(12), color: T.text2, lineHeight: 1.45 }}>
+          {kitScoped ? 'Practice uses this Kit’s role, resume, job description, focus notes, and selected materials.' : 'Use a resume, job description, or selected documents to guide the questions.'}
         </div>
         <div>
           <Label htmlFor={`${soloFormId}-resume`}>Resume</Label>
-          <textarea id={`${soloFormId}-resume`} rows={5} style={{ ...textInput, resize: 'vertical' }} value={profile.resume || ''} placeholder="Paste your resume text…" onChange={e => patchProfile({ resume: e.target.value })} />
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
+          <textarea id={`${soloFormId}-resume`} rows={4} style={{ ...textInput, resize: 'vertical' }} value={profile.resume || ''} placeholder="Paste your resume text…" onChange={e => patchProfile({ resume: e.target.value })} />
+          <div className="mm-solo-setup-actions" style={{ marginTop: 6 }}>
             <button type="button" onClick={() => resumeFileRef.current?.click()} aria-label="Upload resume PDF"
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: readableTextSize(11), color: '#5eead4', cursor: 'pointer', background: 'rgba(13,148,136,0.12)', border: '1px solid rgba(13,148,136,0.3)', borderRadius: 6, padding: '4px 9px', fontFamily: T.font }}>
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: workspaceTextSize(11), color: '#5eead4', cursor: 'pointer', background: 'rgba(13,148,136,0.12)', border: '1px solid rgba(13,148,136,0.3)', borderRadius: 6, padding: '4px 9px', fontFamily: T.font }}>
               Upload PDF
             </button>
             <input ref={resumeFileRef} type="file" accept="application/pdf,.pdf" aria-label="Choose a resume PDF" style={{ display: 'none' }}
@@ -739,15 +780,15 @@ export default function Solo({ onHome, noProviders, initialProfile, kitId, kitNa
                   else setPdfMsg('No text found (scanned image?) — paste instead')
                 } catch { setPdfMsg('Could not read that PDF — paste the text instead') }
               }} />
-            {pdfMsg && <span role={/No text|Could not|scanned/i.test(pdfMsg) ? 'alert' : 'status'} aria-live={/No text|Could not|scanned/i.test(pdfMsg) ? 'assertive' : 'polite'} style={{ fontSize: readableTextSize(11), color: /No text|Could not|scanned/i.test(pdfMsg) ? '#fca5a5' : '#86efac' }}>{pdfMsg}</span>}
+            {pdfMsg && <span role={/No text|Could not|scanned/i.test(pdfMsg) ? 'alert' : 'status'} aria-live={/No text|Could not|scanned/i.test(pdfMsg) ? 'assertive' : 'polite'} style={{ fontSize: workspaceTextSize(11), color: /No text|Could not|scanned/i.test(pdfMsg) ? '#fca5a5' : '#86efac' }}>{pdfMsg}</span>}
           </div>
         </div>
         <div>
           <Label htmlFor={`${soloFormId}-job-description`}>Job description</Label>
-          <textarea id={`${soloFormId}-job-description`} rows={4} style={{ ...textInput, resize: 'vertical' }} value={profile.jobDescription || ''} placeholder="Paste the JD you’re practicing for…" onChange={e => patchProfile({ jobDescription: e.target.value })} />
+          <textarea id={`${soloFormId}-job-description`} rows={3} style={{ ...textInput, resize: 'vertical' }} value={profile.jobDescription || ''} placeholder="Paste the job description…" onChange={e => patchProfile({ jobDescription: e.target.value })} />
         </div>
         {!hasContext && (
-          <div role="status" style={{ fontSize: readableTextSize(12), color: '#fbbf24' }}>Add a resume or JD so questions stay practical and conversational.</div>
+          <div role="status" style={{ fontSize: workspaceTextSize(12), color: '#fbbf24' }}>Add a resume or JD so questions stay practical and conversational.</div>
         )}
         <div>
           <Label>Knowledge & notes (optional)</Label>
@@ -760,10 +801,7 @@ export default function Solo({ onHome, noProviders, initialProfile, kitId, kitNa
         </div>
       </Section>
 
-      <Section title="Interview Playbook" hint="Recommended — 1-click role templates, saved presets & auto-routed rules for Solo and Live.">
-        <div style={{ fontSize: readableTextSize(11.5), color: T.text2, lineHeight: 1.5 }}>
-          Pick a role playbook or insert modular rule blocks (`VOICE:`, `TRUTH:`, `CODING/DSA:`, `SYSTEM DESIGN:`, `SQL/DATABASE:`). The same playbook carries into Live Interview.
-        </div>
+      <Section title="Interview playbook" collapsible>
         <CustomPromptStudio
           value={profile.customPrompt || ''}
           onChange={nextPrompt => patchProfile({ customPrompt: String(nextPrompt || '').slice(0, CUSTOM_INSTRUCTIONS_STORE_MAX) })}
@@ -771,13 +809,19 @@ export default function Solo({ onHome, noProviders, initialProfile, kitId, kitNa
       </Section>
 
       <Section title="Interview">
-        <div>
-          <Label htmlFor={`${soloFormId}-name`}>Your name</Label>
-          <input id={`${soloFormId}-name`} autoComplete="name" style={textInput} value={profile.name || ''} placeholder="How should the interviewer address you?" onChange={e => patchProfile({ name: e.target.value })} />
-        </div>
-        <div>
-          <Label htmlFor={`${soloFormId}-role`}>Role</Label>
-          <input id={`${soloFormId}-role`} style={textInput} value={profile.targetRole || ''} placeholder="e.g. Senior Backend Engineer" onChange={e => patchProfile({ targetRole: e.target.value })} />
+        <div className="mm-solo-setup-fields">
+          <div>
+            <Label htmlFor={`${soloFormId}-role`}>Role</Label>
+            <input id={`${soloFormId}-role`} style={textInput} value={profile.targetRole || ''} placeholder="e.g. Senior backend engineer" onChange={e => patchProfile({ targetRole: e.target.value })} />
+          </div>
+          <div>
+            <Label htmlFor={`${soloFormId}-company`}>Company (optional)</Label>
+            <input id={`${soloFormId}-company`} style={textInput} value={profile.targetCompany || ''} onChange={e => patchProfile({ targetCompany: e.target.value })} />
+          </div>
+          <div>
+            <Label htmlFor={`${soloFormId}-name`}>Your name</Label>
+            <input id={`${soloFormId}-name`} autoComplete="name" style={textInput} value={profile.name || ''} onChange={e => patchProfile({ name: e.target.value })} />
+          </div>
         </div>
         <div>
           <Chips label="Experience" options={['Student / New grad', '1–3 years', '4–6 years', '7+ years']} value={profile.yearsExp || ''} onChange={v => patchProfile({ yearsExp: v })} />
@@ -790,52 +834,31 @@ export default function Solo({ onHome, noProviders, initialProfile, kitId, kitNa
         </div>
       </Section>
 
-      <Section title="Target company" hint="Optional — every company and every attempt can use a different setup.">
-        <Label htmlFor={`${soloFormId}-company`}>Company</Label>
-        <input id={`${soloFormId}-company`} style={textInput} value={profile.targetCompany || ''} placeholder="Type any company, e.g. RealPage, Teradata, Amazon…" onChange={e => patchProfile({ targetCompany: e.target.value })} />
-        <div style={{ fontSize: readableTextSize(11), color: T.text3, lineHeight: 1.45 }}>
-          This does not restrict your account to one company. MockMate snapshots the active company, role, playbook and selected documents when the session begins.
+      <Section title="Session options" collapsible>
+        <Chips label="Voice style" options={['Professional', 'Friendly', 'Concise', 'Detailed']} value={voiceStyle} onChange={v => { setVoiceStyle(v); patchProfile({ voiceStyle: v }) }} />
+        <div role="status" style={{ fontSize: workspaceTextSize(11), color: T.text2, lineHeight: 1.5 }}>
+          {freeModels
+            ? 'OpenRouter selects an available free text model. Rate limits apply. Document retrieval and voice use their own providers.'
+            : 'MockMate selects an available model automatically and switches when necessary.'}
         </div>
+        {!managed && (freeModels || providers.some(provider => provider.id === 'openrouter')) && (
+          <label style={{ color: T.text2, fontSize: workspaceTextSize(13) }}>
+            <input type="checkbox" checked={freeModels} onChange={e => setFreeModels(e.target.checked)} /> Use OpenRouter Free Models for Solo
+          </label>
+        )}
+        <div>
+          <Label htmlFor={`${soloFormId}-language`}>Language</Label>
+          <select id={`${soloFormId}-language`} value={profile.language || 'English'} onChange={e => patchProfile({ language: e.target.value })} style={{ ...textInput, maxWidth: 340 }}>
+            {LANGUAGES.map(l => <option key={l} value={l}>{l}</option>)}
+          </select>
+        </div>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 9, cursor: 'pointer', fontSize: workspaceTextSize(13), color: T.text2 }}>
+          <input type="checkbox" checked={tts} onChange={() => setTts(v => !v)} /> Interviewer speaks the questions aloud
+        </label>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 9, cursor: 'pointer', fontSize: workspaceTextSize(13), color: T.text2 }}>
+          <input type="checkbox" checked={relentless} onChange={() => setRelentless(v => !v)} /> Challenge mode — pushes back on canned answers
+        </label>
       </Section>
-
-      <details style={{ background: T.surface1, border: `1px solid ${T.border}`, borderRadius: T.rCard, padding: '12px 16px' }}>
-        <summary style={{ cursor: 'pointer', fontSize: readableTextSize(13), fontWeight: 600, color: T.text2 }}>Session options</summary>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14, marginTop: 14 }}>
-          <div>
-            <Chips label="Voice style" options={['Professional', 'Friendly', 'Concise', 'Detailed']} value={voiceStyle} onChange={v => { setVoiceStyle(v); patchProfile({ voiceStyle: v }) }} />
-          </div>
-          <div role="status" style={{ fontSize: readableTextSize(11), color: T.text2, lineHeight: 1.5 }}>
-            {freeModels
-              ? 'OpenRouter selects an available free text model. Rate limits apply. Document retrieval and voice use their own providers.'
-              : 'MockMate selects an available model automatically and switches when necessary.'}
-          </div>
-          {!managed && (freeModels || providers.some(provider => provider.id === 'openrouter')) && (
-            <label style={{ color: T.text2, fontSize: readableTextSize(13) }}>
-              <input type="checkbox" checked={freeModels} onChange={e => setFreeModels(e.target.checked)} /> Use OpenRouter Free Models for Solo
-            </label>
-          )}
-          <div>
-            <Label htmlFor={`${soloFormId}-language`}>Language</Label>
-            <select id={`${soloFormId}-language`} value={profile.language || 'English'} onChange={e => patchProfile({ language: e.target.value })} style={{ ...textInput, maxWidth: 340 }}>
-              {LANGUAGES.map(l => <option key={l} value={l}>{l}</option>)}
-            </select>
-          </div>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 9, cursor: 'pointer', fontSize: readableTextSize(13), color: T.text2 }}>
-            <input type="checkbox" checked={tts} onChange={() => setTts(v => !v)} /> Interviewer speaks the questions aloud
-          </label>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 9, cursor: 'pointer', fontSize: readableTextSize(13), color: T.text2 }}>
-            <input type="checkbox" checked={relentless} onChange={() => setRelentless(v => !v)} /> Challenge mode — pushes back on canned answers
-          </label>
-        </div>
-      </details>
-
-      <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-        <button onClick={start} disabled={!canStartSolo}
-          style={{ flex: 1, height: 48, background: canStartSolo ? T.accent : T.surface2, color: canStartSolo ? '#fff' : T.text3, border: 'none', borderRadius: T.rCtrl, fontSize: readableTextSize(15), fontWeight: 600, cursor: canStartSolo ? 'pointer' : 'default', fontFamily: T.font }}>
-          Begin interview →
-        </button>
-        <button onClick={onHome} style={{ height: 48, padding: '0 20px', background: 'transparent', color: T.text2, border: `1px solid ${T.borderStrong}`, borderRadius: T.rCtrl, fontSize: readableTextSize(13), cursor: 'pointer', fontFamily: T.font }}>Back</button>
-      </div>
     </div>
   )
 
@@ -843,8 +866,8 @@ export default function Solo({ onHome, noProviders, initialProfile, kitId, kitNa
   if (phase === 'evaluating' || evaluating) {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: 320, fontFamily: T.font, gap: 12 }}>
-        <div style={{ fontSize: readableTextSize(16), fontWeight: 600, color: T.text1 }}>Scoring your interview…</div>
-        <div style={{ fontSize: readableTextSize(13), color: T.text3 }}>Hang tight — building your report.</div>
+        <div style={{ fontSize: workspaceTextSize(16), fontWeight: 600, color: T.text1 }}>Scoring your interview…</div>
+        <div style={{ fontSize: workspaceTextSize(13), color: T.text3 }}>Hang tight — building your report.</div>
       </div>
     )
   }
@@ -861,78 +884,84 @@ export default function Solo({ onHome, noProviders, initialProfile, kitId, kitNa
     ? 'Waiting for the first question…'
     : 'Interviewer is preparing the next question…'
   const panel = { background: T.surface1, border: `1px solid ${T.border}`, borderRadius: T.rCard, display: 'flex', flexDirection: 'column', minHeight: 0 }
+
+  function applyPracticeQuestion(event) {
+    event.preventDefault()
+    const question = practiceQ.trim()
+    if (!question || busyUi) return
+    if (answerRef.current.trim() && !window.confirm('Use this practice question and discard your unsent answer?')) return
+    setPracticeQ('')
+    cancelAutoSubmit()
+    if (retryTranscriptRef.current) {
+      retryTranscriptRef.current = null
+      setError('')
+    }
+    setTranscript(t => [...t, { role: 'interviewer', text: question, kind: 'question', ts: Date.now() }])
+    setAnswer('')
+    answerRef.current = ''
+    answerSpokenRef.current = false
+    answerStart.current = null
+    endConfirmRef.current = false
+    setEndingEmpty(false)
+  }
   const busyUi = thinking || ttsPlaying
+  const failedTurn = retryTranscriptRef.current?.at(-1)
+  const canRetryTurn = retryTranscriptRef.current && (failedTurn?.role !== 'candidate' || failedTurn.text === answer.trim())
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 150px)', minHeight: 460, fontFamily: T.font, gap: 12 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexShrink: 0 }}>
-        <div style={{ fontSize: readableTextSize(15), fontWeight: 600, color: T.text1 }}>{profile.targetRole || 'Interview'}</div>
-        <span style={{ fontSize: readableTextSize(12), color: T.text3 }}>{interviewType}{profile.targetCompany ? ` · ${profile.targetCompany}` : ''}</span>
-        <span style={{ fontSize: readableTextSize(12), fontWeight: 600, color: T.accentFrom, background: 'rgba(20,184,166,0.12)', border: '1px solid rgba(20,184,166,0.3)', borderRadius: 999, padding: '2px 10px' }}
-          aria-label={`Question ${currentQuestion || Math.max(1, transcript.filter(t => t.role === 'interviewer').length)}`}>
-          Q{currentQuestion || Math.max(1, transcript.filter(t => t.role === 'interviewer').length || 1)}
-        </span>
-        {speech.reconnecting && (
-          <span role="status" style={{ fontSize: readableTextSize(11.5), color: '#fbbf24' }}>Reconnecting voice…</span>
-        )}
-        <span style={{ marginLeft: 'auto', fontSize: readableTextSize(13), color: T.text2, fontVariantNumeric: 'tabular-nums' }}>⏱ {fmtClock(clock)}</span>
-        <button onClick={end} disabled={evaluating}
-          style={{ height: 34, padding: '0 14px', background: endingEmpty ? 'rgba(239,68,68,0.28)' : 'rgba(239,68,68,0.14)', color: '#f87171', border: '1px solid rgba(239,68,68,0.35)', borderRadius: T.rCtrl, fontSize: readableTextSize(12.5), fontWeight: 600, cursor: 'pointer', fontFamily: T.font }}>
-          {evaluating ? 'Scoring…' : endingEmpty ? 'End again to leave' : 'End interview'}
-        </button>
+    <div className="mm-solo-interview" style={{ fontFamily: T.font }}>
+      <div className="mm-solo-session-header">
+        <div className="mm-solo-session-context">
+          <h1 style={{ margin: 0, fontSize: workspaceTextSize(24), fontWeight: 600, color: T.text1 }}>{profile.targetRole || 'Interview'}</h1>
+          <div className="mm-solo-session-meta">
+            <span style={{ fontSize: workspaceTextSize(12), color: T.text3 }}>{interviewType}{profile.targetCompany ? ` · ${profile.targetCompany}` : ''}</span>
+            <span style={{ fontSize: workspaceTextSize(12), fontWeight: 600, color: T.accentFrom, background: 'rgba(20,184,166,0.12)', border: '1px solid rgba(20,184,166,0.3)', borderRadius: 999, padding: '2px 10px' }}
+              aria-label={`Question ${currentQuestion || Math.max(1, transcript.filter(t => t.role === 'interviewer').length)}`}>
+              Q{currentQuestion || Math.max(1, transcript.filter(t => t.role === 'interviewer').length || 1)}
+            </span>
+            {speech.reconnecting && (
+              <span role="status" style={{ fontSize: workspaceTextSize(12), color: '#fbbf24' }}>Reconnecting voice…</span>
+            )}
+          </div>
+        </div>
+        <div className="mm-solo-session-actions">
+          <span style={{ fontSize: workspaceTextSize(13), color: T.text2, fontVariantNumeric: 'tabular-nums' }}>⏱ {fmtClock(clock)}</span>
+          <button onClick={end} disabled={evaluating}
+            style={{ minHeight: 44, padding: '8px 14px', background: endingEmpty ? 'rgba(239,68,68,0.28)' : 'rgba(239,68,68,0.14)', color: '#f87171', border: '1px solid rgba(239,68,68,0.35)', borderRadius: T.rCtrl, fontSize: workspaceTextSize(13), fontWeight: 600, cursor: 'pointer', fontFamily: T.font }}>
+            {evaluating ? 'Scoring…' : endingEmpty ? 'End again to leave' : 'End interview'}
+          </button>
+        </div>
       </div>
 
       {autoSubmitIn > 0 && (
-        <div role="status" aria-live="assertive" style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px', background: 'rgba(20,184,166,0.12)', border: '1px solid rgba(20,184,166,0.35)', borderRadius: T.rCtrl, fontSize: readableTextSize(13), color: T.text1, flexShrink: 0 }}>
+        <div role="status" aria-live="assertive" style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px', background: 'rgba(20,184,166,0.12)', border: '1px solid rgba(20,184,166,0.35)', borderRadius: T.rCtrl, fontSize: workspaceTextSize(13), color: T.text1, flexShrink: 0 }}>
           <span>Sending in {autoSubmitIn}s</span>
           <button type="button" onClick={cancelAutoSubmit}
-            style={{ marginLeft: 'auto', height: 28, padding: '0 12px', background: T.surface2, color: T.text1, border: `1px solid ${T.border}`, borderRadius: T.rCtrl, cursor: 'pointer', fontSize: readableTextSize(12), fontFamily: T.font }}>
+            style={{ marginLeft: 'auto', height: 28, padding: '0 12px', background: T.surface2, color: T.text1, border: `1px solid ${T.border}`, borderRadius: T.rCtrl, cursor: 'pointer', fontSize: workspaceTextSize(12), fontFamily: T.font }}>
             Cancel
           </button>
         </div>
       )}
 
-      <div style={{ flex: 1, display: 'grid', gridTemplateColumns: 'minmax(280px, 0.9fr) minmax(0, 1.4fr)', gap: 12, minHeight: 0 }}>
-        {/* Quiet history */}
-        <div style={panel}>
-          <div style={{ padding: '11px 14px', borderBottom: `1px solid ${T.border}`, fontSize: readableTextSize(12), fontWeight: 600, color: T.text2 }}>Conversation</div>
-          <div style={{ flex: 1, overflowY: 'auto', padding: '14px', display: 'flex', flexDirection: 'column', gap: 12 }}>
-            {transcript.length > 48 && (
-              <div style={{ fontSize: readableTextSize(11), color: T.text3 }}>Showing latest 48 turns · full transcript kept for scoring</div>
-            )}
-            {transcript.slice(-48).map((t, i) => (
-              <div key={`${transcript.length}-${i}`} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <span style={{ fontSize: readableTextSize(10.5), fontWeight: 600, letterSpacing: '0.04em', color: t.role === 'interviewer' ? T.accentFrom : T.text3 }}>
-                  {t.role === 'interviewer' ? (t.kind === 'followup' ? 'FOLLOW-UP' : 'INTERVIEWER') : 'YOU'}
-                </span>
-                <div style={{ fontSize: readableTextSize(13), lineHeight: 1.55, color: t.role === 'interviewer' ? T.text1 : T.text2 }}>{t.text}</div>
-                {t.grounding && <div style={{ fontSize: readableTextSize(10.5), color: T.text3 }}>About: {t.grounding}</div>}
-              </div>
-            ))}
-            {thinking && <div style={{ fontSize: readableTextSize(12), color: T.text3, fontStyle: 'italic' }}>{thinkingCopy}</div>}
-            <div ref={bottomRef} />
-          </div>
-        </div>
-
-        {/* Center stage */}
-        <div style={{ ...panel, background: 'transparent', border: 'none', gap: 12 }}>
-          <div style={{ ...panel, flex: 1, padding: '18px 20px', justifyContent: 'space-between' }}>
+      <div className="mm-solo-grid">
+        <div className="mm-solo-composer">
+          <div style={{ ...panel, padding: 'clamp(12px, 3vw, 20px)', justifyContent: 'space-between' }}>
             <div>
-              <div style={{ fontSize: readableTextSize(11), fontWeight: 600, letterSpacing: '0.06em', color: T.text3 }}>
+              <div style={{ fontSize: workspaceTextSize(11), fontWeight: 600, letterSpacing: '0.06em', color: T.text3 }}>
                 Q{currentQuestion || Math.max(1, transcript.filter(t => t.role === 'interviewer').length || 1)} · {beatLabel.toUpperCase()}
               </div>
-              <div style={{ fontSize: readableTextSize(20), fontWeight: 500, color: T.text1, lineHeight: 1.4, marginTop: 12 }}>
+              <div style={{ fontSize: workspaceTextSize(24), fontWeight: 500, color: T.text1, lineHeight: 1.4, marginTop: 8 }}>
                 {thinking && !lastQuestion ? 'Waiting for the first question…' : (lastQuestion || '…')}
               </div>
               {lastTurn?.grounding && (
-                <div style={{ marginTop: 10, display: 'inline-block', fontSize: readableTextSize(11), color: '#5eead4', background: 'rgba(20,184,166,0.12)', border: '1px solid rgba(20,184,166,0.3)', borderRadius: 999, padding: '3px 10px' }}>
+                <div style={{ marginTop: 10, display: 'inline-block', fontSize: workspaceTextSize(11), color: '#5eead4', background: 'rgba(20,184,166,0.12)', border: '1px solid rgba(20,184,166,0.3)', borderRadius: 999, padding: '3px 10px' }}>
                   About: {lastTurn.grounding}
                 </div>
               )}
             </div>
             <div style={{ marginTop: 16 }}>
               <Waveform active={speech.active && !ttsPlaying} />
-              <div role="status" aria-live="polite" style={{ textAlign: 'center', fontSize: readableTextSize(11.5), color: T.text3, marginTop: 6 }}>
+              <div role="status" aria-live="polite" style={{ textAlign: 'center', fontSize: workspaceTextSize(11.5), color: T.text3, marginTop: 6 }}>
                 {ttsPlaying ? 'Interviewer speaking…'
                   : micStarting ? 'Starting mic…'
                   : speech.reconnecting ? 'Reconnecting…'
@@ -943,90 +972,102 @@ export default function Solo({ onHome, noProviders, initialProfile, kitId, kitNa
             </div>
           </div>
 
-          <form
-            onSubmit={e => {
-              e.preventDefault()
-              const q = practiceQ.trim()
-              if (!q || busyUi) return
-              setPracticeQ('')
-              cancelAutoSubmit()
-              setTranscript(t => [...t, { role: 'interviewer', text: q, kind: 'question', ts: Date.now() }])
-              setAnswer('')
-              endConfirmRef.current = false
-              setEndingEmpty(false)
-            }}
-            style={{ display: 'flex', gap: 8, flexShrink: 0 }}
-          >
-            <input
-              type="text"
-              value={practiceQ}
-              onChange={e => setPracticeQ(e.target.value)}
-              placeholder="Type a question to practice · Enter"
-              disabled={busyUi}
-              aria-label="Type a practice question"
-              style={{ ...textInput, flex: 1, height: 40 }}
-            />
-            <button type="submit" disabled={!practiceQ.trim() || busyUi}
-              style={{ height: 40, padding: '0 14px', flexShrink: 0, background: practiceQ.trim() && !busyUi ? T.accent : T.surface2, color: practiceQ.trim() && !busyUi ? '#fff' : T.text3, border: 'none', borderRadius: T.rCtrl, fontSize: readableTextSize(12.5), fontWeight: 600, cursor: practiceQ.trim() && !busyUi ? 'pointer' : 'default', fontFamily: T.font }}>
-              Ask
-            </button>
-          </form>
-
-          <textarea rows={3} style={{ ...textInput, resize: 'none', flexShrink: 0 }}
+          <textarea rows={3} style={{ ...textInput, fontSize: workspaceTextSize(13), resize: 'none', flexShrink: 0 }}
             aria-label="Your answer"
-            placeholder={speech.active ? 'Listening…' : canSpeak ? 'Type your answer · Enter to submit' : 'Type your answer · Enter to submit'}
+            placeholder={speech.active ? 'Listening…' : 'Type your answer · Enter to submit'}
             value={answer}
-            onChange={e => { setAnswer(e.target.value); if (endingEmpty) { endConfirmRef.current = false; setEndingEmpty(false) } }}
+            onChange={e => {
+              answerRef.current = e.target.value
+              setAnswer(e.target.value)
+              if (endingEmpty) { endConfirmRef.current = false; setEndingEmpty(false) }
+            }}
             onKeyDown={e => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return
               if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit() }
             }} />
-          {speech.interim && <div style={{ fontSize: readableTextSize(12), color: T.text3, fontStyle: 'italic', flexShrink: 0, marginTop: -4 }}>{speech.interim}…</div>}
+          {speech.interim && <div style={{ fontSize: workspaceTextSize(12), color: T.text3, fontStyle: 'italic', flexShrink: 0, marginTop: -4 }}>{speech.interim}…</div>}
 
-          <div style={{ display: 'flex', gap: 8, flexShrink: 0, flexWrap: 'wrap' }}>
+          <div className="mm-solo-turn-actions">
             {canSpeak && (
               <button type="button" onClick={() => speech.active ? stopMic() : startMic()} disabled={micStarting || ttsPlaying}
-                style={{ height: 42, width: 46, flexShrink: 0, display: 'grid', placeItems: 'center', borderRadius: T.rCtrl, cursor: 'pointer', fontSize: readableTextSize(16),
+                style={{ height: 42, width: 46, flexShrink: 0, display: 'grid', placeItems: 'center', borderRadius: T.rCtrl, cursor: 'pointer', fontSize: workspaceTextSize(16),
                   background: speech.active ? 'rgba(239,68,68,0.16)' : T.surface2, color: speech.active ? '#f87171' : T.text1, border: `1px solid ${speech.active ? 'rgba(239,68,68,0.4)' : T.border}` }}
                 aria-label={speech.active ? 'Stop listening' : (voiceRef.current === false && error ? 'Retry voice' : 'Start speaking')}
                 title={speech.active ? 'Stop listening' : (voiceRef.current === false && error ? 'Retry voice' : 'Speak')}>{speech.active ? '⏹' : '🎤'}</button>
             )}
             <button type="button" onClick={repeatQuestion} disabled={!lastQuestion || ttsPlaying || thinking}
-              style={{ height: 42, padding: '0 14px', flexShrink: 0, background: T.surface2, color: T.text2, border: `1px solid ${T.border}`, borderRadius: T.rCtrl, cursor: 'pointer', fontSize: readableTextSize(12.5), fontFamily: T.font }}
+              style={{ height: 42, padding: '0 14px', flexShrink: 0, background: T.surface2, color: T.text2, border: `1px solid ${T.border}`, borderRadius: T.rCtrl, cursor: 'pointer', fontSize: workspaceTextSize(12.5), fontFamily: T.font }}
               aria-label="Repeat question" title="Hear again">🔁 Repeat</button>
             {lastIsCandidate && !busyUi && (
               <button type="button" onClick={undoLastAnswer}
-                style={{ height: 42, padding: '0 14px', flexShrink: 0, background: T.surface2, color: T.text2, border: `1px solid ${T.border}`, borderRadius: T.rCtrl, cursor: 'pointer', fontSize: readableTextSize(12.5), fontFamily: T.font }}
+                style={{ height: 42, padding: '0 14px', flexShrink: 0, background: T.surface2, color: T.text2, border: `1px solid ${T.border}`, borderRadius: T.rCtrl, cursor: 'pointer', fontSize: workspaceTextSize(12.5), fontFamily: T.font }}
                 aria-label="Undo last answer" title="Undo last answer">↩ Undo</button>
             )}
-            <button type="button" onClick={submit} disabled={!answer.trim() || busyUi}
-              style={{ flex: 1, height: 42, background: T.accent, color: '#fff', border: 'none', borderRadius: T.rCtrl, fontSize: readableTextSize(14), fontWeight: 600, cursor: (!answer.trim() || busyUi) ? 'default' : 'pointer', opacity: (!answer.trim() || busyUi) ? 0.5 : 1, fontFamily: T.font }}
+            <button type="button" onClick={() => submit()} disabled={!answer.trim() || busyUi}
+              style={{ flex: '1 1 110px', minHeight: 44, background: T.accent, color: 'var(--mm-on-accent, #0B0D12)', border: 'none', borderRadius: T.rCtrl, fontSize: workspaceTextSize(14), fontWeight: 600, cursor: (!answer.trim() || busyUi) ? 'default' : 'pointer', opacity: (!answer.trim() || busyUi) ? 0.5 : 1, fontFamily: T.font }}
               aria-label="Continue to next turn">Continue</button>
           </div>
           {busyUi && (
-            <div role="status" style={{ fontSize: readableTextSize(11.5), color: T.text3, flexShrink: 0 }}>
+            <div role="status" style={{ fontSize: workspaceTextSize(11.5), color: T.text3, flexShrink: 0 }}>
               {ttsPlaying ? 'Wait for the interviewer to finish speaking — then Continue unlocks.' : 'Interviewer is thinking…'}
             </div>
           )}
           {error && (
-            <div role="alert" style={{ fontSize: readableTextSize(12), color: '#fca5a5', flexShrink: 0, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <div role="alert" style={{ fontSize: workspaceTextSize(12), color: '#fca5a5', flexShrink: 0, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <span>⚠ {error}</span>
-              {!thinking && !ttsPlaying && /Retry turn|Service error|tap Retry/i.test(error) && (
-                <button onClick={retryTurn} style={{ background: 'rgba(94,234,212,0.15)', border: '1px solid rgba(94,234,212,0.4)', color: '#5eead4', borderRadius: 4, padding: '3px 10px', cursor: 'pointer', fontSize: readableTextSize(11), fontWeight: 700 }}>Retry turn</button>
+              {!thinking && !ttsPlaying && canRetryTurn && (
+                <button onClick={retryTurn} style={{ background: 'rgba(94,234,212,0.15)', border: '1px solid rgba(94,234,212,0.4)', color: '#5eead4', borderRadius: 4, padding: '3px 10px', cursor: 'pointer', fontSize: workspaceTextSize(11), fontWeight: 700 }}>Retry turn</button>
               )}
               {/Voice input stopped|Could not start voice/i.test(error) && canSpeak && (
-                <button onClick={startMic} style={{ background: 'rgba(94,234,212,0.15)', border: '1px solid rgba(94,234,212,0.4)', color: '#5eead4', borderRadius: 4, padding: '3px 10px', cursor: 'pointer', fontSize: readableTextSize(11), fontWeight: 700 }}>Retry voice</button>
+                <button onClick={startMic} style={{ background: 'rgba(94,234,212,0.15)', border: '1px solid rgba(94,234,212,0.4)', color: '#5eead4', borderRadius: 4, padding: '3px 10px', cursor: 'pointer', fontSize: workspaceTextSize(11), fontWeight: 700 }}>Retry voice</button>
               )}
             </div>
           )}
-          <details style={{ fontSize: readableTextSize(12), color: T.text3 }}>
-            <summary style={{ cursor: 'pointer' }}>Coach whispers (optional)</summary>
+          <details className="mm-solo-practice-options" style={{ fontSize: workspaceTextSize(12), color: T.text2 }}>
+            <summary>Use your own question</summary>
+            <form onSubmit={applyPracticeQuestion} className="mm-solo-practice-question">
+              <input
+                type="text"
+                value={practiceQ}
+                onChange={e => setPracticeQ(e.target.value)}
+                placeholder="Enter a practice question"
+                disabled={busyUi}
+                aria-label="Type a practice question"
+                style={{ ...textInput, flex: '1 1 145px', width: 'auto', minWidth: 0, minHeight: 44 }}
+              />
+              <button type="submit" disabled={!practiceQ.trim() || busyUi}
+                style={{ minHeight: 44, padding: '0 12px', background: T.surface2, color: T.text1, border: `1px solid ${T.border}`, borderRadius: T.rCtrl, fontSize: workspaceTextSize(12), fontWeight: 600, cursor: practiceQ.trim() && !busyUi ? 'pointer' : 'default', fontFamily: T.font }}>
+                Use question
+              </button>
+            </form>
+          </details>
+          <details className="mm-solo-practice-options" style={{ fontSize: workspaceTextSize(12), color: T.text2 }}>
+            <summary>Coaching tips</summary>
             <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
               {tips.map((t, i) => <div key={i}>✓ {t}</div>)}
               {nudge && <div style={{ color: nudge.rating === 'good' ? T.success : nudge.rating === 'weak' ? '#fca5a5' : '#fbbf24' }}>{nudge.text}</div>}
             </div>
           </details>
         </div>
+
+        <section className="mm-solo-conversation" style={panel} aria-labelledby={`${soloFormId}-conversation`}>
+          <h2 id={`${soloFormId}-conversation`} style={{ margin: 0, padding: '11px 14px', borderBottom: `1px solid ${T.border}`, fontSize: workspaceTextSize(14), fontWeight: 600, color: T.text2 }}>Conversation</h2>
+          <div className="mm-solo-conversation-scroll" ref={conversationRef} tabIndex={0}>
+            {transcript.length > 48 && (
+              <div style={{ fontSize: workspaceTextSize(11), color: T.text3 }}>Showing latest 48 turns · full transcript kept for scoring</div>
+            )}
+            {transcript.slice(-48).map((t, i) => (
+              <div key={`${transcript.length}-${i}`} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: workspaceTextSize(11), fontWeight: 600, letterSpacing: '0.04em', color: t.role === 'interviewer' ? T.accentFrom : T.text3 }}>
+                  {t.role === 'interviewer' ? (t.kind === 'followup' ? 'FOLLOW-UP' : 'INTERVIEWER') : 'YOU'}
+                </span>
+                <div style={{ fontSize: workspaceTextSize(13), lineHeight: 1.55, color: t.role === 'interviewer' ? T.text1 : T.text2 }}>{t.text}</div>
+                {t.grounding && <div style={{ fontSize: workspaceTextSize(11), color: T.text3 }}>About: {t.grounding}</div>}
+              </div>
+            ))}
+            {thinking && <div style={{ fontSize: workspaceTextSize(12), color: T.text3, fontStyle: 'italic' }}>{thinkingCopy}</div>}
+          </div>
+        </section>
       </div>
     </div>
   )

@@ -30,6 +30,45 @@ describe('InterviewState Phase 1 authorities', () => {
     const hist = state.getLlmHistory({ includeLastAnswer: false })
     expect(hist.map(t => t.role)).toEqual(['interviewer', 'candidate'])
   })
+
+  it('keeps a coding screenshot and its answer available without recording it as speech', () => {
+    const state = createInterviewState()
+    state.commitQuestion('What did you learn from the outage?', null, { source: 'stt_capture' })
+    const screen = state.commitQuestion('Find the bug in the screenshot.', null, { source: 'screen_f7' })
+    state.commitAnswer({ questionId: screen.id, generationId: 'screen-answer', text: 'Check the loop boundary.' })
+    state.recordCandidate('I would start by checking the logs.')
+
+    expect(state.getUiQuestions()).toContainEqual(expect.objectContaining({ questionId: screen.id, text: screen.text }))
+    expect(state.getLlmHistory({ includeLastAnswer: true }).at(-1)).toEqual({
+      role: 'assistant',
+      text: 'Prior question: Find the bug in the screenshot.\nAI suggestion: Check the loop boundary.',
+    })
+    expect(state.getSnapshot().speechTurns.map(({ role, text }) => ({ role, text }))).toEqual([
+      { role: 'interviewer', text: 'What did you learn from the outage?' },
+      { role: 'candidate', text: 'I would start by checking the logs.' },
+    ])
+  })
+
+  it('records only actual spoken refinements when a screenshot question is updated', () => {
+    const state = createInterviewState()
+    const screen = state.commitQuestion('Find the bug in the screenshot.', null, { source: 'screen_f7' })
+    state.commitQuestion('Revised screenshot text.', null, {
+      questionId: screen.id,
+      source: 'stt_refinement',
+    })
+    expect(state.getSnapshot().speechTurns).toEqual([])
+
+    const refinements = ['Write that in Java.', 'Include a test.']
+    for (const text of refinements) {
+      state.commitQuestion(`${state.getQuestion(screen.id).text}\nInterviewer instruction: ${text}`, null, {
+        questionId: screen.id,
+        source: 'stt_refinement',
+        spokenRefinement: text,
+      })
+    }
+    expect(state.getQuestion(screen.id)).toMatchObject({ source: 'screen_f7', text: expect.stringContaining('Revised screenshot text.') })
+    expect(state.getLlmHistory()).toEqual(refinements.map(text => ({ role: 'interviewer', text })))
+  })
 })
 
 

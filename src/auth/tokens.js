@@ -13,6 +13,7 @@ export const T = {
   accent:       'linear-gradient(135deg, #14B8A6 0%, #10B981 100%)',
   accentFrom:   '#14B8A6',
   accentTo:     '#10B981',
+  onAccent:     '#082519',
   accentSoft:   'rgba(20,184,166,0.14)',
   accentBorder: 'rgba(20,184,166,0.38)',
   answerBg:           'rgba(13, 22, 29, 0.96)',
@@ -30,4 +31,35 @@ export const T = {
   font:         "'Inter', 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont, system-ui, sans-serif",
   fontDisplay:  "'Kanit', 'Segoe UI Variable Display', system-ui, -apple-system, sans-serif",
   fontMono:     "'Cascadia Code', 'JetBrains Mono', 'Consolas', 'SFMono-Regular', monospace",
+}
+
+export const workspaceTheme = {
+  ...T,
+  bg: '#0B100D',
+  rail: '#111915',
+  surface1: '#16211B',
+  surface2: '#202E26',
+  border: '#34473C',
+  borderStrong: '#526A5B',
+  text1: '#EFF6F1',
+  text2: '#B9CBBF',
+  text3: '#A0B4A7',
+  accent: '#67E8A5',
+  accentFrom: '#67E8A5',
+  accentSoft: 'rgba(103,232,165,0.13)',
+  accentBorder: 'rgba(103,232,165,0.42)',
+  focus: '#B8DDFF',
+  success: '#67E8A5',
+  warn: '#FCD68A',
+  warning: '#FCD68A',
+  danger: '#FCA5A5',
+  cardShadow: 'none',
+}
+
+export const overlayTheme = {
+  ...workspaceTheme,
+  answerBg: '#14251B',
+  answerBorder: '#38634A',
+  resumeAnswerBg: '#12291D',
+  resumeAnswerBorder: '#437257',
 }

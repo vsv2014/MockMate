@@ -19,7 +19,7 @@ When adding a hosted LLM-judge suite later, keep it opt-in (`MOCKMATE_RUN_LLM_EV
 
 ## Gate 0: representative Live session
 
-Gate 0 decides whether the Live context and completeness gap is closed before any ARCH professional-model work starts (see [`PROFESSIONAL_MODEL.md`](PROFESSIONAL_MODEL.md#10-gates-and-sequencing)). **v1.6.3 is the first release that contains #93 and #94; v1.6.2 is the prior build.** One session is an initial signal, not proof.
+Gate 0 was defined for the v1.6.3 comparison with v1.6.2, ahead of the original ARCH professional-model proposal. Keep the rubric for repeatable comparisons. For current candidates, record the exact revisions and authorized fixture and also run the packaged Live acceptance protocol. [Original sequencing](PROFESSIONAL_MODEL.md#10-gates-and-sequencing) · [Current Live acceptance](LIVE_60_MIN_ACCEPTANCE.md)
 
 ### Fixed setup (identical for every build and for LockedIn)
 

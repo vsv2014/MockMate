@@ -23,6 +23,33 @@ const source = overrides => ({
   text: '# Architecture\nThe interview service is event driven and resilient.',
   accountLabel: 'personal', revision: 'sha-1', selectedByUser: true, ...overrides,
 })
+async function approved(input) {
+  const preview = await previewSelectedSource(input)
+  return (await approveSelectedSource(preview, input, { approved: true })).record
+}
+async function updateFor(record, revision, text) {
+  return {
+    importId: record.id, accountId: record.connectedAccountId, provider: record.provider,
+    sourceId: record.sourceId, title: record.title, revision, text, sha256: await sha256(text),
+  }
+}
+function pauseDigest(text) {
+  let started
+  let release
+  const reached = new Promise(resolve => { started = resolve })
+  const resume = new Promise(resolve => { release = resolve })
+  vi.stubGlobal('crypto', { subtle: {
+    async digest(algorithm, bytes) {
+      if (new TextDecoder().decode(bytes) === text) {
+        started()
+        await resume
+      }
+      return webcrypto.subtle.digest(algorithm, bytes)
+    },
+  } })
+  return { reached, release }
+}
+
 beforeEach(() => {
   local.clear(); session.clear(); session.set('mm-active-account-scope', 'alice')
   vi.stubGlobal('localStorage', storage(local))
@@ -92,6 +119,7 @@ describe('Track B reviewed import', () => {
     const input = source({ connectedAccountId: 'github:1234' })
     const preview = await previewSelectedSource(input)
     const { record } = await approveSelectedSource(preview, input, { approved: true })
+    expect(setDocSelected(record.documentId, true)?.selected).toBe(true)
     const changed = 'This updated selected source replaces the previous version without changing document ID.'
     const update = {
       importId: record.id, accountId: 'github:1234', provider: 'github',
@@ -103,10 +131,84 @@ describe('Track B reviewed import', () => {
     expect(applied.unchanged).toBe(false)
     expect(applied.record.versions).toHaveLength(1)
     expect(applied.record.documentId).toBe(record.documentId)
-    expect(listDocs()[0].selected).toBe(false)
+    expect(listDocs()[0].selected).toBe(true)
     expect((await applyApprovedRemoteUpdate(update)).unchanged).toBe(true)
     session.set('mm-active-account-scope', 'bob')
     await expect(applyApprovedRemoteUpdate(update)).rejects.toThrow(/does not match/)
+  })
+
+  it('keeps approvals and removals made while a different import is verifying a remote update', async () => {
+    const record = await approved(source({ connectedAccountId: 'github:1234' }))
+    const removed = await approved(source({ sourceId: 'repo/main/old.md', connectedAccountId: 'github:1234' }))
+    const update = await updateFor(record, 'sha-2', 'The new approved version describes service failover.')
+    const digest = pauseDigest(update.text)
+    const pending = applyApprovedRemoteUpdate(update)
+    await digest.reached
+    const added = await approved(source({ sourceId: 'repo/main/new.md', connectedAccountId: 'github:1234' }))
+    expect(removeApprovedImport(removed.id)).toBe(true)
+    digest.release()
+    await pending
+
+    const imports = listApprovedImports()
+    expect(imports.map(row => row.id).sort()).toEqual([record.id, added.id].sort())
+    expect(imports.every(row => row.documentPresent)).toBe(true)
+    expect(imports.find(row => row.id === record.id).revision).toBe('sha-2')
+    expect(listDocs().map(doc => doc.id).sort()).toEqual([record.documentId, added.documentId].sort())
+  })
+
+  it('does not let a slow update overwrite a newer update to the same import', async () => {
+    const record = await approved(source({ connectedAccountId: 'github:1234' }))
+    const slow = await updateFor(record, 'sha-2', 'The older content covers the single-region service.')
+    const newer = await updateFor(record, 'sha-3', 'The latest content covers active-active regional failover.')
+    const digest = pauseDigest(slow.text)
+    const slowResult = Promise.allSettled([applyApprovedRemoteUpdate(slow)])
+    await digest.reached
+    await applyApprovedRemoteUpdate(newer)
+    digest.release()
+    const [outcome] = await slowResult
+
+    expect(listApprovedImports()[0]).toMatchObject({
+      id: record.id, documentId: record.documentId, revision: 'sha-3', sha256: newer.sha256,
+      versions: [{ revision: record.revision, sha256: record.sha256 }],
+    })
+    expect(documentIndexStatus(record.documentId).documentRevision).toBe(documentSignature(newer.text))
+    expect(outcome).toMatchObject({ status: 'rejected', reason: { code: 'source_sync_superseded' } })
+  })
+
+  it('defers local writes when synchronization pauses during hash verification', async () => {
+    const input = source({ connectedAccountId: 'github:1234' })
+    const record = await approved(input)
+    const update = await updateFor(record, 'sha-2', 'The new approved version describes service failover.')
+    const digest = pauseDigest(update.text)
+    let canCommit = true
+    const pending = applyApprovedRemoteUpdate(update, { canCommit: () => canCommit })
+    await digest.reached
+    canCommit = false
+    digest.release()
+
+    await expect(pending).resolves.toMatchObject({ deferred: true })
+    expect(listApprovedImports()).toMatchObject([{ id: record.id, revision: record.revision, sha256: record.sha256 }])
+    expect(documentIndexStatus(record.documentId).documentRevision).toBe(documentSignature(input.text))
+  })
+
+  it('reimports explicitly approved changed content into the same connected document', async () => {
+    const input = source({ connectedAccountId: 'github:1234' })
+    const first = await approved(input)
+    expect(setDocSelected(first.documentId, true)?.selected).toBe(true)
+    expect((await approveSelectedSource(await previewSelectedSource(input), input, { approved: true })).existing).toBe(true)
+    expect(listDocs()).toMatchObject([{ id: first.documentId, selected: true }])
+    const changed = { ...input, revision: 'sha-2', text: 'Approved replacement describing active-active failover.' }
+    const preview = await previewSelectedSource(changed)
+    await expect(approveSelectedSource(preview, changed)).rejects.toThrow(/approval/i)
+    const second = await approveSelectedSource(preview, changed, { approved: true })
+
+    expect(second.record).toMatchObject({
+      id: first.id, documentId: first.documentId, revision: 'sha-2', sha256: preview.sha256,
+      versions: [{ revision: first.revision, sha256: first.sha256 }],
+    })
+    expect(listDocs()).toMatchObject([{ id: first.documentId, selected: false }])
+    expect(listApprovedImports()).toMatchObject([{ id: first.id, documentPresent: true, selectedForLive: false }])
+    expect(documentIndexStatus(first.documentId).documentRevision).toBe(documentSignature(changed.text))
   })
 
   it('reports retrieval readiness only for a persisted index matching the current text', async () => {
@@ -171,5 +273,29 @@ describe('Track B reviewed import', () => {
     expect(listKitDocs('kit-1')).toEqual([])
     session.set('mm-active-account-scope', 'alice')
     expect(listKitDocs('kit-1')).toHaveLength(1)
+  })
+
+  it('rolls back the document if saving sync revision metadata fails', async () => {
+    const input = source({ connectedAccountId: 'github:1234' })
+    const { record } = await approveSelectedSource(await previewSelectedSource(input), input, { approved: true })
+    setDocSelected(record.documentId, true)
+    const text = 'A different set of deployment notes.'
+    const update = {
+      importId: record.id, accountId: record.connectedAccountId, provider: record.provider,
+      sourceId: record.sourceId, title: record.title, revision: 'sha-2', text, sha256: await sha256(text),
+    }
+    const setItem = localStorage.setItem
+    localStorage.setItem = (key, value) => {
+      if (key.startsWith('mm-arch-approved-imports-v1')) throw new Error('Storage quota')
+      setItem(key, value)
+    }
+    try {
+      await expect(applyApprovedRemoteUpdate(update)).rejects.toThrow()
+    } finally {
+      localStorage.setItem = setItem
+    }
+    expect(listApprovedImports()).toMatchObject([{ revision: 'sha-1', selectedForLive: true }])
+    expect(documentIndexStatus(record.documentId).documentRevision).toBe(documentSignature(input.text))
+    expect((await applyApprovedRemoteUpdate(update)).record.revision).toBe('sha-2')
   })
 })

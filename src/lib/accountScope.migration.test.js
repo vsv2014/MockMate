@@ -32,6 +32,18 @@ describe('account-scoped schema v4 saved jobs and Resume Studio migration', () =
     expect(getScopedItem('mm-sessions')).toBe('{corrupt history')
   })
 
+  it('normalizes the legacy mode without changing unreadable scoped documents or sessions', () => {
+    localStorage.setItem('mm-storage-schema::account-A', '2')
+    localStorage.setItem('mm-ai-mode::account-A', 'unknown')
+    localStorage.setItem('mm-docs::account-A', '{corrupt docs')
+    localStorage.setItem('mm-sessions::account-A', '{corrupt history')
+    setActiveAccountScope('account-A')
+    expect(localStorage.getItem('mm-storage-schema::account-A')).toBe('4')
+    expect(getScopedItem('mm-ai-mode')).toBe('byok')
+    expect(getScopedItem('mm-docs')).toBe('{corrupt docs')
+    expect(getScopedItem('mm-sessions')).toBe('{corrupt history')
+  })
+
   it('copies global legacy data to first authenticated account once, then removes global keys', () => {
     expect(STORAGE_SCHEMA_VERSION).toBe(4)
     localStorage.setItem('mm-saved-jobs', '[{"id":"private-A","notes":"Interview followup"}]')

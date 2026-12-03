@@ -1,6 +1,6 @@
 # Session operations and rollout v1
 
-Status: proposed deployment gate, not a commitment to spend or launch hosting. Guest/local-only desktop must work without the hosted session service. Opt-in signed-in sync and mobile require it. Sign-in does not equal consent to upload.
+Proposed operations for the opt-in [hosted session-sync contract](SESSION_CONTRACT_v1.md). The [deployment guide](DEPLOY_BACKEND.md) covers current hosted services, and the [roadmap](ROADMAP.md) tracks future sync acceptance. The proposal requires consent before uploading local data and preserves local operation for desktop users.
 
 ## Decisions that must be owned before launch
 

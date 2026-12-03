@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isCurrentChatModel, isCurrentProviderChoice, isActiveModelRecord, isModelUnavailableError } from './currentModels.js'
+import { isCurrentChatModel, isCurrentProviderChoice, isActiveModelRecord, isDiscoveredChatModel, isModelUnavailableError } from './currentModels.js'
 
 describe('current model policy', () => {
   it.each([
@@ -62,6 +62,48 @@ describe('automatic provider model lifecycle', () => {
       { id: 'gpt-6-luna', deprecated_at: '2026-10-01T00:00:00Z' },
       { id: 'gpt-6-luna', is_retired: true },
     ]) expect(isActiveModelRecord(record)).toBe(false)
+  })
+
+  it('honors the Groq active flag even for a curated model', () => {
+    const id = 'openai/gpt-oss-120b'
+    expect(isActiveModelRecord({ id, active: false })).toBe(false)
+    expect(isDiscoveredChatModel('groq', id, { id, active: false })).toBe(false)
+    expect(isDiscoveredChatModel('groq', id, { id, active: true })).toBe(true)
+  })
+
+  it('excludes explicitly incompatible OpenRouter modalities despite a valid model ID', () => {
+    const id = 'vendor/model-fixture'
+    const record = (input_modalities, output_modalities) => ({ id, architecture: { input_modalities, output_modalities } })
+    expect(isDiscoveredChatModel('openrouter', id, record(['text'], ['image']))).toBe(false)
+    expect(isDiscoveredChatModel('openrouter', id, record(['image'], ['text']))).toBe(false)
+    expect(isDiscoveredChatModel('openrouter', id, record(['text', 'image'], ['text', 'image']))).toBe(true)
+    expect(isDiscoveredChatModel('openrouter', id, { id })).toBe(true)
+  })
+
+  it('prefers explicit OpenRouter text capability over broad model-name heuristics', () => {
+    const id = 'vendor/omni-fixture'
+    const architecture = { input_modalities: ['text', 'image'], output_modalities: ['text'] }
+    expect(isDiscoveredChatModel('openrouter', id, { architecture })).toBe(true)
+    expect(isDiscoveredChatModel('openrouter', id)).toBe(false)
+    expect(isDiscoveredChatModel('openrouter', id + '-preview', { architecture })).toBe(false)
+    expect(isDiscoveredChatModel('openrouter', id, { architecture, active: false })).toBe(false)
+  })
+
+  it.each([
+    ['openai', 'gpt-6.1-terra'],
+    ['gemini', 'gemini-4-hydrogen'],
+    ['gemini', 'gemini-4-neon'],
+    ['gemini', 'gemini-4-carbon'],
+  ])('admits the documented %s model %s only through exact discovery', (provider, id) => {
+    expect(isCurrentChatModel(provider, id)).toBe(false)
+    expect(isDiscoveredChatModel(provider, id, { id })).toBe(true)
+    expect(isDiscoveredChatModel(provider, id, { id, status: 'deprecated' })).toBe(false)
+    expect(isDiscoveredChatModel(provider, id + '-preview', { id })).toBe(false)
+  })
+
+  it('excludes the renamed Argon route and non-generation Gemini records', () => {
+    expect(isDiscoveredChatModel('gemini', 'gemini-4-argon')).toBe(false)
+    expect(isDiscoveredChatModel('gemini', 'gemini-4-carbon', { supportedGenerationMethods: ['embedContent'] })).toBe(false)
   })
 
   it('quarantines exact unavailable models but not generic endpoint, auth, or parameter errors', () => {

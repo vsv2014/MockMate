@@ -1,6 +1,9 @@
 // Apply constraints BEFORE native bounds. Otherwise Electron can retain the
 // dashboard minimum size while React renders only the collapsed badge.
 const PILL_SIZE = 72
+const MIN_OVERLAY_WIDTH = 240
+const MIN_OVERLAY_HEIGHT = 180
+const DEFAULT_OVERLAY_SIZE = { w: 600, h: 720 }
 
 // Windows-only trap this guards against:
 //  - electron#41190: a small frameless *transparent* window gets a phantom strip
@@ -18,7 +21,7 @@ function prepareWindowMode(win, mode, platform = process.platform) {
   if (!pill) {
     win.setResizable(true)
     win.setMaximumSize(0, 0)
-    win.setMinimumSize(240, 180)
+    win.setMinimumSize(MIN_OVERLAY_WIDTH, MIN_OVERLAY_HEIGHT)
   } else win.setMinimumSize(PILL_SIZE, PILL_SIZE)
   // (0, 0) is Electron's "no maximum" default (max_width/max_height unset — see
   // electron#33025), so leaving pill mode restores the normal, screen-bounded window.
@@ -54,11 +57,34 @@ function pillDragBounds(current = {}, dx = 0, dy = 0, size = PILL_SIZE) {
   }
 }
 
-// Restoration is deliberately readable even if stale renderer/native state contains pill dimensions.
-function expandedOverlaySize(size = {}, area = {}) {
-  const valid = value => Number.isFinite(Number(value)) && Number(value) > PILL_SIZE + 1
-  const width = valid(size.w) ? Math.max(600, Math.round(Number(size.w))) : 600
-  const height = valid(size.h) ? Math.max(600, Math.round(Number(size.h))) : 720
-  return { w: Math.min(width, Math.max(240,(area.width || 1280)-40)), h: Math.min(height,Math.max(180,(area.height || 800)-40)) }
+function normalizeOverlaySize(size) {
+  if (Number.isFinite(size?.w) && size.w >= MIN_OVERLAY_WIDTH
+    && Number.isFinite(size?.h) && size.h >= MIN_OVERLAY_HEIGHT) {
+    return { w: Math.round(size.w), h: Math.round(size.h) }
+  }
+  return { ...DEFAULT_OVERLAY_SIZE }
 }
-module.exports = { prepareWindowMode, pillDragBounds, expandedOverlaySize, PILL_SIZE }
+
+// Clamp the applied bounds for this screen without changing the size preference.
+function expandedOverlaySize(size, area = {}) {
+  const { w, h } = normalizeOverlaySize(size)
+  return {
+    w: Math.min(w, Math.max(MIN_OVERLAY_WIDTH, area.width || 1280)),
+    h: Math.min(h, Math.max(MIN_OVERLAY_HEIGHT, area.height || 800)),
+  }
+}
+
+function fitOverlayBounds(position, size, area) {
+  const { w, h } = expandedOverlaySize(size, area)
+  return {
+    x: Math.max(area.x, Math.min(position.x, area.x + area.width - w)),
+    y: Math.max(area.y, Math.min(position.y, area.y + area.height - h)),
+    width: w,
+    height: h,
+  }
+}
+
+module.exports = {
+  prepareWindowMode, pillDragBounds, normalizeOverlaySize, expandedOverlaySize, fitOverlayBounds,
+  DEFAULT_OVERLAY_SIZE, MIN_OVERLAY_WIDTH, MIN_OVERLAY_HEIGHT, PILL_SIZE,
+}

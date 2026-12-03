@@ -525,11 +525,44 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
     if (!row.accounts.some(x => x.id === accountId && x.provider === provider)) fail('Account does not belong to this MockMate user')
     if (!/^imp_[a-z0-9_]+$/.test(String(importId || '')) || !/^[a-f0-9]{64}$/.test(String(sha256 || '')))
       fail('Approved import ID and content hash required')
-    row.subscriptions = [...row.subscriptions.filter(s => s.importId !== importId),
-      { importId, provider, accountId, sourceId: id, appliedSha: sha256, autoSync: autoSync === true,
-        connectedAt: new Date(now()).toISOString(), lastSyncedAt: null, lastError: null }]
+    const current = row.subscriptions.find(s => s.importId === importId)
+    if (current) {
+      if (current.provider !== provider || current.accountId !== accountId || current.sourceId !== id)
+        fail('Approved import already belongs to a different connection or source')
+      // An approval can explicitly enable sync. Only the dedicated toggle
+      // disables it. An exact reimport preserves checkpoints and pending work.
+      const enable = autoSync === true && !current.autoSync
+      if (!enable && current.appliedSha === sha256) return state(owner)
+      if (enable) current.autoSync = true
+      if (current.appliedSha !== sha256) {
+        if (current.pendingSha === sha256) {
+          acknowledgeRun(row, current.pendingRunId, { at: now() })
+        } else {
+          supersedePendingRun(row, current)
+        }
+        Object.assign(current, {
+          appliedSha: sha256, pendingSha: null, pendingRunId: null, sourceRevision: null,
+          pendingPredecessors: [],
+          lastSyncedAt: new Date(now()).toISOString(), lastError: null, lastErrorCode: null,
+          consecutiveFailures: 0, nextRetryAt: null, tombstone: false, indexStatus: 'rebuild_on_retrieval',
+        })
+      }
+    } else {
+      row.subscriptions.push({
+        importId, provider, accountId, sourceId: id, appliedSha: sha256, autoSync: autoSync === true,
+        connectedAt: new Date(now()).toISOString(), lastSyncedAt: null, lastError: null,
+      })
+    }
     writeVault(vault)
     return state(owner)
+  }
+  function supersedePendingRun(row, subscription) {
+    const previous = row.syncRuns?.find(item => item.id === subscription.pendingRunId)
+    if (previous && previous.pending > 0) {
+      previous.pending -= 1
+      previous.status = 'superseded'
+      previous.finishedAt = new Date(now()).toISOString()
+    }
   }
   function setSync(owner, importId, enabled) {
     const vault = readVault(), row = accountState(vault, owner)
@@ -601,12 +634,22 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
             sub.sourceRevision && (now() - lastFull < 24 * 60 * 60 * 1000)
           const source = await readSource(owner, sub.provider, sub.accountId, sub.sourceId,
             { knownRevision: revisionCheck ? sub.sourceRevision : null })
-          const changed = !source.unchanged && source.sha256 !== sub.appliedSha
-          if (changed) updates.push({ ...source, importId: sub.importId })
+          // If the previous delivery was never acknowledged, even a revert
+          // to the acknowledged hash must reconcile what the renderer saved.
+          const changed = !source.unchanged && (source.sha256 !== sub.appliedSha || !!sub.pendingSha)
+          // Keep the acknowledged base and a bounded history of previously
+          // delivered hashes. A renderer may have saved one before its ack
+          // was lost or superseded by this pass.
+          const predecessors = [...new Set([...(sub.pendingPredecessors || []), sub.pendingSha]
+            .filter(sha => sha && sha !== sub.appliedSha))].slice(-8)
+          if (changed) updates.push({ ...source, importId: sub.importId,
+            expectedPreviousShas: [sub.appliedSha, ...predecessors] })
           checkedStatus.push({
             importId: sub.importId, provider: sub.provider, accountId: sub.accountId, sourceId: sub.sourceId,
+            appliedSha: sub.appliedSha,
             lastCheckedAt: checkedAt, lastError: null, lastErrorCode: null,
             sourceRevision: source.revision, pendingSha: changed ? source.sha256 : null,
+            pendingPredecessors: changed ? predecessors : [],
             unchanged: !changed, consecutiveFailures: 0, nextRetryAt: null,
             tombstone: false,
             lastFullCheckedAt: source.unchanged ? sub.lastFullCheckedAt : checkedAt,
@@ -621,6 +664,7 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
           failures.push({ importId: sub.importId, ...failure, nextRetryAt })
           checkedStatus.push({
             importId: sub.importId, provider: sub.provider, accountId: sub.accountId, sourceId: sub.sourceId,
+            appliedSha: sub.appliedSha,
             lastCheckedAt: checkedAt, lastError: failure.error, lastErrorCode: failure.code,
             consecutiveFailures: failuresSoFar, nextRetryAt,
             tombstone: failure.code === 'source_unavailable',
@@ -634,11 +678,14 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
       let approvedUpdates = []
       let runStatus = 'interrupted'
       if (row) {
+        const deliverySequences = new Map()
         for (const status of checkedStatus) {
           const sub = row.subscriptions.find(item =>
             item.importId === status.importId && item.provider === status.provider &&
             item.accountId === status.accountId && item.sourceId === status.sourceId)
-          if (!sub) continue // A source can be disconnected while its fetch is in flight.
+          // Local approval, toggle or disconnect can change while the provider
+          // read is in flight. Do not publish work for the old subscription.
+          if (!sub || sub.appliedSha !== status.appliedSha || (!manual && !sub.autoSync)) continue
           sub.lastCheckedAt = status.lastCheckedAt
           sub.lastError = status.lastError
           sub.lastErrorCode = status.lastErrorCode
@@ -650,23 +697,23 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
             sub.lastFullCheckedAt = status.lastFullCheckedAt
             // A newer check can supersede an old pending source revision; keep
             // the prior run in history but do not claim it was applied.
-            if (status.pendingSha && sub.pendingRunId && sub.pendingRunId !== run.id) {
-              const previous = row.syncRuns?.find(item => item.id === sub.pendingRunId)
-              if (previous && previous.pending > 0) {
-                previous.pending -= 1
-                previous.status = 'superseded'
-                previous.finishedAt = new Date(now()).toISOString()
-              }
+            if (sub.pendingRunId && sub.pendingRunId !== run.id) {
+              supersedePendingRun(row, sub)
+            }
+            if (status.pendingSha) {
+              row.deliverySequence = (Number.isSafeInteger(row.deliverySequence) ? row.deliverySequence : 0) + 1
+              deliverySequences.set(sub.importId, row.deliverySequence)
             }
             sub.pendingSha = status.pendingSha
             sub.pendingRunId = status.pendingSha ? run.id : null
+            sub.pendingPredecessors = status.pendingPredecessors
             if (status.unchanged) sub.lastSyncedAt = status.lastCheckedAt
           }
         }
         // Disconnected sources cannot be delivered to the renderer based on
         // an earlier snapshot. Each apply must still pass local approval checks.
-        const allowed = new Set(row.subscriptions.map(s => s.importId))
-        approvedUpdates = updates.filter(update => allowed.has(update.importId))
+        approvedUpdates = updates.filter(update => deliverySequences.has(update.importId))
+          .map(update => ({ ...update, deliverySequence: deliverySequences.get(update.importId) }))
         const currentRun = row.syncRuns?.find(item => item.id === run.id)
         if (currentRun) {
           finishRun(currentRun, {
@@ -699,6 +746,7 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
     sub.appliedSha = sha256
     sub.pendingSha = null
     sub.pendingRunId = null
+    sub.pendingPredecessors = []
     acknowledgeRun(row, pendingRunId, { at: now() })
     sub.lastSyncedAt = new Date(now()).toISOString()
     // The local document is updated and its old vector cache invalidated.
@@ -712,13 +760,14 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
     writeVault(vault)
     return { ok: true, indexStatus: sub.indexStatus }
   }
-  function reportApplyFailure(owner, importId) {
+  function reportApplyFailure(owner, importId, sha256) {
     // The renderer may report that a local document/index update failed, but
     // never supply the raw error: source text and credentials must stay out of
     // the encrypted status/read-model and the diagnostic log.
     const vault = readVault(), row = accountState(vault, owner)
     const sub = row.subscriptions.find(s => s.importId === importId)
     if (!sub) fail('Selected source not found')
+    if (sha256 != null && sub.pendingSha !== sha256) return state(owner)
     sub.lastErrorCode = 'local_apply_failed'
     sub.lastError = 'Source was fetched, but local persistence failed. Retry this source.'
     acknowledgeRun(row, sub.pendingRunId, { failed: true, at: now() })

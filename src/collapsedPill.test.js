@@ -9,6 +9,7 @@ const read = relative => fs.readFileSync(path.join(root, relative), 'utf8')
 
 const styles = read('src/styles.css').replace(/\/\*[\s\S]*?\*\//g, '')
 const app = read('src/App.jsx')
+const overlay = read('src/components/OverlayPanel.jsx')
 
 // The Windows artifact behind "on collapse it has black background, and moving it makes
 // the background grow": the native window can be larger than the 72×72 badge
@@ -40,18 +41,18 @@ describe('collapsed badge paints nothing around itself', () => {
   it('does not rely on the v1.6.4 body-only band-aid, which missed the real surface', () => {
     // That <style> only ran inside the pill branch of OverlayPanel and only touched
     // `body`, while `.mm-ready-stage` (position:fixed; inset:0) stayed opaque.
-    expect(app).not.toContain('body { background: transparent !important; }')
+    expect(overlay).not.toContain('body { background: transparent !important; }')
   })
 
   it('keeps the badge itself visible while collapsed', () => {
-    const start = app.indexOf('if (minimized) return (')
+    const start = overlay.indexOf('if (minimized) return (')
     // Ends where the expanded OverlayPanel return begins (its own <div id="mockmate-overlay">).
-    const end = app.indexOf('\n  return (', start)
+    const end = overlay.indexOf('\n  return (', start)
     expect(start).toBeGreaterThan(-1)
     expect(end).toBeGreaterThan(start)
-    const pill = app.slice(start, end)
+    const pill = overlay.slice(start, end)
     expect(pill).toContain('data-mm-hit="1"')
-    expect(pill).toMatch(/linear-gradient\(145deg, #0f766e, #115e59\)/)
+    expect(pill).toContain('background: overlayTheme.surface2')
     // The badge must stay clickable: it is the only way back out of the collapsed state.
     expect(pill).toContain('onClick={() => { if (!pillDragged.current) onMinimize?.() }}')
     expect(pill).toContain("pointerEvents: 'all'")

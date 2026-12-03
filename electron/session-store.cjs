@@ -1,6 +1,7 @@
 // SQLite is owned by a worker in Electron main. Payloads are encrypted before disk.
 const { DatabaseSync } = require('node:sqlite')
 const crypto = require('crypto')
+const { hasValidEvaluationScore, isSavedEvaluationEligible, matchesExpectedTranscript, withScoredEvaluation } = require('../shared/savedEvaluation.js')
 const fail = code => Object.assign(new Error(code), { code })
 const bytes = value => Buffer.byteLength(JSON.stringify(value))
 const DEFAULT_LIMITS = { maxSessions: 10_000, maxSessionBytes: 16 * 1024 * 1024, maxOwnerBytes: 512 * 1024 * 1024 }
@@ -49,6 +50,19 @@ class SessionStore {
     return { ...entry, storage: 'sqlite' }
   }
   save(scope, entry) { this.scope(scope); return this.transaction(() => this.write(scope,entry)) }
+  replaceEvaluation(scope, runId, report, expectedTranscript) {
+    this.scope(scope)
+    if (typeof runId !== 'string' || !runId || !hasValidEvaluationScore(report)) throw fail('invalid_evaluation')
+    return this.transaction(() => {
+      const current = this.get(scope, runId)
+      if (!current) throw fail('session_not_found')
+      if (!isSavedEvaluationEligible(current)) throw fail('evaluation_not_eligible')
+      if (!matchesExpectedTranscript(current.transcript, expectedTranscript)) throw fail('transcript_changed')
+      const updated = withScoredEvaluation(current, report)
+      this.write(scope, updated)
+      return updated
+    })
+  }
   get(scope, runId) {
     this.scope(scope)
     const row = this.db.prepare('SELECT * FROM sessions WHERE scope=? AND run_id=?').get(scope,runId)

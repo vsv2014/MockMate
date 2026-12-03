@@ -2,6 +2,12 @@ import { streamLiveHint } from '../live/hintTransport.js'
 import { describe, expect, it, vi } from 'vitest'
 import { readyRoomFailureFields, verifyReadyRoomLiveStream } from './readyRoomAiProbe.js'
 
+const mode = vi.hoisted(() => ({ managed: false, provider: '' }))
+const fetchApi = vi.hoisted(() => vi.fn())
+vi.mock('../lib/aiMode', () => ({ isManaged: () => mode.managed }))
+vi.mock('../lib/modelPicker', () => ({ loadModelSelection: () => mode.provider }))
+vi.mock('../lib/apiClient', () => ({ apiFetch: fetchApi }))
+
 const body = { question: 'Why does clear communication matter?', autoSkip: false }
 const runEvents = (events, mode = 'stream') => vi.fn(async ({ onEvent }) => {
   for (const event of events) await onEvent(event)
@@ -9,6 +15,45 @@ const runEvents = (events, mode = 'stream') => vi.fn(async ({ onEvent }) => {
 })
 
 describe('Ready Room Live streaming verification', () => {
+  it.each([
+    [false, 'groq::openai/gpt-oss-120b', 'groq::openai/gpt-oss-120b', true],
+    [false, '', 'auto', false],
+    [true, 'groq::openai/gpt-oss-120b', '', false],
+  ])('tests the appropriate Live route for Managed=%s and saved provider=%s', async (managed, provider, expected, primaryOnly) => {
+    mode.managed = managed
+    mode.provider = provider
+    try {
+      const runStream = runEvents([{ event: 'token', data: 'Test answer.' }, { event: 'done', data: {} }])
+      await verifyReadyRoomLiveStream({ runStream })
+      expect(runStream).toHaveBeenCalledWith(expect.objectContaining({
+        body: expect.objectContaining({ provider: expected, primaryOnly, profile: {}, conversationHistory: [] }),
+      }))
+    } finally {
+      mode.managed = false
+      mode.provider = ''
+    }
+  })
+
+  it('keeps a saved model pinned after an inconclusive catalog refresh and reports the successful model', async () => {
+    const provider = 'gemini::gemini-4.0-flash'
+    mode.provider = provider
+    fetchApi.mockRejectedValueOnce(new Error('Catalog unavailable'))
+    try {
+      const runStream = runEvents([
+        { event: 'token', data: 'Test answer.' },
+        { event: 'provider', data: { type: 'succeeded', model: 'gemini-4.0-flash' } },
+        { event: 'done', data: {} },
+      ])
+      await expect(verifyReadyRoomLiveStream({ runStream })).resolves.toMatchObject({ model: 'gemini-4.0-flash' })
+      expect(fetchApi).toHaveBeenCalledWith('/api/models', expect.objectContaining({ localOnly: true, timeoutMs: 4000 }))
+      expect(runStream).toHaveBeenCalledWith(expect.objectContaining({
+        body: expect.objectContaining({ provider, primaryOnly: true }),
+      }))
+    } finally {
+      mode.provider = ''
+    }
+  })
+
   it('passes only when the Live stream produces visible text and a done event', async () => {
     const runStream = runEvents([
       { event: 'meta', data: { type: 'technical' } },
@@ -88,6 +133,16 @@ it('keeps known failure codes and HTTP status while discarding arbitrary provide
     .toEqual({ code: 'code_missing', status: 502 })
   expect(readyRoomFailureFields({ code: 'private', status: '502', message: 'private' }))
     .toEqual({ code: 'unknown', status: undefined })
+})
+
+it.each([
+  ['limit_reached', 402],
+  ['metering_unavailable', 503],
+  ['managed_attempt_limit', 503],
+  ['managed_route_unavailable', 503],
+  ['unauthorized', 401],
+])('retains the Managed diagnostic code %s', (code, status) => {
+  expect(readyRoomFailureFields({ code, status, message: 'private' })).toEqual({ code, status })
 })
 
 it('passes after a complete answer even while the response stays open', async () => {

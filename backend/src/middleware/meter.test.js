@@ -75,6 +75,36 @@ describe('checkCap fail-closed (hosted)', () => {
     expect(req.body.profile.targetRole).toBe('QA')
   })
 
+  it('describes only explicit Managed operations using their inference allowlists', async () => {
+    vi.stubEnv('MOCKMATE_MANAGED_LIVE_PROVIDERS', 'groq, groq')
+    vi.stubEnv('MOCKMATE_MANAGED_SOLO_PROVIDERS', 'openai_mini')
+    vi.stubEnv('GROQ_API_KEY', '')
+    vi.stubEnv('OPENAI_API_KEY', 'synthetic-status-fixture')
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    try {
+      const { describeManagedTextRouting, enforceManagedModelPolicy } = await import('./meter.js')
+      const { currentRequestTrace } = await import('../../../api/_lib/traceContext.js')
+      const aliasesFor = path => enforceManagedModelPolicy({ path }, {}, () => currentRequestTrace().managedText.aliases)
+      expect(describeManagedTextRouting()).toEqual({ live: 'unavailable', solo: 'configured' })
+      expect(aliasesFor('/api/hint-stream')).toEqual(['groq'])
+      expect(aliasesFor('/api/hint')).toEqual(['groq'])
+      expect(aliasesFor('/api/interview')).toEqual(['openai_mini'])
+      expect(aliasesFor('/api/evaluate')).toEqual(['openai_mini'])
+      expect(aliasesFor('/api/report')).toBeNull()
+      vi.stubEnv('MOCKMATE_MANAGED_SOLO_PROVIDERS', '  ')
+      vi.stubEnv('MOCKMATE_MANAGED_LIVE_PROVIDERS', ', ,')
+      expect(aliasesFor('/api/hint-stream')).toEqual([])
+      expect(describeManagedTextRouting()).toEqual({ live: 'unavailable' })
+      vi.stubEnv('MOCKMATE_MANAGED_LIVE_PROVIDERS', '')
+      expect(describeManagedTextRouting()).toBeNull()
+      expect(fetch).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('rejects oversized inputs exceeding plan maxInputChars with 413', async () => {
     vi.doMock('../store.js', () => ({
       currentPeriod: () => '2026-08',

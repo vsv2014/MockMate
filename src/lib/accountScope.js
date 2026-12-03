@@ -28,31 +28,24 @@ export function clearActiveAccountScope() {
   try { sessionStorage.removeItem(ACTIVE_SCOPE_KEY) } catch {}
 }
 
-function safeJson(value, fallback) {
-  try { return JSON.parse(value) } catch { return fallback }
+function moveLegacyKeyToScope(key, scope, verificationError) {
+  const legacy = localStorage.getItem(key)
+  if (legacy === null) return
+  const destination = scopedKey(key, scope)
+  if (localStorage.getItem(destination) === null) {
+    localStorage.setItem(destination, legacy)
+    if (localStorage.getItem(destination) !== legacy) throw new Error(verificationError)
+  }
+  localStorage.removeItem(key)
 }
 
 function migrateVersion(scope, fromVersion) {
   // v1→v2: move installation-global renderer state into the authenticated account namespace.
   if (fromVersion < 2) {
-    for (const key of LEGACY_KEYS) {
-      const oldValue = localStorage.getItem(key)
-      const nextKey = scopedKey(key, scope)
-      if (oldValue !== null && localStorage.getItem(nextKey) === null) {
-        localStorage.setItem(nextKey, oldValue)
-        if (localStorage.getItem(nextKey) !== oldValue) throw new Error('Legacy account migration verification failed')
-      }
-      if (oldValue !== null) localStorage.removeItem(key)
-    }
+    for (const key of LEGACY_KEYS) moveLegacyKeyToScope(key, scope, 'Legacy account migration verification failed')
   }
-  // v2→v3: normalize containers so corrupted/old shapes cannot poison newer readers.
+  // v2→v3: normalize the AI mode. Document and History readers own corruption recovery.
   if (fromVersion < 3) {
-    for (const key of ['mm-docs', 'mm-sessions']) {
-      const full = scopedKey(key, scope)
-      const raw = localStorage.getItem(full)
-      // Preserve unreadable original bytes for verified import/recovery; readers handle corruption.
-      if (raw !== null && !Array.isArray(safeJson(raw, null))) continue
-    }
     const modeKey = scopedKey('mm-ai-mode', scope)
     const mode = localStorage.getItem(modeKey)
     if (mode !== null && !['managed', 'byok'].includes(mode)) localStorage.setItem(modeKey, 'byok')
@@ -63,16 +56,7 @@ function migrateVersion(scope, fromVersion) {
   // advancing the version marker; the next sign-in can safely retry.
   if (fromVersion < 4) {
     for (const key of ['mm-saved-jobs', 'mm-career-draft']) {
-      const legacy = localStorage.getItem(key)
-      if (legacy === null) continue
-      const destination = scopedKey(key, scope)
-      if (localStorage.getItem(destination) === null) {
-        localStorage.setItem(destination, legacy)
-        if (localStorage.getItem(destination) !== legacy) {
-          throw new Error('Failed to verify account-scoped migration')
-        }
-      }
-      localStorage.removeItem(key)
+      moveLegacyKeyToScope(key, scope, 'Failed to verify account-scoped migration')
     }
   }
 }

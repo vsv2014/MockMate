@@ -1,6 +1,6 @@
 # Session observability v1
 
-Status: proposed contract. Current metrics allocate a separate ID in src/lib/sessionMetrics.js:20-21; Live controller uses sessionIdRef in src/LiveCompanion.jsx:622. P0 must join those identities; telemetry is not session storage.
+Proposed observability for hosted session sync. The baseline had separate metrics and Live controller IDs. The [session metrics contract](SESSION_METRICS.md) and [diagnostics guide](DIAGNOSTICS.md) describe current telemetry.
 
 Generate runId at Start and carry it through controller, checkpoints, History, evaluator config, local DB, sync requests and report attempts. operationId identifies a mutation; evaluationAttemptId identifies an evaluator attempt. Never substitute provider request IDs for runId. Record explicit acknowledgement events, not optimistic success.
 

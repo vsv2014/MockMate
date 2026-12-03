@@ -60,11 +60,12 @@ const STREAM_UNAVAILABLE = new Set([404, 405, 501])
 
 // `response` is an optional already-started /api/hint-stream request for this exact
 // body (see speculativeHint.js). It is consumed exactly like a fresh request.
-export async function streamLiveHint({ body, signal, isCurrent = () => true, onEvent, onFallback, response = null }) {
+export async function streamLiveHint({ body, signal, isCurrent = () => true, onEvent, onFallback, response = null, requestId }) {
   const res = response
     ? await response
     : await apiFetch('/api/hint-stream', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, signal, body: JSON.stringify(body),
+      diagnosticRequestId: requestId,
     })
   if (!isCurrent() || signal?.aborted) return { mode: 'aborted' }
 
@@ -72,7 +73,7 @@ export async function streamLiveHint({ body, signal, isCurrent = () => true, onE
   // quota, validation, rate-limit and server errors must not cause a second LLM call.
   if (!res.ok) {
     if (!STREAM_UNAVAILABLE.has(res.status)) throw await responseError(res)
-    if (onFallback) await onFallback()
+    if (onFallback) await onFallback(res.status)
     else {
       const fb = await apiFetch('/api/hint', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, signal, body: JSON.stringify(body),

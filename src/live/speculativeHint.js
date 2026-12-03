@@ -13,12 +13,13 @@
  * provider request (no failover, no provider cooldown). Unclaimed requests expire.
  */
 import { apiFetch } from '../lib/apiClient.js'
+import { createDiagnosticRequestId } from '../lib/diagnostics.js'
 
 export const SPECULATIVE_HINT_MAX_AGE_MS = 8_000
 
 export function createSpeculativeHint({
   fetchImpl = apiFetch,
-  now = () => Date.now(),
+  now = () => performance.now(),
   setTimeoutFn = (fn, ms) => setTimeout(fn, ms),
   clearTimeoutFn = id => clearTimeout(id),
   maxAgeMs = SPECULATIVE_HINT_MAX_AGE_MS,
@@ -58,11 +59,13 @@ export function createSpeculativeHint({
     if (!preparing || preparing.ticket !== ticket || preparing.key !== key) return false
     preparing = null
     const controller = new AbortController()
+    const requestId = createDiagnosticRequestId('hint')
     const response = Promise.resolve().then(() => fetchImpl(path, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: bodyJson, signal: controller.signal,
+      diagnosticRequestId: requestId,
     }))
     response.catch(() => {})   // an aborted, unclaimed request must not surface as an unhandled rejection
-    const entry = { key, bodyJson, controller, response, startedAt: now(), expiry: null }
+    const entry = { key, bodyJson, controller, response, requestId, startedAt: now(), expiry: null }
     entry.expiry = setTimeoutFn(() => { if (inflight === entry) drop('expired') }, maxAgeMs)
     inflight = entry
     emit('started')
@@ -80,7 +83,10 @@ export function createSpeculativeHint({
     clearTimeoutFn(entry.expiry)
     const leadMs = now() - entry.startedAt
     emit('claimed', { leadMs })
-    return { response: entry.response, abort: () => { try { entry.controller.abort() } catch {} }, leadMs }
+    return {
+      response: entry.response, requestId: entry.requestId, startedAt: entry.startedAt,
+      abort: () => { try { entry.controller.abort() } catch {} }, leadMs,
+    }
   }
 
   /** Give up on one preparation only; a newer preparation or started request is untouched. */

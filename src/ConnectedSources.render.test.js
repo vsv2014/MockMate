@@ -6,13 +6,11 @@ import { AppShell } from './Dashboard.jsx'
 import { JourneyHome } from './journey/JourneyScreens.jsx'
 
 describe('Track B Sources & ARCH navigation', () => {
-  it('advertises connected accounts and ARCH from the home screen with a working navigation affordance', () => {
+  it('shows the Sources and ARCH workspace shortcut on Home', () => {
     const html = renderToString(React.createElement(JourneyHome, {
       auth: { guest: true }, onOpenSources: () => {}, kits: [], sessions: [],
     }))
-    expect(html).toContain('Open Sources &amp; ARCH')
-    expect(html).toContain('Connect accounts')
-    expect(html).toContain('review imports')
+    expect(html).toMatch(/<button[^>]*aria-label="Open Sources &amp; ARCH"[^>]*>Sources &amp; ARCH<\/button>/)
   })
   it('exposes a real workspace entry in desktop navigation', () => {
     const html = renderToString(React.createElement(AppShell, {
@@ -50,5 +48,12 @@ describe('Track B Sources & ARCH navigation', () => {
     expect(html).toContain('ARCH professional profile')
     expect(html).toContain('No source imports yet')
     expect(html).not.toContain('dangerouslySetInnerHTML')
+  })
+
+  it('labels source browsing and exposes focus targets for section navigation', () => {
+    const html = renderToString(React.createElement(ConnectedSources, { auth: { guest: true } }))
+    expect(html).toMatch(/<label[^>]*>Repository owner\/name<input/)
+    expect(html).toMatch(/<section[^>]*id="mm-sources-review"[^>]*tabindex="-1"/)
+    expect(html.indexOf('Source type')).toBeLessThan(html.indexOf('Browse selected source'))
   })
 })

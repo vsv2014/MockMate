@@ -1,8 +1,8 @@
 # MockMate v1.6.6 Release Notes
 
-Status: release candidate. No tag or installer has been published.
+MockMate v1.6.6 was published as an unsigned Windows x64 NSIS Personal Preview for BYOK/local use, with a checksum and release notice. It used a separate app identity and required manual updates. The Git tag points to `4f80d22`, which contains the explicit unsigned publication request. [Published v1.6.6 pre-release](https://github.com/vsv2014/MockMate/releases/tag/v1.6.6)
 
-This candidate addresses Live usability problems reported in v1.6.5.
+This historical preview addressed Live usability problems reported in v1.6.5.
 
 - Live answer typography doubles: main answer 27px, full answer 26px, code 24px; question and control text also doubles.
 - Default overlay is 600×720, clamped to the current display. Expanded Windows windows are resizable; the collapsed badge stays fixed at 72×72. Opening geometry is applied with the mode transition, and resize gestures start from native dimensions.
@@ -12,8 +12,8 @@ This candidate addresses Live usability problems reported in v1.6.5.
 
 ## Validation and limitations
 
-Production build passes and all 845 tests pass. Packaged Windows first-open resize, collapse/drag transparency, display scaling and live microphone behavior require device validation before release. The speaker lock is heuristic, not verified identity. Separate Claude 400 failures and overall answer quality are not resolved by this candidate.
+The original candidate review recorded a passing production build and 845 passing tests. Physical Windows checks for first-open resize, collapse and drag transparency, display scaling, and microphone behavior were still open. Speaker lock used a heuristic, and the review recorded separate Claude 400 errors and answer-quality issues as unresolved. See the [validation status](evidence/VALIDATION_STATUS.md) for evidence on later builds.
 
-Desktop package and lock files are versioned 1.6.6. Backend and mobile manifests retain their independently versioned releases. Signing/publication status will be established by the selected release workflow and its artifact checks.
+The tagged desktop package and lock files used version 1.6.6. Backend and mobile manifests followed their own versions.
 
 [Changelog](../CHANGELOG.md) · [Release process](RELEASE.md) · [Acceptance checklist](RELEASE_CHECKLIST.md)

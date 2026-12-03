@@ -95,7 +95,9 @@ function setDocSelectedInScope(kitId, id, selected) {
   const docs = load(); const i = docs.findIndex(d => d.id === id && belongsToScope(d, kitId))
   if (i < 0) return null
   docs[i] = { ...docs[i], selected: !!selected }
-  return save(docs) ? toMeta(docs[i]) : null
+  if (!save(docs)) return null
+  if (!selected) cancelDocIndex(id)
+  return toMeta(docs[i])
 }
 
 export function setDocSelected(id, selected) { return setDocSelectedInScope(null, id, selected) }
@@ -166,17 +168,27 @@ function removeDocFromScope(kitId, id) {
   return ok
 }
 
-export function replaceReviewedImportedDoc({ documentId, kitId = null, text, title } = {}) {
+export function replaceReviewedImportedDoc({ documentId, kitId = null, text, title, selected, saveRevision } = {}) {
   if (!documentId || typeof text !== 'string' || !text.trim()) return null
   const docs = load()
   const index = docs.findIndex(doc => doc.id === documentId
     && (doc.kitId || null) === (kitId || null) && doc.source === 'reviewed-import')
   if (index < 0) return null
   const prev = docs[index]
-  docs[index] = { ...prev, name: title || prev.name, text, addedAt: new Date().toISOString() }
+  docs[index] = { ...prev, name: title || prev.name, text, addedAt: new Date().toISOString(),
+    ...(typeof selected === 'boolean' ? { selected } : {}) }
   if (!save(docs)) return null
+  const meta = toMeta(docs[index])
+  if (saveRevision && !saveRevision(meta)) {
+    docs[index] = prev
+    if (!save(docs)) {
+      invalidateDocIndex(documentId)
+      throw new Error('Could not restore the previous source document after a storage failure')
+    }
+    return null
+  }
   invalidateDocIndex(documentId)
-  return toMeta(docs[index])
+  return meta
 }
 
 export function removeDoc(id) { return removeDocFromScope(null, id) }
@@ -244,7 +256,7 @@ function assertCurrentScope(expected) {
   }
 }
 
-function invalidateDocIndex(id) {
+function cancelDocIndex(id) {
   ensureCurrentScope()
   indexGeneration.set(id, (indexGeneration.get(id) || 0) + 1)
   const ctrl = indexAbort.get(id)
@@ -252,8 +264,12 @@ function invalidateDocIndex(id) {
     try { ctrl.abort(new DOMException('Document index invalidated', 'AbortError')) } catch {}
     indexAbort.delete(id)
   }
-  indexCache.delete(id)
   indexInFlight.delete(id)
+}
+
+function invalidateDocIndex(id) {
+  cancelDocIndex(id)
+  indexCache.delete(id)
   removePersistedIndexEntry(id)
 }
 
@@ -388,7 +404,7 @@ export function warmDocs(docIds, { kitId } = {}) {
   if (docs.length) ensureIndexed(docs).catch(() => {})
 }
 function filterDocs(docs, { docIds, types, scope, kitId } = {}) {
-  let out = docs
+  let out = docs.filter(doc => doc.selected !== false)
   if (scope === 'shared') out = out.filter(d => !d.kitId)
   else if (scope === 'kit') out = out.filter(d => belongsToScope(d, kitId))
   if (Array.isArray(docIds)) { const allow = new Set(docIds.map(String)); out = out.filter(d => allow.has(String(d.id))) }
@@ -467,9 +483,13 @@ async function indexOne(doc, signal, force = false, expectedEmbeddingModel = nul
 }
 
 async function ensureIndexed(docs, { signal, force = false, expectedEmbeddingModel = null } = {}) {
+  const origin = ensureCurrentScope()
+  const generations = docs.map(doc => indexGeneration.get(doc.id))
   const all = []
-  for (const doc of docs) {
+  for (const [i, doc] of docs.entries()) {
     if (signal?.aborted) throw signal.reason || new DOMException('Aborted', 'AbortError')
+    assertCurrentScope(origin)
+    if (indexGeneration.get(doc.id) !== generations[i]) continue
     const entry = await indexOne(doc, signal, force, expectedEmbeddingModel)
     for (const c of entry.chunks) {
       if (c.vector?.length) {
@@ -527,8 +547,15 @@ export async function retrieveContext(question, { k = 4, minScore, budgetMs = DE
   if (Array.isArray(docIds) && docIds.length === 0) return ''
   // A Kit retrieval is restricted twice: by its selected IDs and by owner Kit.
   // Non-Kit interviews can only retrieve from the shared library, never Kit files.
-  const docs = filterDocs(load(), { docIds, types, scope: kitId ? 'kit' : 'shared', kitId }); if (!docs.length) return ''
+  const scope = kitId ? 'kit' : 'shared'
+  const docs = filterDocs(load(), { docIds, types, scope, kitId })
+  if (!docs.length) return ''
+  const initialIds = docs.map(doc => doc.id)
+  const currentDocs = () => filterDocs(load(), { docIds: initialIds, types, scope, kitId })
   const threshold = typeof minScore === 'number' ? minScore : getDocThreshold()
+  const lexicalFallback = () => groundingBlock(
+    lexicalTopK(question, buildLexicalItems(currentDocs()), { k, minScore: Math.max(0.28, threshold) }),
+  )
   const startedAt = performance.now(); const ac = new AbortController(); let timeoutId
   const onExternalAbort = () => {
     clearTimeout(timeoutId)
@@ -543,25 +570,32 @@ export async function retrieveContext(question, { k = 4, minScore, budgetMs = DE
     const [qv] = qvList || []
     const queryEmbeddingModel = qvList?.embeddingModel || 'default'
     if (!qv?.length || externalSignal?.aborted) return ''
-    let items = await ensureIndexed(docs, { signal: ac.signal, expectedEmbeddingModel: queryEmbeddingModel })
+    let sources = currentDocs()
+    if (!sources.length) return ''
+    let items = await ensureIndexed(sources, { signal: ac.signal, expectedEmbeddingModel: queryEmbeddingModel })
     assertCurrentScope(origin)
     if (items.some(item => item.vector?.length && (item.vector.length !== qv.length || item.embeddingModel !== queryEmbeddingModel))) {
-      for (const doc of docs) indexCache.delete(doc.id)
-      items = await ensureIndexed(docs, { signal: ac.signal, force: true, expectedEmbeddingModel: queryEmbeddingModel })
+      sources = currentDocs()
+      for (const doc of sources) indexCache.delete(doc.id)
+      items = await ensureIndexed(sources, { signal: ac.signal, force: true, expectedEmbeddingModel: queryEmbeddingModel })
       assertCurrentScope(origin)
     }
     if (!items.length || items.some(item => item.vector?.length && (item.vector.length !== qv.length || item.embeddingModel !== queryEmbeddingModel))) {
       diagnostic('rag', 'retrieval_dimension_mismatch', { queryDimensions: qv.length, queryEmbeddingModel, documentCount: docs.length }, 'warn')
       return ''
     }
-    const chunks = topK(qv, items, { k, minScore: threshold, queryText: question })
+    const indexedDocs = new Map(sources.map(doc => [doc.id, doc]))
+    const currentIds = new Set(currentDocs().filter(doc => {
+      const indexed = indexedDocs.get(doc.id)
+      return indexed && indexed.text === doc.text && indexed.type === doc.type && indexed.name === doc.name
+    }).map(doc => doc.id))
+    const chunks = topK(qv, items.filter(item => currentIds.has(item.docId)), { k, minScore: threshold, queryText: question })
     diagnostic('rag', 'retrieval_completed', { documentCount: docs.length, indexedChunkCount: items.length, hitCount: chunks.length, maxScore: chunks.length ? Number(Math.max(...chunks.map(c => c.score)).toFixed(3)) : 0, minScore: chunks.length ? Number(Math.min(...chunks.map(c => c.score)).toFixed(3)) : 0, durationMs: Math.round(performance.now() - startedAt) })
     return groundingBlock(chunks)
   })().catch(e => {
     if (externalSignal?.aborted || activeAccountScope() !== origin.scope) return ''
     if (e?.name !== 'AbortError') diagnostic('rag', 'retrieval_failed', { reason: e?.name || 'error', durationMs: Math.round(performance.now() - startedAt) }, 'warn')
-    const lexicalHits = lexicalTopK(question, buildLexicalItems(docs), { k, minScore: Math.max(0.28, threshold) })
-    return groundingBlock(lexicalHits)
+    return lexicalFallback()
   })
   const result = await Promise.race([work, timeout])
   clearTimeout(timeoutId)
@@ -574,8 +608,7 @@ export async function retrieveContext(question, { k = 4, minScore, budgetMs = DE
   if (result) return result
   // If embedding timed out, fall back to instant lexical retrieval so live answers still stay grounded.
   if (ac.signal.aborted) {
-    const lexicalHits = lexicalTopK(question, buildLexicalItems(docs), { k, minScore: Math.max(0.28, threshold) })
-    if (lexicalHits.length) return groundingBlock(lexicalHits)
+    return lexicalFallback()
   }
   return result
 }

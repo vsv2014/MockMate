@@ -1,6 +1,6 @@
 # Desktop migration v1
 
-Status: proposed design, not an implemented migration. Depends on SESSION_CONTRACT_v1.md. SQLite is the target local store; localStorage P0 fixes are transitional safety work, not equivalent durability.
+Historical desktop migration proposal for the [session-sync contract](SESSION_CONTRACT_v1.md). The implemented local path uses SQLite and preserves legacy data under the [current storage guide](DESKTOP_SQLITE_PILOT.md). Hosted outbox and replica behavior below remain design work.
 
 ## Store and process boundary
 

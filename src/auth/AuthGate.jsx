@@ -10,7 +10,7 @@ import { WindowControls, AuthShell, brandMark } from './AuthShell'
 import { PrimaryButton, TextLink } from './ui'
 import { login, signup, fetchMe, logout as apiLogout, updateProfile, forgotPassword, getToken, setUnauthorizedHandler, refreshSession, usesDeviceLocalAccounts, consumeOAuthRedirectToken, resendVerification } from './api'
 import { loadProfile, saveProfile } from '../lib/profile'
-import { getAiMode, setAiMode, setGuestMode } from '../lib/aiMode'
+import { setGuestMode } from '../lib/aiMode'
 import { setActiveAccountScope, clearActiveAccountScope } from '../lib/accountScope'
 
 const SEEN_WELCOME = 'mm-seen-welcome'
@@ -28,19 +28,23 @@ export default function AuthGate({ children }) {
   const [pendingDeliveryFailed, setPendingDeliveryFailed] = useState(false)
   const authRevision = useRef(0)
 
+  const applySession = useCallback(me => {
+    if (!me?.user) throw new Error('Authenticated session has no account identity')
+    setActiveAccountScope(me.user.id || me.user._id || me.user.email || 'guest')
+    setGuestMode(false)
+    setSession(me)
+  }, [])
+
   const loadSession = useCallback(async () => {
     const revision = authRevision.current
     const me = await fetchMe()
     // A previous /auth/me response must never restore account A after Logout,
     // Guest, unauthorized, or a later account B login has won the race.
     if (revision !== authRevision.current) return null
-    if (!me?.user) throw new Error('Authenticated session has no account identity')
-    setActiveAccountScope(me.user.id || me.user._id || me.user.email || 'guest')
-    setGuestMode(false)
-    setSession(me)
+    applySession(me)
     setStatus('ready')
     return me
-  }, [])
+  }, [applySession])
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
@@ -70,14 +74,19 @@ export default function AuthGate({ children }) {
   }, [status, session?.guest])
 
   const handleLogin = useCallback(async (creds) => {
-    authRevision.current += 1
-    await login(creds)
-    await loadSession()
-  }, [loadSession])
+    const revision = ++authRevision.current
+    const canCommit = () => revision === authRevision.current
+    const me = await login(creds, { canCommit, withSession: true })
+    if (!canCommit()) return
+    applySession(me)
+    setStatus('ready')
+  }, [applySession])
 
   const handleSignup = useCallback(async (form) => {
-    authRevision.current += 1
-    const result = await signup(form)
+    const revision = ++authRevision.current
+    const canCommit = () => revision === authRevision.current
+    const result = await signup(form, { canCommit, withSession: true })
+    if (!canCommit()) return
     markSeenWelcome()
     // Explicit union branch (round-5 review P1): when the backend requires email
     // verification it returns NO token. Never call loadSession() here — render the
@@ -89,10 +98,15 @@ export default function AuthGate({ children }) {
       setStatus('auth')
       return
     }
-    await loadSession()
+    applySession(result.session)
     setView('onboarding')
     setStatus('auth')
-  }, [loadSession])
+  }, [applySession])
+
+  const switchAuthView = useCallback(next => {
+    authRevision.current += 1
+    setView(next)
+  }, [])
 
   const handleResendVerification = useCallback(async (email) => {
     await resendVerification(email)
@@ -113,9 +127,8 @@ export default function AuthGate({ children }) {
   }, [session, loadSession])
 
   const doLogout = useCallback(async () => {
-    authRevision.current += 1
-    setStatus('loading')
-    await apiLogout()
+    const revision = ++authRevision.current
+    if (!await apiLogout() || revision !== authRevision.current) return
     markSeenWelcome()
     clearActiveAccountScope()
     setGuestMode(false)
@@ -126,9 +139,7 @@ export default function AuthGate({ children }) {
     authRevision.current += 1
     markSeenWelcome()
     clearActiveAccountScope()
-    const previous = getAiMode()
-    setGuestMode(true, previous)
-    setAiMode('byok')
+    setGuestMode(true)
     setSession({ user: null, plan: 'guest', guest: true, usage: null, limits: null })
     setStatus('ready')
   }, [])
@@ -161,21 +172,6 @@ export default function AuthGate({ children }) {
           .mm-ready-stage { position: fixed; inset: 0; overflow: hidden; background: ${T.bg}; }
           .mm-ready-stage .mm-shell {
             animation: mm-workspace-enter 260ms cubic-bezier(.2,.75,.25,1) both;
-            background-image:
-              radial-gradient(circle at 75% -10%, rgba(20,184,166,.055), transparent 28%),
-              linear-gradient(180deg, rgba(255,255,255,.008), transparent 24%) !important;
-          }
-          .mm-ready-stage .mm-shell > div:first-of-type {
-            background: rgba(18,21,27,.92) !important;
-            backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
-            box-shadow: 0 8px 30px rgba(0,0,0,.12);
-          }
-          .mm-ready-stage .mm-shell-sidebar {
-            background: linear-gradient(180deg, rgba(18,21,27,.98), rgba(15,18,24,.98)) !important;
-          }
-          .mm-ready-stage .mm-shell-content {
-            padding: 28px clamp(24px, 3vw, 38px) 38px !important;
-            scroll-behavior: smooth;
           }
           .mm-ready-stage .mm-shell-content > * {
             width: min(1180px, 100%); margin-left: auto; margin-right: auto;
@@ -191,11 +187,6 @@ export default function AuthGate({ children }) {
           @keyframes mm-workspace-enter {
             from { opacity: 0; transform: translateY(5px) scale(.998); }
             to { opacity: 1; transform: translateY(0) scale(1); }
-          }
-          @media (max-width: 900px) {
-            .mm-ready-stage .mm-shell-content {
-              padding: 22px 20px 30px !important;
-            }
           }
           @media (prefers-reduced-motion: reduce) {
             .mm-ready-stage .mm-shell,
@@ -213,7 +204,7 @@ export default function AuthGate({ children }) {
       onGuest={enterGuest}
     />
   }
-  if (view === 'signup') return <Signup onSubmit={handleSignup} onSwitchToLogin={() => setView('login')} />
+  if (view === 'signup') return <Signup onSubmit={handleSignup} onSwitchToLogin={() => switchAuthView('login')} />
   if (view === 'onboarding') return <Onboarding onComplete={handleOnboarding} />
   if (view === 'verify-email') return <VerifyEmailSent
     email={pendingEmail}
@@ -221,7 +212,7 @@ export default function AuthGate({ children }) {
     onResend={handleResendVerification}
     onBackToLogin={() => { setPendingEmail(''); setPendingDeliveryFailed(false); setView('login') }}
   />
-  return <Login onSubmit={handleLogin} onSwitchToSignup={() => setView('signup')}
+  return <Login onSubmit={handleLogin} onSwitchToSignup={() => switchAuthView('signup')}
     onForgot={usesDeviceLocalAccounts ? undefined : forgotPassword} onGuest={enterGuest}
     onResendVerification={usesDeviceLocalAccounts ? undefined : handleResendVerification} />
 }

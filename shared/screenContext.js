@@ -227,17 +227,17 @@ export function buildScreenContextBlock(screen, { maxChars = 12000 } = {}) {
   return selected.join('\n')
 }
 
-/** Cheap fingerprint for analysis cache (not cryptographic). */
-export function screenFingerprint(base64, { language = '', style = '', context = '' } = {}) {
-  const s = String(base64 || '')
-  if (!s) return ''
-  const mid = Math.max(0, Math.floor(s.length / 2) - 20)
-  const ctx = String(context || '')
-  // Keep the key small while invalidating cached answers when candidate/session
-  // instructions change. This is a cache discriminator, not a security hash.
-  let ctxHash = 2166136261
-  for (let i = 0; i < ctx.length; i++) ctxHash = Math.imul(ctxHash ^ ctx.charCodeAt(i), 16777619)
-  return `${s.length}:${s.slice(0, 48)}:${s.slice(mid, mid + 48)}:${s.slice(-48)}:${language}:${style}:${(ctxHash >>> 0).toString(36)}`
+/** Use all capture bytes and request context without retaining either in a cache key. */
+export async function screenFingerprint(base64, { language = '', style = '', context = '' } = {}) {
+  const subtle = globalThis.crypto?.subtle
+  if (!base64 || !subtle) return ''
+  try {
+    const input = new TextEncoder().encode(`${JSON.stringify([language, style, context])}\n${base64}`)
+    const digest = await subtle.digest('SHA-256', input)
+    return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+  } catch {
+    return ''
+  }
 }
 
 export function createScreenContextRecord({

@@ -53,8 +53,11 @@ function JourneyPreview() {
     setKits(remaining)
     setActiveKitId(current => current === id ? (remaining[0]?.id || null) : current)
   }
-  const openReadyRoom = kit => {
-    if (kit?.id) activateKit(kit.id)
+  const openReadyRoom = (kit = activeKit, { saveDraft = false } = {}) => {
+    if (kit?.id) {
+      if (saveDraft) saveKit({ ...kit, updatedAt: new Date().toISOString() })
+      activateKit(kit.id)
+    }
     setView('ready-room')
   }
   const nav = destination => setView(destination === 'companion' ? 'ready-room' : destination)
@@ -84,7 +87,7 @@ function JourneyPreview() {
       onSave={saveKit}
       onDelete={deleteKit}
       onActivate={activateKit}
-      onOpenReadyRoom={kit => openReadyRoom(kit || activeKit)}
+      onOpenReadyRoom={openReadyRoom}
       previewMode
     />
   )

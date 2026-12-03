@@ -1,40 +1,66 @@
 # MockMate documentation
 
-This directory is intentionally small. Prefer updating an existing canonical document instead of creating a new one-off plan, audit snapshot, or phase file.
+## Start here
 
-## Canonical docs
-
-| Document | Purpose |
+| What you need | Where to look |
 |---|---|
-| [`ARCHITECTURE.md`](ARCHITECTURE.md) | Current system architecture, runtime boundaries, ARCH, RAG, Electron, hosted API and mobile topology |
-| [`MODEL_AND_AUDIO_REVIEW.md`](MODEL_AND_AUDIO_REVIEW.md) | Current model routing, Live audio, hint context/output caps and answer timing, window UX and key setup, and the personal BYOK provider recommendation and cost estimate |
-| [`PROFESSIONAL_MODEL.md`](PROFESSIONAL_MODEL.md) | Planned ARCH professional model (Professional State Graph): definition, today's data map, Duo map, minimal schema, gates and evaluation |
-| [`ROADMAP.md`](ROADMAP.md) | Future product and engineering direction; completed implementation plans should be folded here or removed |
-| [`DEPLOY_BACKEND.md`](DEPLOY_BACKEND.md) | Hosted backend/Vercel/Mongo deployment and verification |
-| [`RELEASE.md`](RELEASE.md) | Release process and workflow behavior |
-| [`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md) | Required pre-release/manual validation gates |
-| [`RELEASE_NOTES_v1.6.0.md`](RELEASE_NOTES_v1.6.0.md) | v1.6.0 source-release notes, missing-installer status, supported scope, and remaining gates |
-| [`RELEASE_NOTES_v1.5.5.md`](RELEASE_NOTES_v1.5.5.md) | Superseded, never-published source candidate notes retained for history |
-| [`RELEASE_NOTES_v1.5.2.md`](RELEASE_NOTES_v1.5.2.md) | Historical notes for v1.5.2; not the current release candidate |
-| [`MOBILE_BETA.md`](MOBILE_BETA.md) | Current mobile implementation/beta boundary |
-| [`MOBILE_APP_PLAN.md`](MOBILE_APP_PLAN.md) | Longer-lived mobile product/delivery direction |
-| [`DIAGNOSTICS.md`](DIAGNOSTICS.md) | Diagnostics, privacy-safe logging and support workflow |
-| [`EVALS.md`](EVALS.md) | Evaluation harness, quality checks and the Gate 0 Live session protocol |
-| [`INTERRUPTION_MATRIX.md`](INTERRUPTION_MATRIX.md) | Live interruption/regression scenarios |
-| [`STEALTH_BROWSER_MATRIX.md`](STEALTH_BROWSER_MATRIX.md) | Capture-protection verification matrix |
-| [`SECRET_ROTATION.md`](SECRET_ROTATION.md) | Secret rotation/security operations |
-| [`SESSION_METRICS.md`](SESSION_METRICS.md) | Session metrics contract |
-| [`BLAST_RADIUS_REVIEW.md`](BLAST_RADIUS_REVIEW.md) | Historical v1.5.2 branch-wide release review summary |
-| [`evidence/VALIDATION_STATUS.md`](evidence/VALIDATION_STATUS.md) | Authoritative packaged/manual validation status |
+| Install or explore the app | [Project README](../README.md) |
+| Set up a development checkout | [Developer onboarding](../ONBOARDING.md) · [Agent workflow](../AGENTS.md) |
+| Find the code that owns a behavior | [Architecture and code ownership](ARCHITECTURE.md) |
+| Decide what to work on next | [Roadmap](ROADMAP.md) · [Current PR review sequence](PR_REVIEW_SEQUENCE_2026-12-02.md) |
+| Check what shipped or passed verification | [Changelog](../CHANGELOG.md) · [Validation status](evidence/VALIDATION_STATUS.md) · [GitHub releases](https://github.com/vsv2014/MockMate/releases) |
 
-## Documentation rules
+## Current guides
 
-1. `README.md` at the repository root is the public entry point.
-2. `ARCHITECTURE.md` describes what exists **now**; `ROADMAP.md` describes what comes next.
-3. `CHANGELOG.md` + GitHub Releases own historical release notes. Maintain at most one current candidate release-note document; superseded candidate notes may remain only as explicitly labeled history. Do not add a growing set of one-off release files.
-4. Completed implementation plans (`*_PLAN.md`, `PHASE*.md`, `NEXT_PHASE.md`) should be folded into architecture/roadmap and deleted.
-5. Temporary audit/remediation ledgers should be removed after closure; durable release evidence belongs under `docs/evidence/`.
-6. Do not commit interview transcripts, candidate-specific autopsies, secrets, tokens, raw screenshots, audio, or other sensitive evidence.
-7. Before adding a new Markdown file, ask whether an existing canonical document can own the content instead.
+| Area | Documents |
+|---|---|
+| Release and packaging | [Release process and channels](RELEASE.md) · [Release checklist](RELEASE_CHECKLIST.md) · [Signing setup](../SIGNING.md) |
+| Live device and recovery acceptance | [60-minute acceptance](LIVE_60_MIN_ACCEPTANCE.md) · [Interruption scenarios](INTERRUPTION_MATRIX.md) · [Screen-share verification](STEALTH_BROWSER_MATRIX.md) · [Dry-run evidence template](evidence/LIVE_DRY_RUN_TEMPLATE.md) |
+| Deployment and security | [Hosted backend](DEPLOY_BACKEND.md) · [Secret rotation](SECRET_ROTATION.md) · [Security policy](../SECURITY.md) |
+| Diagnostics and evaluation | [Diagnostics and log export](DIAGNOSTICS.md) · [Session metrics](SESSION_METRICS.md) · [Evaluation protocol](EVALS.md) · [Harness](../evals/README.md) · [Models](../evals/models/README.md) · [Voice](../evals/voice/README.md) · [Promptfoo](../evals/promptfoo/README.md) · [Rubric](../evals/rubric.md) |
+| Desktop UI and data | [Readable UI](READABLE_DESKTOP_UI.md) · [SQLite storage](DESKTOP_SQLITE_PILOT.md) |
+| Connectors and professional evidence | [Native account connection and sync](TRACK_B_CONNECTED_ACCOUNTS_OAUTH.md) · [ARCH design and acceptance](PROFESSIONAL_MODEL.md) |
+| Latest signup, model lifecycle and ARCH audit | [User journeys, verified fixes and remaining acceptance](JOURNEY_ARCH_MODEL_AUDIT_2026-12-03.md) |
+| Artemis capabilities and a MockMate pilot | [Artemis and ARCH comparison](ARTEMIS_ARCH_COMPARISON_2026-12-03.md) |
+| Mobile | [Private-beta setup and device gates](MOBILE_BETA.md) |
+| Media and automation | [Marketing assets](../marketing/README.md) · [Agent runner](ECC_AGENT_RUNNER.md) · [PR template](../.github/PULL_REQUEST_TEMPLATE.md) |
 
-Git history preserves removed planning and audit documents when historical investigation is needed.
+## Proposals and research
+
+- [Research adoption and reliability baseline](RESEARCH_RELIABILITY_2026-12-02.md) records the current experiments, decisions, and reproducible fixtures. The roadmap owns their delivery priority.
+- The hosted session-sync proposal starts with the [session contract](SESSION_CONTRACT_v1.md). Its supporting drafts cover [desktop migration](DESKTOP_MIGRATION_v1.md), [API gaps](SESSION_API_GAP_AUDIT_v1.md), [observability](SESSION_OBSERVABILITY_v1.md), and [operations](SESSION_OPERATIONS_v1.md). Check the architecture and SQLite guide for the implemented local storage path.
+- The [connector adapter spike](../spikes/composio-compat/README.md) and its [implementation evidence](spikes/COMPOSIO_COMPAT_IMPLEMENTATION.md) document the offline adapter experiment. Native connectors have their own guide above.
+
+## Historical records
+
+The documents below preserve release notes, assumptions, and implementation evidence from their stated revisions. Use the current guides for setup and release decisions.
+
+<details>
+<summary>Historical release notes and validation</summary>
+
+- Source and preview notes for [v1.5.2](RELEASE_NOTES_v1.5.2.md), [v1.5.5](RELEASE_NOTES_v1.5.5.md), [v1.6.0](RELEASE_NOTES_v1.6.0.md), [v1.6.2](RELEASE_NOTES_v1.6.2.md), [v1.6.4](RELEASE_NOTES_v1.6.4.md), [v1.6.5](RELEASE_NOTES_v1.6.5.md), [v1.6.6](RELEASE_NOTES_v1.6.6.md), [v1.6.11](RELEASE_NOTES_v1.6.11.md), and [v1.6.12](RELEASE_NOTES_v1.6.12.md).
+- [v1.4.4 dry run](evidence/v1.4.4.md), [Live bug audit evidence](evidence/LIVE_BUG_AUDIT.md), and [integrated PR snapshot instructions](LOCAL_ALL_PRS_TESTING.md).
+
+</details>
+
+<details>
+<summary>Engineering reviews and migration records</summary>
+
+- December 2 [desktop overlay review](DESKTOP_OVERLAY_REVIEW_2026-12-02.md) and [lifecycle bug hunt](LIFECYCLE_BUG_HUNT_2026-12-02.md).
+- [Model and audio review](MODEL_AND_AUDIO_REVIEW.md), [answer pipeline review](ANSWER_PIPELINE_REVIEW.md), [ARCH quality pass](ARCH_INTERVIEW_QUALITY.md), and [diagram language review](DIAGRAM_LANGUAGE_UX.md).
+- [v1.5.2 blast radius](BLAST_RADIUS_REVIEW.md), [historical debris audit](../DEBRIS_AUDIT.md), [v1.6.6 cleanup](CLEANUP_EXECUTION_v1.6.6.md), [October dependency audit](DEPENDENCY_AUDIT_2026-10.md), [modernization reviews](MODERNIZATION_REVIEWS.md), and [Vitest 5 migration](VITEST5_MIGRATION.md).
+- [Live preservation milestone](LIVE_PRESERVATION_P0.md) and [SQLite default and overlay restore milestone](SQLITE_DEFAULT_AND_OVERLAY_RESTORE.md).
+
+</details>
+
+<details>
+<summary>Earlier product and design plans</summary>
+
+- [Early workspace UI proposal](MM_PROMPT.md), [manual Sources & ARCH milestone](TRACK_B_SOURCES_ARCH_V1.md), and [original mobile plan](MOBILE_APP_PLAN.md).
+- [Media production plan](MEDIA_PRODUCTION_PLAN.md) and [marketing brief](MARKETING_CONTENT_PROMPT.md).
+
+</details>
+
+## Keep this index current
+
+Update the owning guide when behavior or setup changes. Put open work in the roadmap and test results in exact-revision evidence. Preserve release paths consumed by workflows or existing links. Keep raw interviews, credentials, screenshots, and customer data out of the repository.

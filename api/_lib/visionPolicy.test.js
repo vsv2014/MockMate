@@ -1,21 +1,21 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { EventEmitter } from 'node:events'
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import {
   _resetVisionStateForTests,
   markVision429,
   markVision429Family,
+  markVisionSuccess,
   isVisionCooling,
   filterVisionProviders,
   classifyVisionError,
   shouldRetryVisionAttempt,
   makeVisionRateLimitedError,
-  runVisionSingleFlight,
   estimateImageBytes,
   visionTelemetry,
 } from './visionPolicy.js'
+import { registerApiRoutes } from './apiRoutes.js'
 
-// visionComplete lives in core.js — inject _callProvider for isolation.
-import { visionComplete, listVisionProviders } from './core.js'
-import { extractJSON } from './core.js'
+import { _resetProviderHealthForTests, extractJSON, listVisionProviders, visionComplete } from './core.js'
 
 beforeEach(() => {
   _resetVisionStateForTests()
@@ -65,6 +65,116 @@ describe('visionPolicy cooldown', () => {
     expect(isVisionCooling('gemini_flash_lite')).toBe(true)
     expect(isVisionCooling('gemini_3_flash')).toBe(true)
     expect(isVisionCooling('openai')).toBe(false)
+  })
+
+  it('preserves a longer active wait after another 429 or a late in-flight success', () => {
+    const now = Date.now()
+    markVision429Family('openai_mini', { headers: { 'retry-after': '180' } }, now)
+    markVision429Family('openai', null, now + 1_000)
+    markVisionSuccess('openai_mini')
+    expect(isVisionCooling('openai_mini', now + 179_999)).toBe(true)
+    expect(isVisionCooling('openai', now + 179_999)).toBe(true)
+    expect(isVisionCooling('openai', now + 180_000)).toBe(false)
+  })
+})
+
+describe('analyze-screen provider retry timing', () => {
+  const start = 1_800_000_000_000
+  let now
+  let fetchProvider
+  let analyzeScreenRoute
+
+  beforeEach(() => {
+    now = start
+    _resetProviderHealthForTests()
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.stubEnv('OPENAI_API_KEY', '')
+    vi.stubEnv('GEMINI_API_KEY', '')
+    vi.stubEnv('GROQ_VISION_MODEL', '')
+    vi.stubEnv('VISION_API_KEY', 'synthetic-vision-fixture')
+    vi.stubEnv('VISION_MODEL', 'synthetic-vision')
+    vi.stubEnv('VISION_BASE_URL', 'https://vision.stub.invalid/v1')
+    fetchProvider = vi.fn()
+    vi.stubGlobal('fetch', fetchProvider)
+    const app = { get: vi.fn(), post: vi.fn(), use: vi.fn() }
+    registerApiRoutes(app)
+    analyzeScreenRoute = app.post.mock.calls.find(([path]) => path === '/api/analyze-screen').at(-1)
+  })
+
+  afterEach(() => {
+    _resetProviderHealthForTests()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+  })
+
+  async function screenRequest() {
+    const response = Object.assign(new EventEmitter(), {
+      status: vi.fn().mockReturnThis(), json: vi.fn(), setHeader: vi.fn(),
+    })
+    await analyzeScreenRoute({ body: { imageBase64: 'c3ludGhldGljLWltYWdl' } }, response)
+    return response
+  }
+
+  function rateLimitResponse(headers) {
+    return Response.json({ error: { message: 'Requests per minute limit reached.' } }, { status: 429, headers })
+  }
+
+  it('publishes upstream Retry-After and skips a repeated image call until the advertised time', async () => {
+    fetchProvider.mockImplementationOnce(async () => rateLimitResponse({ 'Retry-After': '180' }))
+      .mockImplementation(async () => Response.json({ choices: [{ message: { content: JSON.stringify({
+        contentType: 'system_design', detectedText: 'System design question', fullAnswer: 'Use a queue to buffer work.',
+      }) }, finish_reason: 'stop' }] }))
+
+    const limited = await screenRequest()
+    now += 91_000
+    const cooling = await screenRequest()
+    expect.soft(fetchProvider).toHaveBeenCalledTimes(1)
+    expect.soft(limited.status).toHaveBeenCalledWith(429)
+    expect.soft(limited.setHeader).toHaveBeenCalledWith('Retry-After', '180')
+    expect.soft(limited.json).toHaveBeenCalledWith(expect.objectContaining({ code: 'VISION_RATE_LIMITED', retryAfterMs: 180_000 }))
+    expect.soft(cooling.setHeader).toHaveBeenCalledWith('Retry-After', '89')
+    expect.soft(cooling.json).toHaveBeenCalledWith(expect.objectContaining({ code: 'VISION_RATE_LIMITED', retryAfterMs: 89_000 }))
+
+    now = start + 180_000
+    const ready = await screenRequest()
+    expect(fetchProvider).toHaveBeenCalledTimes(2)
+    expect(ready.json).toHaveBeenCalledWith(expect.objectContaining({ analysis: expect.objectContaining({ fullAnswer: 'Use a queue to buffer work.' }) }))
+  })
+
+  it('reports the earliest configured provider reset and retains the default without a retry header', async () => {
+    vi.stubEnv('OPENAI_API_KEY', 'synthetic-openai')
+    fetchProvider.mockImplementation(async url => rateLimitResponse(
+      String(url).includes('api.openai.com') ? { 'Retry-After': '180' } : undefined,
+    ))
+
+    const limited = await screenRequest()
+
+    expect(fetchProvider).toHaveBeenCalledTimes(2)
+    expect(limited.setHeader).toHaveBeenCalledWith('Retry-After', '90')
+    expect(limited.json).toHaveBeenCalledWith(expect.objectContaining({ code: 'VISION_RATE_LIMITED', retryAfterMs: 90_000 }))
+  })
+
+  it('preserves the wait when the text-only screen repair hit the shared provider limit', async () => {
+    for (const provider of ['ANTHROPIC', 'CEREBRAS', 'GROQ', 'LLM', 'OPENROUTER', 'VISION']) {
+      vi.stubEnv(`${provider}_API_KEY`, '')
+    }
+    vi.stubEnv('GEMINI_API_KEY', 'synthetic-gemini')
+    fetchProvider.mockImplementationOnce(async () => Response.json({
+      choices: [{ message: { content: 'This is not structured screen analysis.' }, finish_reason: 'stop' }],
+    })).mockImplementation(async () => rateLimitResponse({ 'Retry-After': '180' }))
+
+    const limited = await screenRequest()
+    now += 91_000
+    const cooling = await screenRequest()
+
+    expect.soft(fetchProvider).toHaveBeenCalledTimes(2)
+    const contents = fetchProvider.mock.calls.slice(0, 2).map(([, options]) => JSON.parse(options.body).messages[0].content)
+    expect(Array.isArray(contents[0])).toBe(true)
+    expect(typeof contents[1]).toBe('string')
+    expect.soft(limited.setHeader).toHaveBeenCalledWith('Retry-After', '180')
+    expect.soft(cooling.setHeader).toHaveBeenCalledWith('Retry-After', '89')
   })
 })
 
@@ -155,7 +265,6 @@ describe('visionComplete failover (injected)', () => {
       imageBase64: 'aaaa',
       prompt: 'x',
       requestId: 'r1',
-      _skipSingleFlight: true,
       _callProvider: async (prov) => {
         calls.push(prov.id)
         if (prov.id.includes('gemini') || calls.length === 1) {
@@ -177,7 +286,6 @@ describe('visionComplete failover (injected)', () => {
       imageBase64: 'aaaa',
       prompt: 'x',
       requestId: 'r2',
-      _skipSingleFlight: true,
       _callProvider: async () => { throw rateErr() },
     })).rejects.toMatchObject({ code: 'VISION_RATE_LIMITED', status: 429 })
   })
@@ -188,7 +296,6 @@ describe('visionComplete failover (injected)', () => {
       imageBase64: 'aaaa',
       prompt: 'x',
       requestId: 'mixed-429-auth',
-      _skipSingleFlight: true,
       _callProvider: async () => {
         calls++
         if (calls === 1) throw rateErr()
@@ -205,7 +312,6 @@ describe('visionComplete failover (injected)', () => {
         imageBase64: 'aaaa',
         prompt: 'x',
         requestId: 'r3',
-        _skipSingleFlight: true,
         _callProvider: async (prov) => {
           calls.push(prov.id)
           throw authErr()
@@ -223,7 +329,6 @@ describe('visionComplete failover (injected)', () => {
       imageBase64: 'aaaa',
       prompt: 'x',
       requestId: 'r4',
-      _skipSingleFlight: true,
       _callProvider: async () => {
         n++
         if (n === 1) throw serverErr()
@@ -240,7 +345,7 @@ describe('visionComplete failover (injected)', () => {
     error.status = 502
     await expect(visionComplete({
       imageBase64: 'aaaa', prompt: 'x', requestId: 'cancel-during-retry',
-      signal: controller.signal, _skipSingleFlight: true,
+      signal: controller.signal,
       _callProvider: async () => {
         calls++
         controller.abort()
@@ -256,7 +361,6 @@ describe('visionComplete failover (injected)', () => {
       imageBase64: 'aaaa',
       prompt: 'x',
       requestId: 'r5',
-      _skipSingleFlight: true,
       _callProvider: async () => {
         n++
         if (n === 1) throw timeoutErr()
@@ -285,6 +389,45 @@ describe('vision requests without identity', () => {
   })
 })
 
+describe('vision cancellation', () => {
+  it('discards a completion arriving after its request was cancelled', async () => {
+    const controller = new AbortController()
+    const call = vi.fn(async () => {
+      controller.abort()
+      return 'late provider response'
+    })
+    await expect(visionComplete({
+      imageBase64: 'aaaa', prompt: 'Explain this diagram.',
+      signal: controller.signal, _callProvider: call,
+    })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(call).toHaveBeenCalledTimes(1)
+  })
+
+  it('settles on cancellation without waiting out the retry backoff', async () => {
+    vi.useFakeTimers()
+    try {
+      const controller = new AbortController()
+      const call = vi.fn(async () => { throw serverErr() })
+      const settled = vi.fn()
+      const pending = visionComplete({
+        imageBase64: 'aaaa', prompt: 'Explain this diagram.',
+        signal: controller.signal, _callProvider: call,
+      }).catch(settled)
+      await vi.advanceTimersByTimeAsync(1)
+      controller.abort()
+      await vi.advanceTimersByTimeAsync(0)
+      const settledBeforeBackoff = settled.mock.calls.length
+      await vi.runAllTimersAsync()
+      await pending
+      expect(settledBeforeBackoff).toBe(1)
+      expect(settled).toHaveBeenCalledWith(expect.objectContaining({ name: 'AbortError' }))
+      expect(call).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
 describe('JSON repair is text-only (budget)', () => {
   it('7/8) malformed JSON uses extractJSON repair path without image call in completeTextQuick contract', async () => {
     // Simulate: vision returns prose; extractJSON fails; text repair returns JSON.
@@ -294,24 +437,6 @@ describe('JSON repair is text-only (budget)', () => {
     const t = visionTelemetry({ repairAttempt: true, repairType: 'text' })
     expect(t.repairType).toBe('text')
     expect(t.repairType).not.toBe('image')
-  })
-})
-
-describe('single-flight', () => {
-  it('9/10) duplicate key shares one in-flight promise', async () => {
-    let runs = 0
-    const work = async () => {
-      runs++
-      await new Promise(r => setTimeout(r, 30))
-      return 'done'
-    }
-    const [a, b] = await Promise.all([
-      runVisionSingleFlight('fp1', 'same', work),
-      runVisionSingleFlight('fp1', 'same', work),
-    ])
-    expect(a).toBe('done')
-    expect(b).toBe('done')
-    expect(runs).toBe(1)
   })
 })
 

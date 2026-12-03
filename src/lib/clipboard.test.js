@@ -22,7 +22,32 @@ describe('copyText', () => {
 })
 
 describe('downloadTextFile', () => {
-  it('exports a function (DOM download exercised in the app)', () => {
-    expect(typeof downloadTextFile).toBe('function')
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it('downloads the supplied contents and releases the object URL after the click', async () => {
+    vi.useFakeTimers()
+    const anchor = { click: vi.fn(), remove: vi.fn() }
+    const appendChild = vi.fn()
+    const createElement = vi.fn(() => anchor)
+    vi.stubGlobal('document', { body: { appendChild }, createElement })
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:fixture')
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+
+    downloadTextFile('fixture.json', '{"id":1}', 'application/json')
+
+    const [[blob]] = createUrl.mock.calls
+    expect(await blob.text()).toBe('{"id":1}')
+    expect(blob.type).toBe('application/json')
+    expect(createElement).toHaveBeenCalledExactlyOnceWith('a')
+    expect(appendChild).toHaveBeenCalledExactlyOnceWith(anchor)
+    expect(anchor).toMatchObject({ href: 'blob:fixture', download: 'fixture.json', rel: 'noopener' })
+    expect(anchor.click).toHaveBeenCalledBefore(anchor.remove)
+    expect(revokeUrl).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(2000)
+    expect(revokeUrl).toHaveBeenCalledExactlyOnceWith('blob:fixture')
   })
 })

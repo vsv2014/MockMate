@@ -1,5 +1,6 @@
 import { publicProxyDisabled } from './_lib/publicProxyGuard.js'
-import { applyArchReasoningPolicy, streamHintOverSse } from './_lib/apiRoutes.js'
+import { streamHintOverSse } from './_lib/apiRoutes.js'
+import { applyArchReasoningPolicy } from './_lib/routePolicy.js'
 import { withRequestTrace } from './_lib/traceContext.js'
 
 // Thin serverless wrapper: the SSE implementation lives in streamHintOverSse

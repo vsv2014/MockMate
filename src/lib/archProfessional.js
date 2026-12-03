@@ -86,13 +86,27 @@ export function addEvidenceQuote({ importId, quote } = {}) {
     throw new Error('Quote must appear verbatim in the approved document')
   if (activeAccountScope() !== scope) throw new Error('Account changed while adding evidence')
   const current = loadProfessionalState()
-  const prior = current.evidence.find(row => row.importId === importId && row.quote === q)
-  if (prior) return { state: current, existing: true }
-  const recordEvidence = {
-    id: `ev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`,
-    quote: q, importId,
+  const provenance = {
     provider: record.provider, title: record.title, documentId: record.documentId,
     sourceId: record.sourceId, sourceRevision: record.revision,
+  }
+  const prior = current.evidence.find(row => row.importId === importId && row.quote === q)
+  if (prior) {
+    if ((prior.sourceId && prior.sourceId !== record.sourceId) || (prior.provider && prior.provider !== record.provider)) {
+      throw new Error('The original approved source no longer matches this quotation')
+    }
+    if (Object.entries(provenance).every(([key, value]) => prior[key] === value)) return { state: current, existing: true }
+    const state = persist({
+      ...current,
+      evidence: current.evidence.map(row => row.id === prior.id ? { ...row, ...provenance } : row),
+      history: addEvent(current, 'evidence_rechecked', prior.id),
+    })
+    if (!state) throw new Error('Could not save the rechecked quotation')
+    return { state, existing: false, rechecked: true }
+  }
+  const recordEvidence = {
+    id: `ev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`,
+    quote: q, importId, ...provenance,
     createdAt: new Date().toISOString(),
   }
   const state = persist({ ...current, evidence: [...current.evidence, recordEvidence] })
@@ -265,8 +279,9 @@ export function buildProfessionalGraph(state = loadProfessionalState(), imports 
   for (const item of state.evidence) {
     const src = importMap.get(item.importId)
     const doc = Array.isArray(docs) && docs.find(row => row?.id === item.documentId)
-    const stale = !src || !doc || !String(doc.text || '').includes(item.quote)
-      || Boolean(item.sourceRevision && src?.revision && item.sourceRevision !== src.revision)
+    const stale = !src || !doc || src.documentId !== item.documentId || doc.source !== 'reviewed-import'
+      || (doc.kitId || null) !== (src.kitId || null) || !String(doc.text || '').includes(item.quote)
+      || item.sourceRevision !== String(src.revision || '')
     nodes.push({ id: item.id, kind: 'evidence', label: item.quote, stale, sourceId: item.sourceId,
       revision: item.sourceRevision })
     if (src) edges.push({ from: item.id, to: 'src:' + item.importId, relation: 'quoted_from' })
@@ -276,7 +291,7 @@ export function buildProfessionalGraph(state = loadProfessionalState(), imports 
       status: claim.status, category: claim.category })
     edges.push({ from: 'professional', to: claim.id, relation: 'claims' })
     for (const id of claim.evidenceIds) if (state.evidence.some(ev => ev.id === id))
-      edges.push({ from: claim.id, to: id, relation: 'supported_by' })
+      edges.push({ from: claim.id, to: id, relation: 'supported_by', provenance: 'user_linked' })
   }
   const goals = state.profile.targetRoles.split(/[,\n;]/).map(s => s.trim()).filter(Boolean).slice(0, 20)
   for (let i = 0; i < goals.length; i++) {
@@ -324,7 +339,7 @@ export function buildProfessionalReviewQueue(state = loadProfessionalState(), im
   for (const evidence of state.evidence) if (stale.has(evidence.id)) {
     queue.push({ id: 'stale:' + evidence.id, type: 'stale_evidence', severity: 'warning',
       title: 'Recheck source quotation', detail: evidence.title || evidence.importId,
-      action: 'Open the approved source, verify its revision and replace the stale quote.' })
+      action: 'Recheck this quote against the approved revision. Replace it manually if the text changed.' })
   }
   const conflictClaims = new Set(graph.conflicts.flatMap(c => [c.a, c.b]))
   for (const claim of state.claims) {
@@ -341,7 +356,8 @@ export function buildProfessionalReviewQueue(state = loadProfessionalState(), im
 }
 
 // Deterministic ARCH evidence evaluation: no model inference, no external calls.
-// Counts are intentionally descriptive, not a score of candidate ability.
+// A current quotation link records the user's association. It does not establish
+// that the quote proves the claim.
 export function evaluateProfessionalEvidence(state = loadProfessionalState(), imports = listApprovedImports()) {
   const graph = buildProfessionalGraph(state, imports)
   const staleIds = new Set(graph.nodes.filter(node => node.kind === 'evidence' && node.stale).map(node => node.id))
