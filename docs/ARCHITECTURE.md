@@ -2,7 +2,7 @@
 
 ## 1. System shape
 
-MockMate is desktop-first with a private-beta mobile client. This map describes the v1.6.15 source and labels additional behavior in the local desktop review branch. GitHub `main`, the published Windows preview and the local candidate have separate commits and evidence. [Validation status](evidence/VALIDATION_STATUS.md) · [PR review](PR_REVIEW_SEQUENCE_2026-12-02.md) · [Roadmap](ROADMAP.md)
+MockMate is desktop-first with a private-beta mobile client. This map describes the v1.7.0 source. GitHub `main`, the published Windows preview and the pending unsigned public preview have separate commits and evidence. [Validation status](evidence/VALIDATION_STATUS.md) · [PR review](PR_REVIEW_SEQUENCE_2026-12-02.md) · [Roadmap](ROADMAP.md)
 
 - **Desktop:** Electron + React/Vite, with Solo, Live overlay/teleprompter, Resume Studio, Jobs, Documents/RAG, Career and Duo surfaces.
 - **Local backend:** `server.js` serves the desktop UI and BYOK API, normally at port 3002. The packaged desktop also starts a separate local account service at port 4000. Electron utility processes run both packaged services.
