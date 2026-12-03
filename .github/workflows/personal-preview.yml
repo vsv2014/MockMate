@@ -1,16 +1,12 @@
 name: Unsigned Personal Preview (Windows)
 
 # Separate from release.yml: deliberately NOT triggered by v*.*.* tags.
-# A workflow change or package.json version update on main builds personal-vX.Y.Z-1.
-# Subsequent previews can be dispatched with a fresh preview_number.
+# Numbered public previews are manually dispatched so a versioned public
+# unsigned-release request cannot accidentally publish two different releases.
+# Subsequent previews use a fresh preview_number.
 # This builds a separate unsigned BYOK preview, never a signed stable release.
 # The mandatory production audit still blocks this preview when new advisories appear.
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/personal-preview.yml'
-      - 'package.json'
   workflow_dispatch:
     inputs:
       preview_number:
