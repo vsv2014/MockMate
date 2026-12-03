@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.7.0 — 2026-12-03 (unsigned Windows preview candidate)
+
+- Integrates the reviewed desktop reliability candidate from [PR #176](https://github.com/vsv2014/MockMate/pull/176), including Live generation/session fencing, screenshot queue and pending-analysis handling, audio lifecycle guards, provider readiness and bounded routing, Solo retry/history consistency, ARCH evidence operations, account-scoped diagnostics, connector approval/sync replay protection, and renderer/UI decomposition.
+- Adds packaged Mongo-mode route smoke to Linux and Windows Desktop CI and fixes four source-extraction test harnesses so Windows CRLF checkouts exercise the same assertions as LF checkouts.
+- Desktop CI passed on the exact PR head: 1,635 tests, API smoke, production renderer, Linux packaged entry points and Mongo routes, Windows validation installer, packaged runtime/Mongo smoke, and artifact verification. Local production dependency audit reported zero vulnerabilities.
+- Publication is intentionally an isolated BYOK-only, unsigned Windows prerelease. It does not publish updater metadata or replace the signed stable channel. Physical Windows audio/capture/OAuth/keyring, install/upgrade/rollback, meeting share-preview, real-provider and macOS acceptance remain open.
+
+[Release notes](docs/RELEASE_NOTES_v1.7.0.md) · [Desktop CI run](https://github.com/vsv2014/MockMate/actions/runs/47038552206)
+
 ## Changes after the published Windows preview
 
 On December 2, 2026, `main` was at `68869c6` and the most recent published preview was built from `c705c0d`. Changes on `main` since that preview include same-question Solo retries and grounded feedback, opt-in OpenRouter Free Models, terminal Live SSE handling, bounded model retries and vision repair, and Google OAuth-denial handling. [Compare the preview to `main`](https://github.com/vsv2014/MockMate/compare/c705c0d...68869c6)
