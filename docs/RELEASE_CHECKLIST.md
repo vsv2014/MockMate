@@ -1,6 +1,6 @@
 # MockMate release checklist
 
-Record the exact commit, workflow run, installer SHA-256, OS, device, and physical acceptance results. Check the applicable items on that packaged build before describing it as physically verified. The source version is `1.6.15`. The December 2, 2026 review distinguishes the published unsigned preview `personal-v1.6.15-1` from local candidate `f7f9b30`. [Validation status](evidence/VALIDATION_STATUS.md) · [GitHub Releases](https://github.com/vsv2014/MockMate/releases)
+Record the exact commit, workflow run, installer SHA-256, OS, device, and physical acceptance results. Check the applicable items on that packaged build before describing it as physically verified. The source version is `1.7.0`; the latest published unsigned preview remains `personal-v1.6.15-1` until the guarded `v1.7.0` workflow completes. [Validation status](evidence/VALIDATION_STATUS.md) · [GitHub Releases](https://github.com/vsv2014/MockMate/releases)
 
 Choose the signed Windows release, isolated Actions artifact, or an explicit public unsigned prerelease before running a workflow. Each path has its own trigger and artifact checks. [Release guide](RELEASE.md)
 
