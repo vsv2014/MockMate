@@ -39,7 +39,8 @@
     "verify:vitest5": "node scripts/verify-vitest5.mjs",
     "verify:dev-tooling": "node scripts/verify-dev-tooling.mjs",
     "verify:auth-config": "node scripts/verify-auth-config-majors.mjs",
-    "verify:express5": "node scripts/verify-express5.mjs"
+    "verify:express5": "node scripts/verify-express5.mjs",
+    "verify:composio-sdk": "node scripts/verify-composio-sdk.mjs"
   },
   "build": {
     "appId": "com.mockmate.app",
@@ -185,6 +186,7 @@
     "stripe": "^17.5.0"
   },
   "devDependencies": {
+    "@composio/core": "0.33.0",
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-react": "6.1.1",
     "concurrently": "10.0.5",

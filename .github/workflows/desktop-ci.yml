@@ -30,6 +30,7 @@ jobs:
       - run: npm run verify:express5
       - run: npm ci
       - run: npm --prefix backend ci
+      - run: npm run verify:composio-sdk
       - name: Require zero production dependency advisories
         shell: bash
         run: |
@@ -76,6 +77,7 @@ jobs:
       - run: npm run verify:express5
       - run: npm ci
       - run: npm --prefix backend ci
+      - run: npm run verify:composio-sdk
       - run: npm test
       - run: npm run smoke:api
       - run: npm run build
