@@ -106,6 +106,10 @@ The correction adds one existing-store write at ticket issuance and one atomic d
 
 ## Evidence boundary
 
+Continuation from 14ac323. Three gateway failure logs now record the failed stage without forwarding arbitrary exception messages. Focused gateway suite passed 19/19. Historical renderer callback fixture reruns: stale completion reduced the new count to 0 on a4ae777 and preserved 1 on 8c8e2dd. A native error cleared progress on 8c8e2dd and preserved it on b2e81f9. Empty payload replaced the answer on b2e81f9 and preserved it on 6c2d1b4. The normal queue drained 2 → 1 → 0 on the earliest and latest fixtures and on e411dcf. The fixture exercises the renderer queue callback with deferred analysis; native IPC and provider transport are simulated.
+
+Accounting checkpoint: managedSttGateway.js reserves through reserveSttUsage, including a partial-budget retry, and releases through releaseSttUsage in normal and late-startup cleanup. Both file and Mongo backends currently accept aggregate deltas without reservation IDs. Begin the next fixture at these store methods: reserve once, restart before dispatch, reconcile twice concurrently, and assert one refund. Also exercise restart after dispatch and require unresolved consumption to remain charged until authoritative evidence arrives. No durable accounting implementation is present at this checkpoint.
+
 ### Consolidation follow-up (2026-12-05)
 
 - SEC-01 / P0: root and backend lockfiles updated to Mongoose 8.24.12 and root DOMPurify 3.5.1, without manifest or major-version changes. Both production audit-fix checks reported zero vulnerabilities. This does not establish absence of application-level security defects.

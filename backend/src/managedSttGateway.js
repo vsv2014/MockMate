@@ -170,9 +170,9 @@ export function makeManagedSttGateway({
   let draining = false
 
   function trackSettlement(promise) {
-    const operation = Promise.resolve(promise).catch(err => {
+    const operation = Promise.resolve(promise).catch(() => {
       settlementFailures += 1
-      console.error('[stt-gateway] usage settlement failed:', err?.message)
+      console.error('[stt-gateway] usage settlement failed')
     })
     pendingSettlements.add(operation)
     void operation.finally(() => pendingSettlements.delete(operation))
@@ -447,8 +447,8 @@ export function makeManagedSttGateway({
           const code = [1008, 4001, 4003, 4008].includes(ev.code) ? ev.code : 1012
           close(code, code === 1012 ? 'STT provider connection closed' : 'STT provider rejected the stream')
         })
-      } catch (err) {
-        console.error('[stt-gateway] session establishment failed:', err?.message)
+      } catch {
+        console.error('[stt-gateway] session establishment failed')
         close(1011, 'STT provider temporarily unavailable')
       }
     })()
@@ -462,8 +462,8 @@ export function makeManagedSttGateway({
     // covers connections for which the initial quota reservation is in flight.
     draining = true
     for (const disconnect of [...socketClosers.values()]) {
-      try { disconnect() } catch (err) {
-        console.error('[stt-gateway] socket drain failed:', err?.message)
+      try { disconnect() } catch {
+        console.error('[stt-gateway] socket drain failed')
       }
     }
     // A reservation may finish after the WebSocket has already been closed.
