@@ -12,7 +12,7 @@ flowchart TD
   L --> A["Shared API routes · operation dispatch"]
   A --> P["Provider adapters · text, vision, embedding"]
   R --> T["Managed STT ticket endpoint"]
-  T --> M["Process-local ticket map"]
+  T --> M["Shared account store · hashed one-use ticket"]
   M --> W["WebSocket gateway · quota and Deepgram"]
   A --> U["Hosted meter · quota reservation"]
   W --> U
@@ -97,7 +97,9 @@ The correction adds one existing-store write at ticket issuance and one atomic d
 
 | Priority | Classification | Gap | Next acceptance gate |
 | --- | --- | --- | --- |
-| P0 | **CONFIRMED** | Production dependency audit currently reports high-severity DOMPurify/Mongoose advisories. | Upgrade/remediate separately; clean root and backend production audits plus full CI. |
+| P0 | **FIXED in candidate** | DOMPurify and Mongoose production advisories were present on the base commit. | Root and backend production audits plus full CI are green on the candidate; continue enforcing the audit gate. |
+| P1 | **CONFIRMED** | The active-stream limit remains process-local, so a user can open the per-process allowance on more than one replica. Durable quota still caps total allowance, but not simultaneous provider connections. | Add a durable active-lease contract with expiry/recovery before claiming a cluster-wide concurrency limit. |
+| P1 | **CONFIRMED** | Deleting an account removes unused tickets but does not revoke an already-consumed active stream immediately. | Add account-revocation propagation if immediate termination is required; the current segment remains bounded to 300 seconds. |
 | P1 | **CONFIRMED** | A process crash after streaming quota reservation can leave the conservative reservation charged; there is no durable usage-lease reconciliation record. | Failure-injection against a real Mongo replica; idempotent lease recovery compared with provider usage. |
 | P1 | **CONFIRMED** | Not all text/vision/embedding/transcription operations share one execution lifecycle and normalized settlement contract. | Introduce contracts incrementally at existing adapters; demonstrate cancellation and no double retry per operation. |
 | P1 | **HYPOTHESIS** | Context is assembled from multiple generation/session owners without one persisted context-version contract. Existing generation guards mitigate several stale writes. | Trace one Live and one Solo flow; reproduce a stale-context outcome before changing storage. |
@@ -113,7 +115,8 @@ Accounting checkpoint: managedSttGateway.js reserves through reserveSttUsage, in
 ### Consolidation follow-up (2026-12-05)
 
 - SEC-01 / P0: root and backend lockfiles updated to Mongoose 8.24.12 and root DOMPurify 3.5.1, without manifest or major-version changes. Both production audit-fix checks reported zero vulnerabilities. This does not establish absence of application-level security defects.
-- STT-02 / P0: ticket issuance now checks shutdown after persistence; the upgrade owns disconnect handling during the asynchronous store lookup; ticket storage failures return a generic public message. Hosted validation remains outstanding.
+- STT-02 / P0: ticket issuance and consumption are tracked through shutdown; pre-auth sockets are drained; expiry is rechecked after storage latency; malformed tickets are rejected before storage; and unauthenticated lookups are bounded by per-source rate, concurrency and timeout limits. Ticket storage failures return a generic public message. Hosted validation remains outstanding.
+- STT-03 / evidence: a real-Mongo CI fixture now checks hash-only persistence, unique/TTL indexes, concurrent atomic consumption, expiry and account deletion. Its workflow result and a staged multi-instance load-balancer test must be recorded before this evidence gate is complete.
 - Durable usage reservation recovery remains unimplemented; do not infer it from durable ticket storage. A subsequent implementation needs an idempotent reservation/settlement contract and real Mongo concurrency validation. Do not refund uncertain provider usage automatically.
 
-Implemented and offline-tested: shared ticket ownership, single consumption, persistence/expiry, neighboring gateway accounting cases. Not tested here: real Mongo, multiple deployed processes behind a load balancer, Deepgram, Managed billing reconciliation, Windows/macOS packages, signed installers, native audio, provider credentials, or releases. Unit success does not make the architecture production-ready.
+Implemented and offline-tested: shared ticket ownership, single consumption, persistence/expiry, neighboring gateway accounting cases, delayed-expiry rejection, bounded unauthenticated lookup pressure and shutdown ownership. A real-Mongo fixture is included for CI, but its candidate run is pending. Not tested here: hosted Mongo with multiple deployed processes behind a load balancer, Deepgram, Managed billing reconciliation, Windows/macOS packages, signed installers, native audio or provider credentials. Unit success does not make the architecture production-ready.

@@ -38,14 +38,18 @@ class StubProvider extends EventTarget {
   emitText(text) { this.dispatchEvent(new MessageEvent('message', { data: text })) }
 }
 
-async function testRig({ maxSeconds = STT_LEASE_SECONDS, originAllowed = () => true, limit = 5000, reserveSucceeds = true, reserveDelayMs = 0, providerOpenDelayMs = 0, initialUsage = 0, refundDelayMs = 0, refundFails = false, ticketRegistry = new Map(), ticketConsumeFails = false } = {}) {
-  const calls = { reserves: [], refunds: [], provider: [], sends: [] }
+async function testRig({ maxSeconds = STT_LEASE_SECONDS, originAllowed = () => true, limit = 5000, reserveSucceeds = true, reserveDelayMs = 0, providerOpenDelayMs = 0, initialUsage = 0, refundDelayMs = 0, refundFails = false, ticketRegistry = new Map(), ticketConsumeFails = false, ticketConsumeGate = null, ticketIssueGate = null, now = Date.now, maxPendingTicketLookups, ticketLookupTimeoutMs, maxTicketLookupsPerSource } = {}) {
+  const calls = { reserves: [], refunds: [], provider: [], sends: [], ticketIssues: [], ticketConsumes: [] }
   let balance = initialUsage
   const fakeStore = {
     async issueSttTicket(tokenHash, userId, expiresAt) {
+      calls.ticketIssues.push({ tokenHash, userId, expiresAt })
+      if (ticketIssueGate) await ticketIssueGate
       ticketRegistry.set(tokenHash, { userId, expiresAt })
     },
     async consumeSttTicket(tokenHash, at) {
+      calls.ticketConsumes.push({ tokenHash, at })
+      if (ticketConsumeGate) await ticketConsumeGate
       if (ticketConsumeFails) throw new Error('ticket store unavailable')
       const record = ticketRegistry.get(tokenHash)
       ticketRegistry.delete(tokenHash)
@@ -75,7 +79,11 @@ async function testRig({ maxSeconds = STT_LEASE_SECONDS, originAllowed = () => t
     getPlan: u => u.plan,
     getLimit: () => ({ sttSeconds: limit }),
     originAllowed,
+    now,
     maxSeconds,
+    ...(maxPendingTicketLookups == null ? {} : { maxPendingTicketLookups }),
+    ...(ticketLookupTimeoutMs == null ? {} : { ticketLookupTimeoutMs }),
+    ...(maxTicketLookupsPerSource == null ? {} : { maxTicketLookupsPerSource }),
     connectProvider: (addr, key) => {
       calls.provider.push({ addr, key })
       provider = new StubProvider()
@@ -206,6 +214,144 @@ describe('managed streaming WebSocket policy', () => {
       expect(rig.calls.reserves).toHaveLength(0)
       expect(rig.calls.provider).toHaveLength(0)
     } finally { await rig.close() }
+  })
+
+  it('rejects malformed tickets without querying shared storage', async () => {
+    const rig = await testRig()
+    try {
+      const ws = new WebSocket('ws://127.0.0.1:' + rig.port + url, ['mockmate-stt', 'not-a-ticket'])
+      const outcome = await new Promise(resolve => {
+        ws.addEventListener('error', () => resolve('rejected'), { once: true })
+        ws.addEventListener('open', () => resolve('opened'), { once: true })
+      })
+      expect(outcome).toBe('rejected')
+      expect(rig.calls.ticketConsumes).toHaveLength(0)
+    } finally { await rig.close() }
+  })
+
+  it('bounds concurrent unauthenticated ticket lookups before querying storage', async () => {
+    let releaseConsume
+    const ticketConsumeGate = new Promise(resolve => { releaseConsume = resolve })
+    const rig = await testRig({ ticketConsumeGate, maxPendingTicketLookups: 1 })
+    try {
+      const ticket = await rig.gateway.issueTicket({ userId: 'u1' })
+      const first = new WebSocket('ws://127.0.0.1:' + rig.port + url, ['mockmate-stt', ticket.gateway_ticket])
+      first.addEventListener('error', () => {}, { once: true })
+      while (rig.calls.ticketConsumes.length === 0) await sleep(1)
+      const second = new WebSocket('ws://127.0.0.1:' + rig.port + url, ['mockmate-stt', 'A'.repeat(43)])
+      second.addEventListener('error', () => {}, { once: true })
+      await sleep(20)
+      expect(rig.calls.ticketConsumes).toHaveLength(1)
+      releaseConsume()
+      await sleep(10)
+      first.close()
+      second.close()
+    } finally {
+      releaseConsume()
+      await rig.close()
+    }
+  })
+
+  it('rate-limits repeated well-formed invalid tickets before querying storage', async () => {
+    const rig = await testRig({ maxTicketLookupsPerSource: 2 })
+    const attempt = ticket => new Promise(resolve => {
+      const ws = new WebSocket('ws://127.0.0.1:' + rig.port + url, ['mockmate-stt', ticket])
+      ws.addEventListener('error', () => resolve('rejected'), { once: true })
+      ws.addEventListener('open', () => resolve('opened'), { once: true })
+    })
+    try {
+      expect(await attempt('A'.repeat(43))).toBe('rejected')
+      expect(await attempt('B'.repeat(43))).toBe('rejected')
+      expect(await attempt('C'.repeat(43))).toBe('rejected')
+      expect(rig.calls.ticketConsumes).toHaveLength(2)
+    } finally { await rig.close() }
+  })
+
+  it('times out a stalled ticket lookup before quota or provider spend', async () => {
+    let releaseConsume
+    const ticketConsumeGate = new Promise(resolve => { releaseConsume = resolve })
+    const rig = await testRig({ ticketConsumeGate, ticketLookupTimeoutMs: 10 })
+    try {
+      const ticket = await rig.gateway.issueTicket({ userId: 'u1' })
+      const ws = new WebSocket('ws://127.0.0.1:' + rig.port + url, ['mockmate-stt', ticket.gateway_ticket])
+      const outcome = await new Promise(resolve => {
+        ws.addEventListener('error', () => resolve('rejected'), { once: true })
+        ws.addEventListener('open', () => resolve('opened'), { once: true })
+      })
+      expect(outcome).toBe('rejected')
+      expect(rig.calls.reserves).toHaveLength(0)
+      expect(rig.calls.provider).toHaveLength(0)
+    } finally {
+      releaseConsume()
+      await rig.close()
+    }
+  })
+
+  it('rechecks expiry after a delayed shared-store consume', async () => {
+    let releaseConsume
+    const ticketConsumeGate = new Promise(resolve => { releaseConsume = resolve })
+    let clock = 1_000
+    const rig = await testRig({ ticketConsumeGate, now: () => clock })
+    try {
+      const ticket = await rig.gateway.issueTicket({ userId: 'u1' })
+      const ws = new WebSocket('ws://127.0.0.1:' + rig.port + url, ['mockmate-stt', ticket.gateway_ticket])
+      const outcome = new Promise(resolve => {
+        ws.addEventListener('error', () => resolve('rejected'), { once: true })
+        ws.addEventListener('open', () => resolve('opened'), { once: true })
+      })
+      while (rig.calls.ticketConsumes.length === 0) await sleep(1)
+      clock += 30_001
+      releaseConsume()
+      expect(await outcome).toBe('rejected')
+      expect(rig.calls.reserves).toHaveLength(0)
+      expect(rig.calls.provider).toHaveLength(0)
+    } finally {
+      releaseConsume()
+      await rig.close()
+    }
+  })
+
+  it('owns and drains an upgrade while ticket consumption is pending', async () => {
+    let releaseConsume
+    const ticketConsumeGate = new Promise(resolve => { releaseConsume = resolve })
+    const rig = await testRig({ ticketConsumeGate })
+    try {
+      const ticket = await rig.gateway.issueTicket({ userId: 'u1' })
+      const ws = new WebSocket('ws://127.0.0.1:' + rig.port + url, ['mockmate-stt', ticket.gateway_ticket])
+      ws.addEventListener('error', () => {}, { once: true })
+      while (rig.calls.ticketConsumes.length === 0) await sleep(1)
+      let drained = false
+      const shutdown = rig.gateway.closeAll().then(() => { drained = true })
+      await sleep(10)
+      try { expect(drained).toBe(false) } finally { releaseConsume() }
+      await shutdown
+      await sleep(10)
+      expect(ws.readyState).not.toBe(WebSocket.OPEN)
+      expect(rig.calls.reserves).toHaveLength(0)
+      expect(rig.calls.provider).toHaveLength(0)
+    } finally {
+      releaseConsume()
+      await rig.close()
+    }
+  })
+
+  it('waits for durable ticket issuance before shutdown completes', async () => {
+    let releaseIssue
+    const ticketIssueGate = new Promise(resolve => { releaseIssue = resolve })
+    const rig = await testRig({ ticketIssueGate })
+    try {
+      const issuance = rig.gateway.issueTicket({ userId: 'u1' })
+      while (rig.calls.ticketIssues.length === 0) await sleep(1)
+      let drained = false
+      const shutdown = rig.gateway.closeAll().then(() => { drained = true })
+      await sleep(10)
+      try { expect(drained).toBe(false) } finally { releaseIssue() }
+      await expect(issuance).rejects.toThrow('shutting down')
+      await shutdown
+    } finally {
+      releaseIssue()
+      await rig.close()
+    }
   })
 
   it('buffers initial speech before the database reservation finishes', async () => {

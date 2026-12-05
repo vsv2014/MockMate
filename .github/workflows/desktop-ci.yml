@@ -17,6 +17,16 @@ jobs:
   verify-desktop:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    services:
+      mongodb:
+        image: mongo:8.0
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ ping: 1 })'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v6
@@ -36,6 +46,10 @@ jobs:
           set -euo pipefail
           npm audit --omit=dev --audit-level=low
           npm --prefix backend audit --audit-level=low
+      - name: Verify real Mongo ticket atomicity and lifecycle
+        run: npx vitest run backend/src/store.mongo.integration.test.js
+        env:
+          MOCKMATE_MONGO_INTEGRATION_URI: mongodb://127.0.0.1:27017/mockmate_ci
       - run: npm test
       - run: npm run smoke:api
       - run: npm run build
