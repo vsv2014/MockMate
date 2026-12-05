@@ -194,6 +194,11 @@ export function makeManagedSttGateway({
     const expiresAt = now() + TICKET_TTL_MS
     const tokenHash = crypto.createHash('sha256').update(ticket).digest('hex')
     await getStore().issueSttTicket(tokenHash, String(req.userId), expiresAt)
+    if (draining) {
+      const e = new Error('Managed transcription is shutting down')
+      e.status = 503
+      throw e
+    }
     return { gateway: true, gateway_ticket: ticket, expires_in: TICKET_TTL_MS / 1000 }
   }
 
@@ -216,13 +221,20 @@ export function makeManagedSttGateway({
     try { upstreamUrl = validatedListenUrl(req.url) } catch { return rejectUpgrade(socket, 400) }
 
     socket.pause()
+    // Own the socket throughout the asynchronous storage lookup, including
+    // disconnects before the normal stream lifecycle is installed.
+    let abandoned = false
+    const abandon = () => { abandoned = true }
+    socket.once('error', abandon)
+    socket.once('close', abandon)
     const tokenHash = crypto.createHash('sha256').update(ticket).digest('hex')
     let record
     try { record = await getStore().consumeSttTicket(tokenHash, now()) }
     catch (error) {
-      console.error('[stt-gateway] ticket consumption failed:', error?.message)
+      console.error('[stt-gateway] ticket consumption failed')
       return rejectUpgrade(socket, 503)
     }
+    if (abandoned || socket.destroyed) return
     if (!record) return rejectUpgrade(socket, 401)
     if (draining) return rejectUpgrade(socket, 503)
 
@@ -354,6 +366,8 @@ export function makeManagedSttGateway({
     })
     socket.once('error', cleanup)
     socket.once('close', cleanup)
+    socket.removeListener('error', abandon)
+    socket.removeListener('close', abandon)
     if (head?.length) {
       try { reader.push(head) } catch { close(1002, 'Invalid websocket frame') }
     }

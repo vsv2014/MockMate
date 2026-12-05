@@ -106,4 +106,10 @@ The correction adds one existing-store write at ticket issuance and one atomic d
 
 ## Evidence boundary
 
+### Consolidation follow-up (2026-12-05)
+
+- SEC-01 / P0: root and backend lockfiles updated to Mongoose 8.24.12 and root DOMPurify 3.5.1, without manifest or major-version changes. Both production audit-fix checks reported zero vulnerabilities. This does not establish absence of application-level security defects.
+- STT-02 / P0: ticket issuance now checks shutdown after persistence; the upgrade owns disconnect handling during the asynchronous store lookup; ticket storage failures return a generic public message. Hosted validation remains outstanding.
+- Durable usage reservation recovery remains unimplemented; do not infer it from durable ticket storage. A subsequent implementation needs an idempotent reservation/settlement contract and real Mongo concurrency validation. Do not refund uncertain provider usage automatically.
+
 Implemented and offline-tested: shared ticket ownership, single consumption, persistence/expiry, neighboring gateway accounting cases. Not tested here: real Mongo, multiple deployed processes behind a load balancer, Deepgram, Managed billing reconciliation, Windows/macOS packages, signed installers, native audio, provider credentials, or releases. Unit success does not make the architecture production-ready.

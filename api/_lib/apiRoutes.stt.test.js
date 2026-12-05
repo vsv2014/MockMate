@@ -144,7 +144,7 @@ describe('/api/deepgram-token managed gateway identity and spend boundaries', ()
     await withServer(app, async base => {
       const r = await fetch(base + '/api/deepgram-token', { method: 'POST' })
       expect(r.status).toBe(503)
-      expect((await r.json()).error).toBe('ticket store unavailable')
+      expect((await r.json()).error).toBe('Managed transcription is temporarily unavailable.')
     })
   })
 })

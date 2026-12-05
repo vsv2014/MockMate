@@ -113,7 +113,7 @@ export function registerApiRoutes(app, opts = {}) {
     // grant reservation. The trusted gateway reserves/settles quota per socket.
     if (issueManagedSttTicket) {
       try { return res.json(await issueManagedSttTicket(req)) }
-      catch (error) { return res.status(error.status || 503).json({ error: error.message }) }
+      catch (error) { return res.status(error.status || 503).json({ error: 'Managed transcription is temporarily unavailable.' }) }
     }
     const remoteHosted = isHostedDeploy()
     if (remoteHosted || Boolean(process.env.VERCEL)) return res.status(503).json({
