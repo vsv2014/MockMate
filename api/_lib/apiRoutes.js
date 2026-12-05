@@ -112,7 +112,7 @@ export function registerApiRoutes(app, opts = {}) {
     // connection may remain open after the JWT expires, exceeding every fixed
     // grant reservation. The trusted gateway reserves/settles quota per socket.
     if (issueManagedSttTicket) {
-      try { return res.json(issueManagedSttTicket(req)) }
+      try { return res.json(await issueManagedSttTicket(req)) }
       catch (error) { return res.status(error.status || 503).json({ error: error.message }) }
     }
     const remoteHosted = isHostedDeploy()

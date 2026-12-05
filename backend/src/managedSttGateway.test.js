@@ -38,10 +38,19 @@ class StubProvider extends EventTarget {
   emitText(text) { this.dispatchEvent(new MessageEvent('message', { data: text })) }
 }
 
-async function testRig({ maxSeconds = STT_LEASE_SECONDS, originAllowed = () => true, limit = 5000, reserveSucceeds = true, reserveDelayMs = 0, providerOpenDelayMs = 0, initialUsage = 0, refundDelayMs = 0, refundFails = false } = {}) {
+async function testRig({ maxSeconds = STT_LEASE_SECONDS, originAllowed = () => true, limit = 5000, reserveSucceeds = true, reserveDelayMs = 0, providerOpenDelayMs = 0, initialUsage = 0, refundDelayMs = 0, refundFails = false, ticketRegistry = new Map(), ticketConsumeFails = false } = {}) {
   const calls = { reserves: [], refunds: [], provider: [], sends: [] }
   let balance = initialUsage
   const fakeStore = {
+    async issueSttTicket(tokenHash, userId, expiresAt) {
+      ticketRegistry.set(tokenHash, { userId, expiresAt })
+    },
+    async consumeSttTicket(tokenHash, at) {
+      if (ticketConsumeFails) throw new Error('ticket store unavailable')
+      const record = ticketRegistry.get(tokenHash)
+      ticketRegistry.delete(tokenHash)
+      return record && record.expiresAt > at ? record : null
+    },
     async getUsage(userId, period) { return { userId, period, sttSeconds: balance } },
     async findUserById(id) { return id === 'u1' ? { plan: 'free' } : null },
     async reserveSttUsage(userId, period, cap, seconds) {
@@ -80,7 +89,7 @@ async function testRig({ maxSeconds = STT_LEASE_SECONDS, originAllowed = () => t
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const addr = server.address()
   const open = async ({ ticket, path = url } = {}) => {
-    const t = ticket || gateway.issueTicket({ userId: 'u1' }).gateway_ticket
+    const t = ticket || (await gateway.issueTicket({ userId: 'u1' })).gateway_ticket
     const ws = new WebSocket('ws://127.0.0.1:' + addr.port + path, ['mockmate-stt', t]);
     await new Promise((resolve, reject) => {
       ws.addEventListener('open', resolve, { once: true })
@@ -134,7 +143,7 @@ describe('managed streaming WebSocket policy', () => {
   it('enforces one authenticated, one-use ticket and proxies only approved audio', async () => {
     const rig = await testRig()
     try {
-      const ticket = rig.gateway.issueTicket({ userId: 'u1' })
+      const ticket = await rig.gateway.issueTicket({ userId: 'u1' })
       expect(ticket.gateway).toBe(true)
       expect(ticket).not.toHaveProperty('access_token')
       const ws = await rig.open({ ticket: ticket.gateway_ticket })
@@ -161,6 +170,41 @@ describe('managed streaming WebSocket policy', () => {
         second.addEventListener('open', () => resolve('opened'), { once: true })
       })
       expect(replay).toBe('rejected')
+    } finally { await rig.close() }
+  })
+
+  it('accepts a one-use ticket on a different gateway instance through shared storage', async () => {
+    const ticketRegistry = new Map()
+    const issuer = await testRig({ ticketRegistry })
+    const consumer = await testRig({ ticketRegistry })
+    try {
+      const ticket = await issuer.gateway.issueTicket({ userId: 'u1' })
+      expect(ticketRegistry.has(ticket.gateway_ticket)).toBe(false)
+      expect([...ticketRegistry.keys()]).toEqual([expect.stringMatching(/^[a-f0-9]{64}$/)])
+      const ws = await consumer.open({ ticket: ticket.gateway_ticket })
+      await sleep(30)
+      expect(consumer.calls.reserves).toHaveLength(1)
+      expect(consumer.calls.provider).toHaveLength(1)
+      expect(ticketRegistry.size).toBe(0)
+      ws.close()
+    } finally {
+      await issuer.close()
+      await consumer.close()
+    }
+  })
+
+  it('fails closed before quota or provider spend when shared ticket consumption is unavailable', async () => {
+    const rig = await testRig({ ticketConsumeFails: true })
+    try {
+      const ticket = await rig.gateway.issueTicket({ userId: 'u1' })
+      const ws = new WebSocket('ws://127.0.0.1:' + rig.port + url, ['mockmate-stt', ticket.gateway_ticket])
+      const outcome = await new Promise(resolve => {
+        ws.addEventListener('error', () => resolve('rejected'), { once: true })
+        ws.addEventListener('open', () => resolve('opened'), { once: true })
+      })
+      expect(outcome).toBe('rejected')
+      expect(rig.calls.reserves).toHaveLength(0)
+      expect(rig.calls.provider).toHaveLength(0)
     } finally { await rig.close() }
   })
 
@@ -293,7 +337,7 @@ describe('managed streaming WebSocket policy', () => {
       expect(drained).toBe(true)
       expect(rig.calls.refunds).toHaveLength(1)
       expect(rig.balance).toBeLessThan(300)
-      expect(() => rig.gateway.issueTicket({ userId: 'u1' })).toThrow('shutting down')
+      await expect(rig.gateway.issueTicket({ userId: 'u1' })).rejects.toThrow('shutting down')
       expect(ws.readyState).not.toBe(WebSocket.OPEN)
     } finally { await rig.close() }
   })
@@ -328,7 +372,7 @@ describe('managed streaming WebSocket policy', () => {
     try {
       const a = await rig.open()
       const b = await rig.open()
-      const ticket = rig.gateway.issueTicket({ userId: 'u1' }).gateway_ticket
+      const ticket = (await rig.gateway.issueTicket({ userId: 'u1' })).gateway_ticket
       const c = new WebSocket('ws://127.0.0.1:' + rig.port + url, ['mockmate-stt', ticket])
       const outcome = await new Promise(resolve => {
         c.addEventListener('error', () => resolve('rejected'), { once: true })

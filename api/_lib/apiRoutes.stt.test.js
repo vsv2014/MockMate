@@ -100,7 +100,7 @@ describe('/api/deepgram-token STT lease enforcement (round-5/6)', () => {
 describe('/api/deepgram-token managed gateway identity and spend boundaries', () => {
   it('mints a short-lived server-only gateway ticket, never a Deepgram grant', async () => {
     const guard = vi.fn((_req, _res, next) => next())
-    const issuer = vi.fn(req => {
+    const issuer = vi.fn(async req => {
       expect(req.userId).toBe('u1')
       return { gateway: true, gateway_ticket: 'one-use', expires_in: 30 }
     })
@@ -134,5 +134,17 @@ describe('/api/deepgram-token managed gateway identity and spend boundaries', ()
       if (prev === undefined) delete process.env.MOCKMATE_HOSTED
       else process.env.MOCKMATE_HOSTED = prev
     }
+  })
+
+  it('returns 503 when durable ticket issuance is unavailable', async () => {
+    const app = buildApp({
+      authLight: [(req, _res, next) => { req.userId = 'u1'; next() }],
+      issueManagedSttTicket: async () => { throw new Error('ticket store unavailable') },
+    })
+    await withServer(app, async base => {
+      const r = await fetch(base + '/api/deepgram-token', { method: 'POST' })
+      expect(r.status).toBe(503)
+      expect((await r.json()).error).toBe('ticket store unavailable')
+    })
   })
 })

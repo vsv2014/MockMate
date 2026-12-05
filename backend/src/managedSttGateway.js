@@ -19,7 +19,6 @@ const MAX_FRAME = 1024 * 1024
 const MAX_PENDING_AUDIO = 512 * 1024
 const MAX_BACKPRESSURE = 1024 * 1024
 const TICKET_TTL_MS = 30_000
-const MAX_TICKETS = 2048
 const MAX_OPEN_STREAMS_PER_USER = 2
 const MAGIC = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 const PROTOCOL = 'mockmate-stt'
@@ -162,7 +161,6 @@ export function makeManagedSttGateway({
   originAllowed = () => true,
   maxSeconds = STT_LEASE_SECONDS,
 } = {}) {
-  const pendingTickets = new Map()
   const activePerUser = new Map()
   const sockets = new Set()
   const socketClosers = new Map()
@@ -180,7 +178,7 @@ export function makeManagedSttGateway({
     void operation.finally(() => pendingSettlements.delete(operation))
   }
 
-  function issueTicket(req) {
+  async function issueTicket(req) {
     if (draining) {
       const e = new Error('Managed transcription is shutting down')
       e.status = 503
@@ -192,20 +190,14 @@ export function makeManagedSttGateway({
       e.status = 503
       throw e
     }
-    for (const [ticket, record] of pendingTickets) {
-      if (record.expiresAt <= now()) pendingTickets.delete(ticket)
-    }
-    if (pendingTickets.size >= MAX_TICKETS) {
-      const e = new Error('Too many pending audio sessions')
-      e.status = 429
-      throw e
-    }
     const ticket = crypto.randomBytes(32).toString('base64url')
-    pendingTickets.set(ticket, { userId: String(req.userId), expiresAt: now() + TICKET_TTL_MS })
+    const expiresAt = now() + TICKET_TTL_MS
+    const tokenHash = crypto.createHash('sha256').update(ticket).digest('hex')
+    await getStore().issueSttTicket(tokenHash, String(req.userId), expiresAt)
     return { gateway: true, gateway_ticket: ticket, expires_in: TICKET_TTL_MS / 1000 }
   }
 
-  function handleUpgrade(req, socket, head) {
+  async function handleUpgrade(req, socket, head) {
     if (draining) return rejectUpgrade(socket, 503)
     const pathname = (() => { try { return new URL(req.url, 'http://localhost').pathname } catch { return '' } })()
     if (pathname !== '/api/stt-stream') return rejectUpgrade(socket, 404)
@@ -213,9 +205,7 @@ export function makeManagedSttGateway({
 
     const parts = String(req.headers['sec-websocket-protocol'] || '').split(',').map(v => v.trim())
     const ticket = parts.length === 2 && parts[0] === PROTOCOL ? parts[1] : ''
-    const record = pendingTickets.get(ticket)
-    pendingTickets.delete(ticket) // Always single use, including expired tokens.
-    if (!record || record.expiresAt <= now()) return rejectUpgrade(socket, 401)
+    if (!ticket) return rejectUpgrade(socket, 401)
     const key = String(req.headers['sec-websocket-key'] || '')
     if (String(req.headers.upgrade || '').toLowerCase() !== 'websocket'
         || !String(req.headers.connection || '').toLowerCase().split(',').some(v => v.trim() === 'upgrade')
@@ -224,6 +214,17 @@ export function makeManagedSttGateway({
         || Buffer.from(key, 'base64').length !== 16) return rejectUpgrade(socket, 400)
     let upstreamUrl
     try { upstreamUrl = validatedListenUrl(req.url) } catch { return rejectUpgrade(socket, 400) }
+
+    socket.pause()
+    const tokenHash = crypto.createHash('sha256').update(ticket).digest('hex')
+    let record
+    try { record = await getStore().consumeSttTicket(tokenHash, now()) }
+    catch (error) {
+      console.error('[stt-gateway] ticket consumption failed:', error?.message)
+      return rejectUpgrade(socket, 503)
+    }
+    if (!record) return rejectUpgrade(socket, 401)
+    if (draining) return rejectUpgrade(socket, 503)
 
     const userId = record.userId
     const nActive = activePerUser.get(userId) || 0
@@ -439,13 +440,13 @@ export function makeManagedSttGateway({
     })()
     pendingStartups.add(startup)
     void startup.finally(() => pendingStartups.delete(startup))
+    socket.resume()
   }
 
   async function closeAll() {
     // Close sockets synchronously before waiting for the database. This also
     // covers connections for which the initial quota reservation is in flight.
     draining = true
-    pendingTickets.clear()
     for (const disconnect of [...socketClosers.values()]) {
       try { disconnect() } catch (err) {
         console.error('[stt-gateway] socket drain failed:', err?.message)
