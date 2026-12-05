@@ -32,6 +32,24 @@ describe('durable usage release', () => {
     const disk = JSON.parse(fs.readFileSync(path.join(dir, 'auth-db.json'), 'utf8'))
     expect(disk.usage[0].llmCalls).toBe(1)
   })
+
+  it('persists only a ticket hash and consumes it exactly once across store restarts', async () => {
+    const expiresAt = Date.now() + 30_000
+    await store().issueSttTicket('sha256-ticket', 'u1', expiresAt)
+    const disk = JSON.parse(fs.readFileSync(path.join(dir, 'auth-db.json'), 'utf8'))
+    expect(disk.sttTickets).toEqual([{ tokenHash: 'sha256-ticket', userId: 'u1', expiresAt }])
+
+    await initStore()
+    await expect(store().consumeSttTicket('sha256-ticket', expiresAt - 1)).resolves.toMatchObject({ userId: 'u1' })
+    await expect(store().consumeSttTicket('sha256-ticket', expiresAt - 1)).resolves.toBeNull()
+  })
+
+  it('deletes an expired ticket without authorizing it', async () => {
+    await store().issueSttTicket('expired-ticket', 'u1', 100)
+    await expect(store().consumeSttTicket('expired-ticket', 101)).resolves.toBeNull()
+    const disk = JSON.parse(fs.readFileSync(path.join(dir, 'auth-db.json'), 'utf8'))
+    expect(disk.sttTickets).toEqual([])
+  })
 })
 
 describe('Mongo identity lookup failure semantics', () => {
@@ -65,5 +83,21 @@ describe('Mongo identity lookup failure semantics', () => {
   it('still treats an invalid user id as a missing identity', async () => {
     vi.spyOn(mongoose.models.User, 'findById').mockRejectedValue(new mongoose.Error.CastError('ObjectId', 'invalid', '_id'))
     await expect(store().findUserById('invalid')).resolves.toBeNull()
+  })
+
+  it('persists a hashed STT ticket and consumes it with one atomic delete', async () => {
+    const userId = new mongoose.Types.ObjectId()
+    const expiresAt = Date.now() + 30_000
+    const create = vi.spyOn(mongoose.models.SttTicket, 'create').mockResolvedValue({})
+    await expect(store().issueSttTicket('ticket-hash', userId, expiresAt)).resolves.toBe(true)
+    expect(create).toHaveBeenCalledWith({ tokenHash: 'ticket-hash', userId, expiresAt: new Date(expiresAt) })
+
+    const findOneAndDelete = vi.spyOn(mongoose.models.SttTicket, 'findOneAndDelete').mockResolvedValue({
+      tokenHash: 'ticket-hash', userId, expiresAt: new Date(expiresAt),
+    })
+    await expect(store().consumeSttTicket('ticket-hash', expiresAt - 1)).resolves.toEqual({
+      tokenHash: 'ticket-hash', userId: String(userId), expiresAt,
+    })
+    expect(findOneAndDelete).toHaveBeenCalledWith({ tokenHash: 'ticket-hash' })
   })
 })
