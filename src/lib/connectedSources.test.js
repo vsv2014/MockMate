@@ -90,6 +90,21 @@ describe('Track B reviewed import', () => {
     expect(listApprovedImports()).toHaveLength(0)
   })
 
+  it('deduplicates overlapping approvals of the same connected source', async () => {
+    const input = source({ connectedAccountId: 'github:1234' })
+    const preview = await previewSelectedSource(input)
+    const gate = pauseDigest(input.text)
+    const first = approveSelectedSource(preview, input, { approved: true })
+    const second = approveSelectedSource(preview, input, { approved: true })
+    await gate.reached
+    gate.release()
+    const results = await Promise.all([first, second])
+    expect(results.map(result => result.existing).sort()).toEqual([false, true])
+    expect(results[0].record.id).toBe(results[1].record.id)
+    expect(listDocs()).toHaveLength(1)
+    expect(listApprovedImports()).toHaveLength(1)
+  })
+
   it('deduplicates renamed connected accounts without combining distinct accounts', async () => {
     const input = source({ connectedAccountId: 'github:1234' })
     const first = await approveSelectedSource(await previewSelectedSource(input), input, { approved: true })
