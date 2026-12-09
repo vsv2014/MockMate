@@ -59,8 +59,15 @@ it('reviews, imports, reimports, synchronizes and retrieves a selected source of
     const { sources: [source] } = await gateway.listSources(owner, provider, account.id, 'example/notes')
     const read = await gateway.readSource(owner, provider, account.id, source.sourceId)
     const input = { ...read, accountLabel: account.label, connectedAccountId: account.id }
+    const callsBeforePreview = fetchProvider.mock.calls.length
     const preview = await previewSelectedSource(input)
+    expect(await previewSelectedSource(input)).toEqual(preview)
     expect(preview.sha256).toBe(read.sha256)
+    expect(preview.excerpt).toBe(text)
+    expect(embed).not.toHaveBeenCalled()
+    expect(fetchProvider).toHaveBeenCalledTimes(callsBeforePreview)
+    expect(listApprovedImports()).toEqual([])
+    expect(listDocs()).toEqual([])
     await expect(approveSelectedSource(preview, input)).rejects.toThrow(/approval/i)
     const { record } = await approveSelectedSource(preview, input, { approved: true })
     const subscription = { importId: record.id, provider, accountId: account.id, sourceId: source.sourceId, sha256: record.sha256 }
