@@ -1,7 +1,30 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { analyze } from '../shared/delivery.js'
 import { createGeneration, hasEnoughAnswerLength } from './lib/sessionGen.js'
+
+import { approveSelectedSource, previewSelectedSource } from './lib/connectedSources.js'
+import { activeAccountScope } from './lib/accountScope.js'
+import { getKitSelectedDocIds, getSelectedDocIds, listKitDocs, retrieveContext, setKitDocSelected } from './lib/docs.js'
+
+const { embeddingFetch } = vi.hoisted(() => ({ embeddingFetch: vi.fn() }))
+vi.mock('./lib/apiClient', () => ({ apiFetch: embeddingFetch }))
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  embeddingFetch.mockReset()
+})
+
+function memoryStorage() {
+  const values = new Map()
+  return {
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, String(value)),
+    removeItem: key => values.delete(key),
+    get length() { return values.size },
+    key: index => [...values.keys()][index] ?? null,
+  }
+}
 
 const source = readFileSync(new URL('./Solo.jsx', import.meta.url), 'utf8')
 function soloHandler(name) {
@@ -20,7 +43,7 @@ const response = {
 }
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
-function soloHarness() {
+function soloHarness(overrides = {}) {
   const deps = {
     activeAccountScope: () => 'test', ownerScope: 'test', sessionActiveRef: { current: true }, phaseRef: { current: 'live' },
     turnGen: { current: createGeneration('test') }, retryTranscriptRef: { current: null },
@@ -32,6 +55,7 @@ function soloHarness() {
     currentSelectedDocIds: () => [], kitScoped: false, config: {}, effProvider: '', lastKind: { current: 'question' },
     apiFetch: vi.fn().mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({ error: 'Synthetic service unavailable' }) }),
   }
+  Object.assign(deps, overrides)
   // Exercise the renderer's handlers with the real generation guard and no network or microphone.
   const handlers = new Function(...Object.keys(deps), `
     ${['isActivePractice', 'requestTurn', 'submit', 'retryTurn'].map(soloHandler).join('\n')}
@@ -162,4 +186,56 @@ describe('replacing a Solo practice question', () => {
       expect(solo.answerStart.current).toBe(null)
     },
   )
+})
+
+describe('Solo reviewed Kit grounding', () => {
+  it('sends only explicitly enabled imported Kit notes when embeddings and connectors are unavailable', async () => {
+    vi.stubGlobal('localStorage', memoryStorage())
+    vi.stubGlobal('sessionStorage', memoryStorage())
+    sessionStorage.setItem('mm-active-account-scope', 'test')
+    const connectorRequest = vi.fn().mockRejectedValue(new Error('Connector unavailable'))
+    vi.stubGlobal('window', { electronAPI: { connectors: { request: connectorRequest } } })
+    embeddingFetch.mockRejectedValue(new Error('Embedding provider unavailable'))
+    const kitId = 'rollback-kit'
+    const notes = {
+      provider: 'github', connectedAccountId: 'fixture-account',
+      sourceId: 'example/notes:rollback.md', title: 'Rollback notes',
+      text: 'Kubernetes rollback uses release revision history.',
+      selectedByUser: true, kitId,
+    }
+    const preview = await previewSelectedSource(notes)
+    const { record } = await approveSelectedSource(preview, notes, { approved: true })
+    expect(await approveSelectedSource(preview, notes, { approved: true })).toMatchObject({
+      existing: true, record: { documentId: record.documentId },
+    })
+    expect(listKitDocs(kitId)).toHaveLength(1)
+    const other = { ...notes, kitId: 'other-kit', text: 'Kubernetes rollback uses release revision history. Other Kit only.' }
+    const foreign = await approveSelectedSource(await previewSelectedSource(other), other, { approved: true })
+    setKitDocSelected(other.kitId, foreign.record.documentId, true)
+    expect(getKitSelectedDocIds(other.kitId)).toEqual([foreign.record.documentId])
+
+    const interviewFetch = vi.fn().mockResolvedValue(response)
+    const currentSelectedDocIds = new Function('kitScoped', 'kitId', 'getKitSelectedDocIds', 'getSelectedDocIds',
+      source.match(/^  function currentSelectedDocIds\(\).*$/m)[0] + '\nreturn currentSelectedDocIds'
+    )(true, kitId, getKitSelectedDocIds, getSelectedDocIds)
+    const solo = soloHarness({
+      currentSelectedDocIds, activeAccountScope, ownerScope: activeAccountScope(), kitId, kitScoped: true,
+      getKitSelectedDocIds, getSelectedDocIds, retrieveContext, apiFetch: interviewFetch,
+    })
+    const contextQuestion = { role: 'interviewer', text: 'Kubernetes rollback release revision history' }
+    await solo.requestTurn([contextQuestion, candidate])
+    expect(JSON.parse(interviewFetch.mock.calls[0][1].body)).not.toHaveProperty('extraContext')
+    expect(embeddingFetch).not.toHaveBeenCalled()
+
+    setKitDocSelected(kitId, record.documentId, true)
+    await solo.requestTurn([contextQuestion, candidate])
+    const [url, options] = interviewFetch.mock.calls[1]
+    expect(url).toBe('/api/interview')
+    const body = JSON.parse(options.body)
+    expect(body.extraContext).toContain(notes.text)
+    expect(body.extraContext).not.toContain(other.text)
+    expect(embeddingFetch).toHaveBeenCalledTimes(1)
+    expect(embeddingFetch.mock.calls[0][0]).toMatch(/embed/)
+    expect(connectorRequest).not.toHaveBeenCalled()
+  })
 })
