@@ -5,6 +5,7 @@ import { createGeneration, hasEnoughAnswerLength } from './lib/sessionGen.js'
 
 import { approveSelectedSource, previewSelectedSource } from './lib/connectedSources.js'
 import { activeAccountScope } from './lib/accountScope.js'
+import { buildInterviewConfig } from './lib/interviewConfig.js'
 import { getKitSelectedDocIds, getSelectedDocIds, listKitDocs, retrieveContext, setKitDocSelected } from './lib/docs.js'
 
 const { embeddingFetch } = vi.hoisted(() => ({ embeddingFetch: vi.fn() }))
@@ -218,18 +219,30 @@ describe('Solo reviewed Kit grounding', () => {
     const currentSelectedDocIds = new Function('kitScoped', 'kitId', 'getKitSelectedDocIds', 'getSelectedDocIds',
       source.match(/^  function currentSelectedDocIds\(\).*$/m)[0] + '\nreturn currentSelectedDocIds'
     )(true, kitId, getKitSelectedDocIds, getSelectedDocIds)
-    const solo = soloHarness({
+    // Solo start snapshots selected IDs into interviewConfigRef before requesting a turn.
+    // Exercise that branch, including changes to selection between separate practice runs.
+    const startPractice = () => soloHarness({
       currentSelectedDocIds, activeAccountScope, ownerScope: activeAccountScope(), kitId, kitScoped: true,
       getKitSelectedDocIds, getSelectedDocIds, retrieveContext, apiFetch: interviewFetch,
+      interviewConfigRef: { current: { ...buildInterviewConfig({
+        selectedDocumentIds: currentSelectedDocIds(), source: 'solo',
+      }), kitId } },
     })
+    const unselectedPractice = startPractice()
     const contextQuestion = { role: 'interviewer', text: 'Kubernetes rollback release revision history' }
-    await solo.requestTurn([contextQuestion, candidate])
+    await unselectedPractice.requestTurn([contextQuestion, candidate])
     expect(JSON.parse(interviewFetch.mock.calls[0][1].body)).not.toHaveProperty('extraContext')
     expect(embeddingFetch).not.toHaveBeenCalled()
 
     setKitDocSelected(kitId, record.documentId, true)
-    await solo.requestTurn([contextQuestion, candidate])
-    const [url, options] = interviewFetch.mock.calls[1]
+    await unselectedPractice.requestTurn([contextQuestion, candidate])
+    expect(JSON.parse(interviewFetch.mock.calls[1][1].body)).not.toHaveProperty('extraContext')
+    expect(embeddingFetch).not.toHaveBeenCalled()
+
+    const selectedPractice = startPractice()
+    expect(selectedPractice.interviewConfigRef.current.selectedDocumentIds).toEqual([record.documentId])
+    await selectedPractice.requestTurn([contextQuestion, candidate])
+    const [url, options] = interviewFetch.mock.calls[2]
     expect(url).toBe('/api/interview')
     const body = JSON.parse(options.body)
     expect(body.extraContext).toContain(notes.text)
