@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { analyze } from '../shared/delivery.js'
-import { createGeneration, hasEnoughAnswerLength } from './lib/sessionGen.js'
+import { createGeneration, createSessionId, hasEnoughAnswerLength } from './lib/sessionGen.js'
 
 import { approveSelectedSource, previewSelectedSource } from './lib/connectedSources.js'
 import { activeAccountScope } from './lib/accountScope.js'
@@ -59,8 +59,8 @@ function soloHarness(overrides = {}) {
   Object.assign(deps, overrides)
   // Exercise the renderer's handlers with the real generation guard and no network or microphone.
   const handlers = new Function(...Object.keys(deps), `
-    ${['isActivePractice', 'requestTurn', 'submit', 'retryTurn'].map(soloHandler).join('\n')}
-    return { requestTurn, retryTurn, submit }
+    ${['isActivePractice', 'requestTurn', 'submit', 'retryTurn', 'start'].map(soloHandler).join('\n')}
+    return { requestTurn, retryTurn, submit, start }
   `)(...Object.values(deps))
   return {
     ...deps, ...handlers,
@@ -219,36 +219,49 @@ describe('Solo reviewed Kit grounding', () => {
     const currentSelectedDocIds = new Function('kitScoped', 'kitId', 'getKitSelectedDocIds', 'getSelectedDocIds',
       source.match(/^  function currentSelectedDocIds\(\).*$/m)[0] + '\nreturn currentSelectedDocIds'
     )(true, kitId, getKitSelectedDocIds, getSelectedDocIds)
-    // Solo start snapshots selected IDs into interviewConfigRef before requesting a turn.
-    // Exercise that branch, including changes to selection between separate practice runs.
-    const startPractice = () => soloHarness({
-      currentSelectedDocIds, activeAccountScope, ownerScope: activeAccountScope(), kitId, kitScoped: true,
-      getKitSelectedDocIds, getSelectedDocIds, retrieveContext, apiFetch: interviewFetch,
-      interviewConfigRef: { current: { ...buildInterviewConfig({
-        selectedDocumentIds: currentSelectedDocIds(), source: 'solo',
-      }), kitId } },
-    })
-    const unselectedPractice = startPractice()
-    const contextQuestion = { role: 'interviewer', text: 'Kubernetes rollback release revision history' }
-    await unselectedPractice.requestTurn([contextQuestion, candidate])
+    // Run the production start handler, including its selection snapshot and opening turn.
+    // Stub UI, draft cleanup and background prewarming; retrieval itself remains real.
+    const startPractice = async () => {
+      const solo = soloHarness({
+        currentSelectedDocIds, activeAccountScope, ownerScope: activeAccountScope(), kitId, kitScoped: true,
+        kitName: 'Rollback practice', profile: { targetRole: 'Kubernetes rollback release revision history' },
+        getKitSelectedDocIds, getSelectedDocIds, retrieveContext, apiFetch: interviewFetch,
+        phaseRef: { current: 'setup' }, sessionActiveRef: { current: false },
+        canStartSolo: true, noProviders: false, draftScope: 'test',
+        clearSoloDraft: vi.fn(), setResumeDraft: vi.fn(), createSessionId, sessionIdRef: { current: null },
+        ttsGen: { current: createGeneration('test') }, endConfirmRef: { current: false },
+        setEndingEmpty: vi.fn(), setClock: vi.fn(), addDoc: vi.fn(), buildInterviewConfig,
+        warmDocs: vi.fn(), setPhase: vi.fn(), startedAt: { current: null }, trackProductEvent: vi.fn(),
+      })
+      await solo.start()
+      expect(solo.phaseRef.current).toBe('live')
+      expect(solo.addDoc).not.toHaveBeenCalled()
+      expect(solo.warmDocs).toHaveBeenCalledWith(solo.interviewConfigRef.current.selectedDocumentIds, { kitId })
+      return solo
+    }
+    const unselectedPractice = await startPractice()
+    expect(unselectedPractice.interviewConfigRef.current.selectedDocumentIds).toEqual([])
     expect(JSON.parse(interviewFetch.mock.calls[0][1].body)).not.toHaveProperty('extraContext')
     expect(embeddingFetch).not.toHaveBeenCalled()
 
     setKitDocSelected(kitId, record.documentId, true)
+    const contextQuestion = { role: 'interviewer', text: 'Kubernetes rollback release revision history' }
     await unselectedPractice.requestTurn([contextQuestion, candidate])
     expect(JSON.parse(interviewFetch.mock.calls[1][1].body)).not.toHaveProperty('extraContext')
     expect(embeddingFetch).not.toHaveBeenCalled()
 
-    const selectedPractice = startPractice()
+    const selectedPractice = await startPractice()
     expect(selectedPractice.interviewConfigRef.current.selectedDocumentIds).toEqual([record.documentId])
+    expect(selectedPractice.interviewConfigRef.current.kitId).toBe(kitId)
+    expect(JSON.parse(interviewFetch.mock.calls[2][1].body).extraContext).toContain(notes.text)
     await selectedPractice.requestTurn([contextQuestion, candidate])
-    const [url, options] = interviewFetch.mock.calls[2]
+    const [url, options] = interviewFetch.mock.calls[3]
     expect(url).toBe('/api/interview')
     const body = JSON.parse(options.body)
     expect(body.extraContext).toContain(notes.text)
     expect(body.extraContext).not.toContain(other.text)
-    expect(embeddingFetch).toHaveBeenCalledTimes(1)
-    expect(embeddingFetch.mock.calls[0][0]).toMatch(/embed/)
+    expect(embeddingFetch).toHaveBeenCalledTimes(2)
+    expect(embeddingFetch.mock.calls.every(([path]) => /embed/.test(path))).toBe(true)
     expect(connectorRequest).not.toHaveBeenCalled()
   })
 })
