@@ -96,6 +96,8 @@ jobs:
       - run: npm run smoke:api
       - run: npm run build
       - run: npm run verify:vite-output
+      - name: Verify installed Windows runtime (Doctor)
+        run: npm run doctor
       # CI-only runtime validation is not the signed public release route.
       - name: Build Windows validation installer
         run: npx electron-builder --win --publish never --config.win.forceCodeSigning=false
