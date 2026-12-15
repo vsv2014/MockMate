@@ -1,0 +1,83 @@
+name: Mongoose migration candidate (PR 185)
+# Temporary, read-only dependency generation and verification. Remove this
+# workflow when the reviewed npm-generated lockfiles are committed.
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mongoose-migration-pr-185-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  candidate:
+    if: github.event_name == 'pull_request' && github.event.pull_request.number == 185
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      mongodb:
+        image: mongo:8.0
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ ping: 1 })'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.21.0
+      - name: Generate candidate manifests and lockfiles using npm
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --package-lock-only --ignore-scripts --save-exact mongoose@9.13.5
+          npm --prefix backend install --package-lock-only --ignore-scripts --save-exact mongoose@9.13.5
+          node --input-type=module - <<'NODE'
+          import fs from 'node:fs'
+          for (const prefix of ['', 'backend/']) {
+            const p = JSON.parse(fs.readFileSync(prefix+'package.json'))
+            const l = JSON.parse(fs.readFileSync(prefix+'package-lock.json'))
+            const m = l.packages['node_modules/mongoose']
+            const d = l.packages['node_modules/mongodb']
+            if (p.dependencies.mongoose !== '9.13.5' || m.version !== '9.13.5' || !/^7\.(?:9|[1-9]\d+)\.\d+$/.test(d.version)) throw new Error('Unexpected Mongo dependency resolution: '+prefix)
+            console.log(prefix || 'root', m.version, d.version)
+          }
+          NODE
+          echo MIGRATION_DIFF_BEGIN
+          git diff --no-color --no-ext-diff -- package.json package-lock.json backend/package.json backend/package-lock.json
+          echo MIGRATION_DIFF_END
+          for path in package.json package-lock.json backend/package.json backend/package-lock.json; do
+            echo "MIGRATION_BLOB $(git hash-object "$path") $path"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mongoose-migration-lockfiles
+          path: |
+            package.json
+            package-lock.json
+            backend/package.json
+            backend/package-lock.json
+          if-no-files-found: error
+      - run: npm ci
+      - run: npm --prefix backend ci
+      - name: Enforce existing production dependency security gate
+        run: |
+          npm audit --omit=dev --audit-level=low
+          npm --prefix backend audit --audit-level=low
+      - name: Real Mongo compatibility and metering
+        run: npx vitest run backend/src/store.mongo.integration.test.js
+        env:
+          MOCKMATE_MONGO_INTEGRATION_URI: mongodb://127.0.0.1:27017/mockmate_migration_ci
+      - name: Focused rehearsal, persistence and metering
+        run: npx vitest run tests/rehearsal.test.js tests/rehearsal-persistence.test.js backend/src/middleware/meter.test.js src/DesignRehearsal.ui.test.jsx src/App.interviewKits.test.jsx src/Solo.ui.test.jsx
+      - run: npm test
+      - run: npm run smoke:api
+      - run: npm run build
+      - run: npm run verify:vite-output
+      - run: xvfb-run -a npm run doctor
