@@ -210,11 +210,11 @@ describe('rehearsal metering', () => {
   it('uses reserved attempts and refunds unused units once in the pinned period', async () => {
     vi.stubEnv('MONGO_URI','mongodb://test')
     vi.resetModules()
-    const reserve = vi.fn(async()=>true), release = vi.fn(async()=>true)
-    vi.doMock('../store.js',()=>({currentPeriod:()=> '2026-12',store:()=>({findUserById:async()=>({plan:'free'}),reserveLlmUsage:reserve,releaseLlmUsage:release})}))
+    const reserve = vi.fn(async()=>true), release = vi.fn(async()=>true), addUsage = vi.fn(async()=>true)
+    vi.doMock('../store.js',()=>({currentPeriod:()=> '2026-12',store:()=>({findUserById:async()=>({plan:'free'}),reserveLlmUsage:reserve,releaseLlmUsage:release,addUsage})}))
     vi.doMock('../plans.js', async importOriginal => importOriginal())
     try {
-      const {checkCap,enforceManagedModelPolicy,recordLlm}=await import('./meter.js')
+      const {checkCap,enforceManagedModelPolicy,recordLlm,releaseLlm}=await import('./meter.js')
       const {currentRequestTrace,attemptedManagedTextCompletion}=await import('../../../api/_lib/traceContext.js')
       const req={userId:'u1',path:'/api/evaluate',body:{config:{rehearsal:{}}}}
       let next=false
@@ -227,11 +227,30 @@ describe('rehearsal metering', () => {
         expect(attemptedManagedTextCompletion()).toBe(false)
         policy.remaining-=2
         expect(attemptedManagedTextCompletion()).toBe(true)
-        await recordLlm(req)
-        await recordLlm(req)
+        await Promise.all([recordLlm(req),recordLlm(req),releaseLlm(req)])
       })
       expect(release).toHaveBeenCalledTimes(1)
       expect(release).toHaveBeenCalledWith('u1','2026-12',1)
+      expect(addUsage).not.toHaveBeenCalled()
+
+      // A cancellation before any provider attempt refunds the whole reservation.
+      // A late success callback cannot charge it again.
+      const cancelled={userId:'u1',path:'/api/evaluate',body:{config:{rehearsal:{}}}}
+      await checkCap(cancelled,{},()=>{})
+      await Promise.all([releaseLlm(cancelled),recordLlm(cancelled),releaseLlm(cancelled)])
+      expect(release).toHaveBeenCalledTimes(2)
+      expect(release).toHaveBeenLastCalledWith('u1','2026-12',3)
+      expect(addUsage).not.toHaveBeenCalled()
+
+      // A complete three-attempt evaluation consumes its entire reservation.
+      const completed={userId:'u1',path:'/api/evaluate',body:{config:{rehearsal:{}}}}
+      await checkCap(completed,{},()=>{})
+      await enforceManagedModelPolicy(completed,{},async()=>{
+        currentRequestTrace().managedText.remaining=0
+        await Promise.all([recordLlm(completed),recordLlm(completed)])
+      })
+      expect(release).toHaveBeenCalledTimes(2)
+      expect(addUsage).not.toHaveBeenCalled()
     } finally {vi.unstubAllEnvs();vi.doUnmock('../store.js');vi.doUnmock('../plans.js')}
   })
 })
