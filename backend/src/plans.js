@@ -27,9 +27,20 @@ export function measureInputChars(body) {
   try { return JSON.stringify(body).length } catch { return 0 }
 }
 
+// Match evaluateSolo dispatch precedence. The server owns the budget.
+export function rehearsalOperation(body, path) {
+  if (path !== '/api/evaluate') return null
+  if (body?.config?.rehearsalClarification !== undefined) return 'clarification'
+  if (body?.config?.rehearsal !== undefined) return 'comparison'
+  return null
+}
+
 export function estimateLlmUnits(body = {}, path = '') {
   const chars = measureInputChars(body)
   const sizeUnits = Math.max(1, Math.ceil(chars / CHARS_PER_UNIT))
+  const rehearsal = rehearsalOperation(body, path)
+  if (rehearsal === 'comparison') return Math.min(5, sizeUnits + 2)
+  if (rehearsal === 'clarification') return Math.min(5, sizeUnits)
   const multiStageBonus = MULTI_CALL_PATHS.has(String(path || '')) ? 1 : 0
   return Math.min(5, sizeUnits + multiStageBonus)
 }

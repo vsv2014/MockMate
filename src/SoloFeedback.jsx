@@ -1,3 +1,4 @@
+import { validateSession } from '../shared/rehearsal/engine.js'
 import { workspaceTextSize } from './lib/typography.js'
 import React, { useEffect, useRef, useState } from 'react'
 import { workspaceTheme as T } from './auth/tokens'
@@ -86,12 +87,14 @@ export default function SoloFeedback({ report, onAgain, transcript = [], allowRe
   const [openQ, setOpenQ] = useState(null)
   const [retryIndex, setRetryIndex] = useState(null)
 
-  if (report?.rehearsal) return (
-    <div className="mm-solo-feedback" style={{ maxWidth: 720, fontFamily: T.font }}>
+  if (report?.rehearsal) {
+    let record
+    try { record = validateSession(report.rehearsal) } catch {}
+    return <div className="mm-solo-feedback" style={{ maxWidth: 720, fontFamily: T.font }}>
       <FeedbackHeader title="Design rehearsal feedback" onAgain={onAgain} actionLabel={onAgainLabel} />
-      {report.rehearsal.comparison ? <RehearsalScorecard record={report.rehearsal} /> : <p>{report.summary} Resume this rehearsal in the Interview Kit’s Ready Room.</p>}
+      {!record ? <p role="alert">This saved rehearsal is damaged or uses an unsupported rubric. No score is displayed. Your original session remains in History.</p> : record.comparison ? <RehearsalScorecard record={record} /> : <p>Resume this rehearsal in the Interview Kit’s Ready Room.</p>}
     </div>
-  )
+  }
 
   if (!report || report.error) {
     const qa = pairs(transcript)

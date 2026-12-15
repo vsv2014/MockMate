@@ -24,7 +24,7 @@ export default function HistoryScreen({ history, shellHeader }) {
             </button>
           </div>}
           {historyError && <div role="alert" style={{ color: '#fca5a5', marginBottom: 12 }}>{historyError}</div>}
-          <SoloFeedback key={openSession.id} report={openSession.report} transcript={openSession.transcript} allowRetry={openSession.mode === 'solo' && !openSession.legacyReadOnly && !openSession.report?.rehearsal} retryProvider={openSession.setup?.freeModels ? OPENROUTER_FREE_ROUTE : ''}
+          <SoloFeedback key={openSession.id} report={openSession.id?.startsWith('rehearsal_') && !openSession.report?.rehearsal ? {rehearsal:{}} : openSession.report} transcript={openSession.transcript} allowRetry={openSession.mode === 'solo' && !openSession.legacyReadOnly && !openSession.id?.startsWith('rehearsal_') && !openSession.report?.rehearsal} retryProvider={openSession.setup?.freeModels ? OPENROUTER_FREE_ROUTE : ''}
             onAgain={openHistory} onAgainLabel="← Back to sessions" />
         </>
       ) : (

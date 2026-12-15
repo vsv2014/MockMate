@@ -36,3 +36,10 @@ describe('Solo practice layout', () => {
     expect(markup).toContain('Copy feedback')
   })
 })
+
+it('fails closed when saved rehearsal feedback is corrupt',()=>{
+  const report={rehearsal:{contractVersion:'1.0.0',comparison:{afterScore:100}},overallScore:100}
+  const markup=renderToStaticMarkup(<SoloFeedback report={report} onAgain={()=>{}}/>)
+  expect(markup).toContain('No score is displayed')
+  expect(markup).not.toContain('100%')
+})

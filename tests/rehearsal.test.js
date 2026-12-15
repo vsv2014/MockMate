@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { SCENARIOS, selectScenario } from '../shared/rehearsal/scenarios.js'
 import { createRehearsal, advance, validateSession, compareRehearsal, completeRehearsal, retryRehearsal, saveDraft } from '../shared/rehearsal/engine.js'
 import { evaluateRehearsal, gradeRequest, clarifyRehearsal } from '../api/_lib/rehearsal.js'
-const row=(rubric,quote,score=3)=>rubric.map(x=>({id:x.id,score,quote,comment:'Specific grading comment',action:'Explain the missing invariant'}))
+const row=(rubric,quote,score=3)=>rubric.map(x=>({id:x.id,score,quote,comment:'Specific grading comment',action:'Explain the missing invariant',...(x.criticalRule?{criticalViolation:false}:{})}))
 const s=SCENARIOS[0], start=()=>createRehearsal('rehearsal_test',s.id)
 const ready=()=>advance(advance(advance(start(),'What happens at a boundary?'),'Initial answer'), 'Revised answer')
 describe('design rehearsal',()=>{
@@ -56,4 +56,42 @@ describe('design rehearsal',()=>{
     const ac=new AbortController();ac.abort();await expect(evaluateRehearsal({rehearsal:r,signal:ac.signal,completeJSON})).rejects.toThrow()
     await expect(evaluateRehearsal({rehearsal:r,completeJSON:async()=>({rows:[]})})).rejects.toThrow()
   })
+})
+
+it('rejects corrupt persisted comparisons instead of displaying fabricated results',()=>{
+  const r=ready()
+  const c=compareRehearsal(r,{before:row(s.rubric,r.initial),after:row(s.rubric,r.revised),changed:row(s.changedRubric,r.revised)})
+  const completed=completeRehearsal(r,c)
+  expect(validateSession(JSON.parse(JSON.stringify(completed)))).toEqual(completed)
+  for(const mutate of [
+    x=>{x.comparison.original=null},
+    x=>{x.comparison.afterScore=101},
+    x=>{x.comparison.scenarioVersion='unknown'},
+    x=>{x.comparison.original[0].after.evidence.start=999},
+    x=>{x.comparison.original[0].after.evidence.phase='initial'},
+    x=>{x.comparison.original[0].after.evidence.quote='fabricated'},
+    x=>{x.comparison.original[0].delta=100},
+    x=>{x.comparison.next.exercise='fabricated'},
+    x=>{x.comparison.remainingGaps=[]}
+  ]){
+    const corrupt=JSON.parse(JSON.stringify(completed));mutate(corrupt)
+    expect(()=>validateSession(corrupt)).toThrow()
+  }
+})
+
+it('uses seniority and role relevance while respecting an explicit difficulty',()=>{
+  expect(selectScenario({targetRole:'Senior Backend Engineer',jobDescription:'distributed queue microservices',yearsExp:'8 years'}).id).toBe('lab-sample-dispatch')
+  expect(selectScenario({targetRole:'Junior frontend engineer',yearsExp:1}).id).toBe('study-room-access')
+  expect(selectScenario({difficulty:'foundation'}).difficulty).toBe('foundation')
+})
+it('caps critical invariant violations and retains the old rubric contract',()=>{
+  const r=ready(),before=row(s.rubric,r.initial,5),after=row(s.rubric,r.revised,5),changed=row(s.changedRubric,r.revised,5)
+  const critical=after.find(x=>x.id==='concurrency');critical.criticalViolation=true
+  const c=compareRehearsal(r,{before,after,changed})
+  expect(c.original.find(x=>x.id==='concurrency').after.score).toBe(1)
+  expect(c.afterScore).toBe(59)
+  expect(c.changedScore).toBe(100)
+  expect(validateSession(completeRehearsal(r,c)).comparison.afterScore).toBe(59)
+  const old=createRehearsal('rehearsal_legacy',s.id,'1.0.0')
+  expect(validateSession(old).rubricVersion).toBe('1.0.0')
 })

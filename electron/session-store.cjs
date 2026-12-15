@@ -1,6 +1,7 @@
 // SQLite is owned by a worker in Electron main. Payloads are encrypted before disk.
 const { DatabaseSync } = require('node:sqlite')
 const crypto = require('crypto')
+const { validateSession: validateRehearsal } = require('../shared/rehearsal/engine.js')
 const { hasValidEvaluationScore, isSavedEvaluationEligible, matchesExpectedTranscript, withScoredEvaluation } = require('../shared/savedEvaluation.js')
 const fail = code => Object.assign(new Error(code), { code })
 const bytes = value => Buffer.byteLength(JSON.stringify(value))
@@ -83,14 +84,29 @@ class SessionStore {
     }
     return entry
   }
-  list(scope, offset = 0) {
+  list(scope, offset = 0, { rehearsals = false } = {}) {
     this.scope(scope)
     if (!Number.isInteger(offset) || offset < 0) throw fail('invalid_offset')
+    if (rehearsals === true) {
+      const rows = this.db.prepare("SELECT payload FROM sessions WHERE scope=? AND run_id GLOB 'rehearsal_*' ORDER BY ts DESC,run_id LIMIT 25 OFFSET ?").all(scope,offset)
+      return { sessions:rows.map(({payload})=>{
+        const entry=this.decrypt(payload)
+        return {id:entry.id,ts:entry.ts,kitId:entry.setup?.kitId,rehearsal:entry.report?.rehearsal}
+      }), total:this.db.prepare("SELECT count(*) n FROM sessions WHERE scope=? AND run_id GLOB 'rehearsal_*'").get(scope).n }
+    }
     const rows = this.db.prepare('SELECT payload FROM sessions WHERE scope=? ORDER BY ts DESC,run_id LIMIT 100 OFFSET ?').all(scope,offset)
     return { sessions: rows.map(row => {
       const entry = this.decrypt(row.payload)
+      let score=entry.score, verdict=entry.verdict
+      if(entry.id?.startsWith('rehearsal_') || entry.report?.rehearsal) {
+        try {
+          const r=validateRehearsal(entry.report?.rehearsal)
+          score=r.comparison?.afterScore??null
+          verdict=r.phase==='complete'?'Design rehearsal complete':entry.evaluationStatus==='failed'?'Design rehearsal evaluation failed':'Design rehearsal in progress'
+        }catch{score=null;verdict='Rehearsal feedback unavailable'}
+      }
       return { id: entry.id, ts: entry.ts, label: entry.label, mode: entry.mode, company: entry.company, role: entry.role,
-        score: entry.score, verdict: entry.verdict, captureStatus: entry.captureStatus === 'capturing' ? 'interrupted' : entry.captureStatus, evaluationStatus: entry.evaluationStatus,
+        score, verdict, captureStatus: entry.captureStatus === 'capturing' ? 'interrupted' : entry.captureStatus, evaluationStatus: entry.evaluationStatus,
         transcriptCount: entry.transcript?.length || this.db.prepare('SELECT count(*) n FROM turns WHERE scope=? AND run_id=?').get(scope,entry.id).n }
     }), total: this.db.prepare('SELECT count(*) n FROM sessions WHERE scope=?').get(scope).n }
   }

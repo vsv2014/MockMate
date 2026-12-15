@@ -90,6 +90,7 @@ function BrowserGate() {
 // ── Electron shell — wraps every screen in the floating overlay ───────────────
 function ElectronShell({ auth }) {
   const [view, setView] = useState('home')
+  const rehearsalLeaveGuard = useRef(null)
   // Background sync events can arrive after the user starts a Live session.
   // Read the current view rather than the initial effect closure.
   const liveViewRef = useRef(false)
@@ -262,7 +263,8 @@ function ElectronShell({ auth }) {
     setView('companion')
   }
 
-  function handleNav(destination) {
+  async function handleNav(destination) {
+    if (view === 'design-rehearsal' && destination !== view && rehearsalLeaveGuard.current && !await rehearsalLeaveGuard.current()) return
     if (view === 'history' && destination !== 'history') history.invalidateRequests()
     if (destination === 'companion') { setView('ready-room'); return }
     if (destination === 'solo') setLaunchKitId(activeKit?.id || null)
@@ -996,7 +998,7 @@ function ElectronShell({ auth }) {
         isLinux={isLinux} stealth={stealth} />
     )
     else if (view === 'design-rehearsal') {
-      content = <DesignRehearsal key={activeKit?.id || 'no-active-kit'} kit={activeKit}
+      content = <DesignRehearsal key={activeAccountScope() + ':' + (activeKit?.id || 'no-active-kit')} kit={activeKit} leaveGuardRef={rehearsalLeaveGuard}
         profile={activeKit ? profileFromInterviewKit(activeKit, loadProfile()) : loadProfile()}
         onHome={() => setView('ready-room')} />
     }
@@ -1062,7 +1064,9 @@ function ElectronShell({ auth }) {
         <div style={shellPill ? { display: 'none' } : undefined} aria-hidden={shellPill || undefined} data-pi-section={view}>
           <AppShell minimized={shellPill} active={view} onNav={handleNav} auth={auth} meetingActive={meetingActive}
             stealth={stealth} onStealth={requestStealthToggle}
-            onMinimize={collapseToPill} onClose={() => window.close?.()}>
+            onMinimize={collapseToPill} onClose={async () => {
+              if (view !== 'design-rehearsal' || !rehearsalLeaveGuard.current || await rehearsalLeaveGuard.current()) window.close?.()
+            }}>
             <WhatsNew openSignal={whatsNewSignal} />
             <Suspense fallback={<p role="status" style={{ color: T.text2, fontSize: 16, margin: '12px 0', fontFamily: T.font }}>Loading workspace…</p>}>
               {content}

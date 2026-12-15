@@ -28,3 +28,31 @@ describe('rehearsal SQLite checkpoints',()=>{
     }finally{store.close();rmSync(dir,{recursive:true,force:true})}
   })
 })
+
+it('returns only bounded rehearsal pages from the requested owner',()=>{
+  const store=new SessionStore(':memory:',randomBytes(32))
+  try {
+    for(let i=0;i<28;i++){
+      const r=createRehearsal('rehearsal_page_'+i,'equipment-loans')
+      store.save('owner-a',{...entry(r,null),ts:i+1,setup:{kitId:'kit-a'}})
+    }
+    const other=createRehearsal('rehearsal_other','equipment-loans')
+    store.save('owner-b',entry(other,null))
+    store.save('owner-a',{id:'ordinary',ts:100,mode:'solo',transcript:[],report:{}})
+    const first=store.list('owner-a',0,{rehearsals:true}), second=store.list('owner-a',25,{rehearsals:true})
+    expect(first.total).toBe(28);expect(first.sessions).toHaveLength(25);expect(second.sessions).toHaveLength(3)
+    expect(first.sessions[0].id).toBe('rehearsal_page_27')
+    expect(first.sessions.every(x=>x.kitId==='kit-a')).toBe(true)
+    expect(store.list('owner-b',0,{rehearsals:true}).total).toBe(1)
+    expect(store.list('owner-a').total).toBe(29)
+  } finally {store.close()}
+})
+
+it('does not display a forged or damaged rehearsal score in History',()=>{
+  const store=new SessionStore(':memory:',randomBytes(32))
+  try{
+    store.save('owner-a',{id:'rehearsal_corrupt',ts:Date.now(),mode:'solo',transcript:[],score:100,report:{rehearsal:{comparison:{afterScore:100}}}})
+    expect(store.list('owner-a').sessions[0]).toMatchObject({score:null,verdict:'Rehearsal feedback unavailable'})
+    expect(store.get('owner-a','rehearsal_corrupt').score).toBe(100) // preserve bytes for recovery
+  }finally{store.close()}
+})

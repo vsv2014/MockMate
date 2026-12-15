@@ -199,6 +199,43 @@ describe('reserveSttLease (round-6: atomic lease before grant minting)', () => {
   })
 })
 
+describe('rehearsal metering', () => {
+  it('reserves at least three comparison attempts and one clarification attempt', () => {
+    expect(estimateLlmUnits({config:{rehearsal:{}}}, '/api/evaluate')).toBe(3)
+    expect(estimateLlmUnits({config:{rehearsalClarification:{},rehearsal:{}}}, '/api/evaluate')).toBe(1)
+    expect(estimateLlmUnits({config:{rehearsal:{},text:'x'.repeat(13000)}}, '/api/evaluate')).toBe(4)
+    expect(estimateLlmUnits({config:{rehearsal:{}}}, '/api/hint')).toBe(1)
+    expect(estimateLlmUnits({}, '/api/evaluate')).toBe(2)
+  })
+  it('uses reserved attempts and refunds unused units once in the pinned period', async () => {
+    vi.stubEnv('MONGO_URI','mongodb://test')
+    vi.resetModules()
+    const reserve = vi.fn(async()=>true), release = vi.fn(async()=>true)
+    vi.doMock('../store.js',()=>({currentPeriod:()=> '2026-12',store:()=>({findUserById:async()=>({plan:'free'}),reserveLlmUsage:reserve,releaseLlmUsage:release})}))
+    vi.doMock('../plans.js', async importOriginal => importOriginal())
+    try {
+      const {checkCap,enforceManagedModelPolicy,recordLlm}=await import('./meter.js')
+      const {currentRequestTrace,attemptedManagedTextCompletion}=await import('../../../api/_lib/traceContext.js')
+      const req={userId:'u1',path:'/api/evaluate',body:{config:{rehearsal:{}}}}
+      let next=false
+      await checkCap(req,{},()=>{next=true})
+      expect(next).toBe(true)
+      expect(reserve).toHaveBeenCalledWith('u1','2026-12',40,3)
+      await enforceManagedModelPolicy(req,{},async()=>{
+        const policy=currentRequestTrace().managedText
+        expect(policy.remaining).toBe(3)
+        expect(attemptedManagedTextCompletion()).toBe(false)
+        policy.remaining-=2
+        expect(attemptedManagedTextCompletion()).toBe(true)
+        await recordLlm(req)
+        await recordLlm(req)
+      })
+      expect(release).toHaveBeenCalledTimes(1)
+      expect(release).toHaveBeenCalledWith('u1','2026-12',1)
+    } finally {vi.unstubAllEnvs();vi.doUnmock('../store.js');vi.doUnmock('../plans.js')}
+  })
+})
+
 describe('estimateLlmUnits multi-call paths (blast-radius BR-1)', () => {
   it('grants the +1 unit bonus on real registered routes, including /api/jobs', () => {
     const big = { q: 'x'.repeat(13_000) } // 2 size units
