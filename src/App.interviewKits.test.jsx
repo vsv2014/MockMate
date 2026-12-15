@@ -52,9 +52,10 @@ vi.mock('./journey/JourneyScreens', async importOriginal => {
       } finally { renderFixture.editor = false }
     },
     JourneyHome({ onCreateFirstKit }) { renderFixture.create = onCreateFirstKit; return null },
-    ReadyRoom({ kit, onContinueLive }) {
+    ReadyRoom({ kit, onContinueLive, onDesignRehearsal }) {
       renderFixture.readyKit = kit
       renderFixture.continueLive = onContinueLive
+      renderFixture.designRehearsal = onDesignRehearsal
       return null
     },
   }
@@ -133,4 +134,14 @@ it('keeps the editor open and the Kit unchanged if the edited draft cannot be sa
 
   expect(renderFixture.view).toBe('kits')
   expect(loadInterviewKitState()).toMatchObject({ activeKitId: other.id, kits: [original, other] })
+})
+
+it('opens Design Rehearsal from the active Kit Ready Room',()=>{
+  const {edited}=prepareEditedKit()
+  renderFixture.open()
+  renderToString(<App />)
+  expect(renderFixture.readyKit.id).toBe(edited.id)
+  expect(renderFixture.designRehearsal).toBeTypeOf('function')
+  renderFixture.designRehearsal()
+  expect(renderFixture.view).toBe('design-rehearsal')
 })

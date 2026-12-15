@@ -1,3 +1,4 @@
+import { evaluateRehearsal, clarifyRehearsal } from './rehearsal.js'
 import { interviewAnswerPolicy } from '../../backend/src/arch.js'
 import { excludesRunnableImplementation, implementationIssue } from '../../shared/answerQuality.js'
 const HISTORY_CONTEXT_CHAR_BUDGET = 24_000
@@ -744,6 +745,13 @@ async function compareSoloRetry({ transcript, retry, provider, primaryOnly, sign
 
 export async function evaluateSolo({ config = {}, transcript = [], profile = {}, provider, primaryOnly = false, signal, retry }) {
   const useSelectedProvider = primaryOnly === true && Boolean(provider && provider !== 'auto')
+  if (config.rehearsalClarification !== undefined) {
+    return clarifyRehearsal({ rehearsal: config.rehearsalClarification, provider, primaryOnly: useSelectedProvider, signal, completeJSON })
+  }
+  if (config.rehearsal !== undefined) {
+    if (retry !== undefined) throw Object.assign(new Error('Use a new rehearsal attempt for a design retry.'), { status: 400 })
+    return evaluateRehearsal({ rehearsal: config.rehearsal, provider, primaryOnly: useSelectedProvider, signal, completeJSON })
+  }
   if (retry !== undefined) return compareSoloRetry({ transcript, retry, provider, primaryOnly: useSelectedProvider, signal })
   const candidateText = transcript.filter(t => t.role === 'candidate').map(t => t.text).join('\n')
   const delivery = analyze(candidateText)

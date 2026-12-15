@@ -1,8 +1,10 @@
+import { validateSession } from '../shared/rehearsal/engine.js'
 // Local session history for Solo/Live Practice — stored only on this machine per account.
 import { activeAccountScope, getScopedItem, setScopedItem, removeScopedItem } from './lib/accountScope'
 import { sqliteEnabled, sqliteRequest, ensureLegacyImport } from './lib/desktopSessionStore.js'
 import { readScopedArrayWithRecovery } from './lib/storageRecovery'
 import { hasValidEvaluationScore, isSavedEvaluationEligible, matchesExpectedTranscript, withScoredEvaluation } from '../shared/savedEvaluation.js'
+import { getScenario } from '../shared/rehearsal/scenarios.js'
 
 const KEY = 'mm-sessions'
 const CORRUPT_HISTORY_BACKUP_KEY = 'mm-sessions-corrupt-backup-v1'
@@ -86,10 +88,11 @@ function newSessionId(ts) {
   return `s_${ts}_${Math.random().toString(36).slice(2, 10)}`
 }
 
-export function saveSession({ report, transcript = [], config = {}, profile = {}, note, runId, captureStatus, evaluationStatus, sink, previousEntry } = {}) {
+export function saveSession({ report, transcript = [], config = {}, profile = {}, note, runId, captureStatus, evaluationStatus, sink, previousEntry, rehearsalExpectedRevision } = {}) {
   if (!report) return null
   try {
     const previous = sink ? previousEntry : runId ? loadSessions().find(row => row.id === runId) : null
+    if (rehearsalExpectedRevision !== undefined && (!report.rehearsal || (previous?.report?.rehearsal?.revision ?? null) !== rehearsalExpectedRevision || (previous && rehearsalExpectedRevision === null))) return null
     const ts = previous?.ts || Date.now(); const isError = !!report.error; const setup = config.interviewSetup || config
     const company = setup.targetCompany || profile.targetCompany || ''
     const role = setup.targetRole || config.domainLabel || profile.targetRole || ''
@@ -132,7 +135,7 @@ export function saveSession({ report, transcript = [], config = {}, profile = {}
       verdict: report.verdict || (isError ? 'Evaluation failed' : null), report, transcript,
       note: note || (isError ? 'evaluate_error' : undefined),
     }
-    if (sink) return sink(entry)
+    if (sink) return sink(rehearsalExpectedRevision === undefined ? entry : { ...entry, rehearsalExpectedRevision })
     const next = [entry, ...loadSessions().filter(row => row.id !== entry.id)].slice(0, MAX_SESSIONS)
     for (let keep = next.length; keep >= 1; keep--) {
       try {
@@ -160,6 +163,21 @@ export function feedbackToText(report) {
   if (!report) return ''
   if (report.error) return `Evaluation failed: ${report.error}`
   const L = []
+  if (report.rehearsal) {
+    let r
+    try { r = validateSession(report.rehearsal) } catch { return 'Saved rehearsal is damaged or uses an unsupported rubric. No score is available.' }
+    const scenario = getScenario(r.scenarioId)
+    L.push('Design rehearsal — ' + (scenario?.title || r.scenarioId), 'Contract ' + r.contractVersion + ' / rubric ' + r.rubricVersion, '', 'Initial answer:', r.initial, '', 'Changed requirement:', scenario?.change.text || r.changeId, '', 'Revised answer:', r.revised)
+    if (r.comparison) {
+      L.push('', 'Before / after original requirements:')
+      for (const x of r.comparison.original) L.push(x.name + ': ' + x.before.score + '/5 → ' + x.after.score + '/5 (' + x.status + '); before: ' + (x.before.evidence?.quote || 'No evidence') + '; after: ' + (x.after.evidence?.quote || 'No evidence') + '; ' + x.after.comment)
+      L.push('', 'New requirements:')
+      for (const x of r.comparison.changed) L.push(x.name + ': ' + x.score + '/5; ' + (x.evidence?.quote || 'No evidence') + '; ' + x.comment)
+      L.push('', 'Next exercise: ' + r.comparison.next.exercise)
+      L.push('', 'Original score: ' + r.comparison.beforeScore + '% → ' + r.comparison.afterScore + '%', 'Changed requirements: ' + r.comparison.changedScore + '%')
+    }
+    return L.join('\n')
+  }
   if (report.overallScore != null) {
     const outOf10 = (Math.max(0, Math.min(100, report.overallScore)) / 10).toFixed(1)
     L.push(`Overall: ${outOf10}/10${report.verdict ? `  —  ${report.verdict}` : ''}`)
@@ -196,12 +214,19 @@ function legacyHistoryRows() {
 }
 
 // Async desktop adapter. A SQLite failure never silently switches the write back to localStorage.
+function safeHistorySummary(row) {
+  if (!row?.id?.startsWith('rehearsal_') && !row?.report?.rehearsal) return row
+  try {
+    const r=validateSession(row.report?.rehearsal)
+    return {...row,score:r.comparison?.afterScore??null,verdict:r.phase==='complete'?'Design rehearsal complete':'Design rehearsal in progress'}
+  } catch {return {...row,score:null,verdict:'Rehearsal feedback unavailable'}}
+}
 export async function loadSessionsAsync(offset = 0) {
   const scope = activeAccountScope()
   const enabled = await sqliteEnabled()
   if (scope !== activeAccountScope()) throw new Error('account_changed')
   if (!enabled) {
-    const sessions = loadSessions()
+    const sessions = loadSessions().map(safeHistorySummary)
     return { sessions, total: sessions.length }
   }
   try { await ensureLegacyImport(scope) }
@@ -213,11 +238,27 @@ export async function loadSessionsAsync(offset = 0) {
       return { ...saved, warning: 'Legacy import needs attention. SQLite history is readable; new writes remain blocked until import is resolved.' }
     }
     const rows = legacyHistoryRows()
-    return { sessions:rows.slice(offset,offset+100).map(row => ({ ...row,legacyReadOnly:true })),total:rows.length,
+    return { sessions:rows.slice(offset,offset+100).map(row => ({ ...safeHistorySummary(row),legacyReadOnly:true })),total:rows.length,
       warning:'Legacy import failed. These original sessions are read-only; export or retry before starting a new session.' }
   }
   if (scope !== activeAccountScope()) throw new Error('account_changed')
   return sqliteRequest('list', { offset }, scope)
+}
+// Bounded rehearsal-only pages; avoid a per-session IPC read and never expose other owners.
+export async function loadRehearsalsAsync(offset = 0) {
+  const scope = activeAccountScope()
+  const enabled = await sqliteEnabled()
+  const guard = () => { if (scope !== activeAccountScope()) throw new Error('account_changed') }
+  guard()
+  if (!enabled) {
+    const rows=loadSessions().filter(row=>row.id?.startsWith('rehearsal_'))
+    return {sessions:rows.slice(offset,offset+25).map(row=>({id:row.id,ts:row.ts,kitId:row.setup?.kitId,rehearsal:row.report?.rehearsal})),total:rows.length}
+  }
+  await ensureLegacyImport(scope)
+  guard()
+  const page=await sqliteRequest('list',{offset,rehearsals:true},scope)
+  guard()
+  return page
 }
 export async function getSessionAsync(id, { legacyReadOnly = false } = {}) {
   const scope = activeAccountScope()

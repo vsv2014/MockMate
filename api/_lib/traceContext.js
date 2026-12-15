@@ -31,14 +31,15 @@ export function emitRequestDiagnostic(component, event, fields = {}, level = 'in
 }
 
 // Only authenticated server middleware can install this policy.
-export function withManagedTextRouting(aliases, callback) {
-  const managedText = { aliases, remaining: MANAGED_TEXT_ATTEMPT_LIMIT }
+export function withManagedTextRouting(aliases, callback, attemptLimit = MANAGED_TEXT_ATTEMPT_LIMIT) {
+  const limit = Number.isSafeInteger(attemptLimit) && attemptLimit >= 1 && attemptLimit <= 5 ? attemptLimit : MANAGED_TEXT_ATTEMPT_LIMIT
+  const managedText = { aliases, limit, remaining: limit }
   return context.run({ ...currentRequestTrace(), managedText }, callback)
 }
 
 export function attemptedManagedTextCompletion() {
   const policy = currentRequestTrace()?.managedText
-  return Boolean(policy && policy.remaining < MANAGED_TEXT_ATTEMPT_LIMIT)
+  return Boolean(policy && policy.remaining < policy.limit)
 }
 
 export function markManagedVisionAttempt() {

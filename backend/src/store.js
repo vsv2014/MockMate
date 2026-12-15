@@ -216,7 +216,7 @@ async function makeMongoBackend() {
       try { return lean(await User.create({ ...doc, email: (doc.email || '').toLowerCase() })) }
       catch (error) { if (error?.code === 11000) throw duplicateUserError(); throw error }
     },
-    async updateUser(id, patch, { session } = {}) { return lean(await User.findByIdAndUpdate(id, patch, { new: true, session })) },
+    async updateUser(id, patch, { session } = {}) { return lean(await User.findByIdAndUpdate(id, patch, { returnDocument: 'after', session })) },
     async deleteUser(id, { session } = {}) {
       const [result] = await Promise.all([
         User.deleteOne({ _id: id }, { session }),
@@ -226,12 +226,12 @@ async function makeMongoBackend() {
       return result.deletedCount === 1
     },
     async getUsage(userId, period) { return (await Usage.findOne({ userId, period })) || { userId: String(userId), period, llmCalls: 0, sttSeconds: 0 } },
-    async addUsage(userId, period, { llmCalls = 0, sttSeconds = 0 }) { return await Usage.findOneAndUpdate({ userId, period }, { $inc: { llmCalls, sttSeconds } }, { new: true, upsert: true }) },
+    async addUsage(userId, period, { llmCalls = 0, sttSeconds = 0 }) { return await Usage.findOneAndUpdate({ userId, period }, { $inc: { llmCalls, sttSeconds } }, { returnDocument: 'after', upsert: true }) },
     async reserveLlmUsage(userId, period, limit, units = 1) {
       const delta = Math.max(1, Number(units) || 1)
       try { await Usage.updateOne({ userId, period }, { $setOnInsert: { llmCalls: 0, sttSeconds: 0 } }, { upsert: true }) }
       catch (e) { if (e?.code !== 11000) throw e }
-      const reserved = await Usage.findOneAndUpdate({ userId, period, llmCalls: { $lte: limit - delta } }, { $inc: { llmCalls: delta } }, { new: true })
+      const reserved = await Usage.findOneAndUpdate({ userId, period, llmCalls: { $lte: limit - delta } }, { $inc: { llmCalls: delta } }, { returnDocument: 'after' })
       return !!reserved
     },
     async releaseLlmUsage(userId, period, units = 1) {
@@ -251,7 +251,7 @@ async function makeMongoBackend() {
       const delta = Math.max(1, Math.floor(Number(seconds) || 0))
       try { await Usage.updateOne({ userId, period }, { $setOnInsert: { llmCalls: 0, sttSeconds: 0 } }, { upsert: true }) }
       catch (e) { if (e?.code !== 11000) throw e }
-      const reserved = await Usage.findOneAndUpdate({ userId, period, sttSeconds: { $lte: limit - delta } }, { $inc: { sttSeconds: delta } }, { new: true })
+      const reserved = await Usage.findOneAndUpdate({ userId, period, sttSeconds: { $lte: limit - delta } }, { $inc: { sttSeconds: delta } }, { returnDocument: 'after' })
       return !!reserved
     },
     async releaseSttUsage(userId, period, seconds = 0) {
