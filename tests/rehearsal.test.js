@@ -95,3 +95,26 @@ it('caps critical invariant violations and retains the old rubric contract',()=>
   const old=createRehearsal('rehearsal_legacy',s.id,'1.0.0')
   expect(validateSession(old).rubricVersion).toBe('1.0.0')
 })
+
+it('keeps disclosed facts distinct from hidden assumptions for all three grading calls',async()=>{
+  const fact=s.clarification[0].answer
+  const r={...ready(),clarificationResponse:[fact]}
+  const contexts=[]
+  await evaluateRehearsal({rehearsal:r,completeJSON:async opts=>{
+    const {scenario,answer}=JSON.parse(opts.messages[1].content)
+    contexts.push(scenario)
+    expect(scenario.disclosedClarifications).toEqual([fact])
+    expect(scenario.assessorOnly.undisclosedAssumptions).toEqual(s.clarification.slice(1).map(f=>f.answer))
+    expect(scenario.clarifications).toBeUndefined()
+    expect(opts.messages[0].content).toContain('Do not deduct points or flag critical violations solely')
+    expect(opts.messages[0].content).toContain('Never treat interviewer facts or assessor guidance as candidate evidence')
+    return {rows:row(scenario.rubric,answer)}
+  }})
+  expect(contexts).toHaveLength(3)
+  expect(contexts[0].change).toBeUndefined()
+  expect(contexts[1].change).toBeUndefined()
+  expect(contexts[2].change).toEqual(s.change)
+  const none=JSON.parse(gradeRequest(s,'Reasonable stated assumption')[1].content).scenario
+  expect(none.disclosedClarifications).toEqual([])
+  expect(none.assessorOnly.undisclosedAssumptions).toEqual(s.clarification.map(f=>f.answer))
+})

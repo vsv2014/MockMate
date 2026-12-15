@@ -4,7 +4,7 @@
 import { performance } from 'node:perf_hooks'
 import { getScenario } from '../../shared/rehearsal/scenarios.js'
 import { createRehearsal,advance,compareRehearsal } from '../../shared/rehearsal/engine.js'
-import { gradeRequest } from '../../api/_lib/rehearsal.js'
+import { gradeRequest, gradingContext, disclosurePolicy } from '../../api/_lib/rehearsal.js'
 const provider=process.env.REHEARSAL_BENCHMARK_PROVIDER
 if(!provider||provider==='auto')throw new Error('Set an exact model route; no automatic provider fallback.')
 const maxFixtures=Number(process.env.REHEARSAL_BENCHMARK_MAX_FIXTURES)
@@ -32,10 +32,10 @@ for(const [fixtureIndex,f] of fixtures.slice(0,maxFixtures).entries()){
   const call=async(messages,maxTokens)=>{calls++;return completeJSON({messages,maxTokens,provider,primaryOnly:true})}
   try{
    if(mode==='structured'){
-    const a=await call(gradeRequest(s,r.initial),3000),b=await call(gradeRequest(s,r.revised),3000),c=await call(gradeRequest(s,r.revised,true),3000)
+    const a=await call(gradeRequest(s,r.initial,false,r.clarificationResponse),3000),b=await call(gradeRequest(s,r.revised,false,r.clarificationResponse),3000),c=await call(gradeRequest(s,r.revised,true,r.clarificationResponse),3000)
     comparison=compareRehearsal(r,{before:a.rows,after:b.rows,changed:c.rows})
    }else{
-    const messages=[{role:'system',content:'Act as an ordinary technical interview coach. Assess the two answers and suggest improvements. Return JSON before, after, changed arrays with rows {id,score,quote,comment,action}; score 0–5 and use exact answer quotes. Use the given rubric IDs and criterion anchors so results can be compared. Include criticalViolation (boolean) for each criticalRule; set true only when an exact quote explicitly violates it.'},{role:'user',content:JSON.stringify({scenario:s,before:r.initial,after:r.revised})}]
+    const messages=[{role:'system',content:disclosurePolicy+' Act as an ordinary technical interview coach. Assess the two answers and suggest improvements. Return JSON before, after, changed arrays with rows {id,score,quote,comment,action}; score 0–5 and use exact answer quotes. Use the given rubric IDs and criterion anchors so results can be compared. Include criticalViolation (boolean) for each criticalRule; set true only when an exact quote explicitly violates it.'},{role:'user',content:JSON.stringify({scenario:gradingContext(s,r.clarificationResponse),changedScenario:gradingContext(s,r.clarificationResponse,true),before:r.initial,after:r.revised})}]
     const grades=await call(messages,9000);comparison=compareRehearsal(r,grades)
    }
   }catch(e){error=e.status===502?'invalid_evidence_or_scorecard':'evaluation_failed'}

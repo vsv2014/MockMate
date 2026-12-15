@@ -36,11 +36,11 @@ function CopyBtn({ text, label }) {
 const panel = { background: T.surface1, border: `1px solid ${T.border}`, borderRadius: T.rCard, padding: '14px 16px', minWidth: 0 }
 const h2 = { margin: '0 0 10px', fontSize: workspaceTextSize(14), fontWeight: 600, color: T.text1 }
 
-function FeedbackHeader({ title, onAgain, actionLabel }) {
+function FeedbackHeader({ title, onAgain, actionLabel, disabled = false }) {
   return (
     <header className="mm-solo-feedback-header">
       <h1 style={{ margin: 0, fontSize: workspaceTextSize(24), fontWeight: 600, color: T.text1 }}>{title}</h1>
-      <button type="button" onClick={onAgain} style={{ minHeight: 44, padding: '0 16px', background: T.accent, color: T.onAccent, border: 'none', borderRadius: T.rCtrl, fontSize: workspaceTextSize(13), fontWeight: 600, cursor: 'pointer', fontFamily: T.font }}>{actionLabel}</button>
+      <button type="button" disabled={disabled} onClick={onAgain} style={{ minHeight: 44, padding: '0 16px', background: T.accent, color: T.onAccent, border: 'none', borderRadius: T.rCtrl, fontSize: workspaceTextSize(13), fontWeight: 600, cursor: 'pointer', fontFamily: T.font }}>{actionLabel}</button>
     </header>
   )
 }
@@ -83,7 +83,7 @@ function pairs(transcript) {
   return out
 }
 
-export default function SoloFeedback({ report, onAgain, transcript = [], allowRetry = false, retryProvider = '', onAgainLabel = 'Practice again' }) {
+export default function SoloFeedback({ report, onAgain, transcript = [], allowRetry = false, retryProvider = '', onAgainLabel = 'Practice again', onAgainDisabled = false }) {
   const [openQ, setOpenQ] = useState(null)
   const [retryIndex, setRetryIndex] = useState(null)
 
@@ -91,7 +91,7 @@ export default function SoloFeedback({ report, onAgain, transcript = [], allowRe
     let record
     try { record = validateSession(report.rehearsal) } catch {}
     return <div className="mm-solo-feedback" style={{ maxWidth: 720, fontFamily: T.font }}>
-      <FeedbackHeader title="Design rehearsal feedback" onAgain={onAgain} actionLabel={onAgainLabel} />
+      <FeedbackHeader title="Design rehearsal feedback" onAgain={onAgain} actionLabel={onAgainLabel} disabled={onAgainDisabled} />
       {!record ? <p role="alert">This saved rehearsal is damaged or uses an unsupported rubric. No score is displayed. Your original session remains in History.</p> : record.comparison ? <RehearsalScorecard record={record} /> : <p>Resume this rehearsal in the Interview Kit’s Ready Room.</p>}
     </div>
   }

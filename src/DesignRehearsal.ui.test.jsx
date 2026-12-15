@@ -2,7 +2,7 @@
 // pattern from Duo.privacy.test.jsx. IPC and provider responses are synthetic.
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { getScenario } from '../shared/rehearsal/scenarios.js'
-import { compareRehearsal, completeRehearsal, rehearsalReport } from '../shared/rehearsal/engine.js'
+import { compareRehearsal, completeRehearsal, rehearsalReport, createRehearsal } from '../shared/rehearsal/engine.js'
 const hooks=vi.hoisted(()=>({current:null}))
 const fixture=vi.hoisted(()=>({scope:'owner-a',rows:new Map(),save:vi.fn(),fetch:vi.fn(),list:vi.fn(),get:vi.fn(),remove:vi.fn()}))
 vi.mock('react',async importOriginal=>{
@@ -68,7 +68,7 @@ beforeEach(()=>{
   vi.useFakeTimers();fixture.scope='owner-a';fixture.rows.clear()
   vi.stubGlobal('window',{addEventListener:vi.fn(),removeEventListener:vi.fn()})
   fixture.save.mockReset().mockImplementation(async(...args)=>store(...args))
-  fixture.list.mockReset().mockImplementation(async()=>({sessions:owned().map(r=>({id:r.id,kitId:r.setup.kitId,rehearsal:structuredClone(r.report.rehearsal)})),total:owned().length}))
+  fixture.list.mockReset().mockImplementation(async(offset=0)=>({sessions:owned().slice(offset,offset+25).map(r=>({id:r.id,kitId:r.setup.kitId,rehearsal:structuredClone(r.report.rehearsal)})),total:owned().length}))
   fixture.get.mockReset().mockImplementation(async id=>fixture.rows.get(key(id))||null)
   fixture.remove.mockReset().mockImplementation(async id=>fixture.rows.delete(key(id)))
   fixture.fetch.mockReset().mockImplementation(async(_path,opts)=>evaluationReply(JSON.parse(opts.body).config.rehearsal))
@@ -132,4 +132,46 @@ describe('Design Rehearsal journey callbacks',()=>{
     h.unmount();fixture.scope='owner-a'
     expect(owned()[0].report.rehearsal.phase).toBe('evaluate')
   })
+})
+
+it('rebases history after deletion and does not skip older rows across kits',async()=>{
+  for(let i=0;i<28;i++){
+    const r=createRehearsal('rehearsal_page_'+i,'equipment-loans')
+    fixture.rows.set(key(r.id),{id:r.id,setup:{kitId:i===24?'other-kit':kit.id},report:rehearsalReport(r)})
+  }
+  const h=await mount()
+  expect(find(h.render(),n=>n.key==='rehearsal_page_25')).toBeNull()
+  await click(h,'Delete')
+  expect(fixture.list).toHaveBeenLastCalledWith(0)
+  expect(find(h.render(),n=>n.key==='rehearsal_page_25')).toBeTruthy()
+  await click(h,'Load earlier rehearsals');await settle()
+  expect(fixture.list).toHaveBeenLastCalledWith(25)
+  for(const i of [25,26,27])expect(find(h.render(),n=>n.key==='rehearsal_page_'+i)).toBeTruthy()
+  expect(find(h.render(),n=>n.key==='rehearsal_page_0')).toBeNull()
+  expect(find(h.render(),n=>n.key==='rehearsal_page_24')).toBeNull()
+  expect(find(h.render(),n=>n.type==='button'&&n.props.children==='Load earlier rehearsals')).toBeNull()
+  h.unmount()
+})
+it('blocks next exercise, leave and duplicate retry while retry persistence is pending',async()=>{
+  const h=await mount();await submitted(h);await click(h,'Evaluate comparison')
+  const feedback=find(h.render(),n=>n.type==='rehearsal-feedback-fixture')
+  const pending=Promise.withResolvers()
+  fixture.save.mockImplementationOnce(async(...args)=>{await pending.promise;return store(...args)})
+  const retry=click(h,'Retry revised design')
+  feedback.props.onAgain() // same-tick stale callback, before disabled state renders
+  const during=find(h.render(),n=>n.type==='rehearsal-feedback-fixture')
+  expect(during).toBeTruthy();expect(during.props.onAgainDisabled).toBe(true)
+  during.props.onAgain()
+  expect(await h.guard.current()).toBe(false)
+  const preventDefault=vi.fn()
+  const listener=window.addEventListener.mock.calls.filter(x=>x[0]==='beforeunload').at(-1)[1]
+  listener({preventDefault})
+  expect(preventDefault).toHaveBeenCalledOnce()
+  expect(find(h.render(),n=>n.type==='button'&&n.props.children==='Retry revised design').props.disabled).toBe(true)
+  expect(owned()).toHaveLength(1)
+  pending.resolve();await retry
+  expect(owned()).toHaveLength(2);expect(editor(h).props.value).toBe('')
+  feedback.props.onAgain() // callback for the previous completed attempt
+  expect(editor(h)).toBeTruthy()
+  h.unmount()
 })

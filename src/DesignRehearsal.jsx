@@ -109,7 +109,7 @@ export default function DesignRehearsal({kit,profile={},onHome,leaveGuardRef}) {
   }
   useEffect(()=>{
     if(leaveGuardRef)leaveGuardRef.current=flushBeforeLeave
-    const protect=e=>{if(isDirty()||draftTask.current){e.preventDefault();e.returnValue=false}}
+    const protect=e=>{if(lock.current||leaving.current||isDirty()||draftTask.current){e.preventDefault();e.returnValue=false}}
     window.addEventListener('beforeunload',protect)
     return()=>{if(leaveGuardRef?.current===flushBeforeLeave)leaveGuardRef.current=null;window.removeEventListener('beforeunload',protect)}
   })
@@ -145,8 +145,28 @@ export default function DesignRehearsal({kit,profile={},onHome,leaveGuardRef}) {
     }throw e}
   })
   const cancel=()=>{++sequence.current;controller.current?.abort();setError('Cancelled. Resume from the last committed step.')}
-  const remove=r=>work(async valid=>{await deleteSessionAsync(r.id);if(valid()){setPast(x=>x.filter(y=>y.id!==r.id));if(recordRef.current?.id===r.id){setCurrent(null);setDraft('')}}})
-  const resume=r=>{if(!busy&&!saving&&current()){setCurrent(r);setDraft(r.draft||'');setError('')}}
+  const remove=r=>work(async valid=>{
+    await deleteSessionAsync(r.id)
+    if(!valid())return
+    setPast(x=>x.filter(y=>y.id!==r.id))
+    if(recordRef.current?.id===r.id){setCurrent(null);setDraft('')}
+    // Deletion shifts the underlying account-wide offset, including rows
+    // belonging to other kits. Rebase from page zero rather than skipping a row.
+    setPageOffset(0);setHasMore(false)
+    await loadPage(0,sequence.current)
+  })
+  const resume=r=>{if(!lock.current&&!leaving.current&&!draftTask.current&&!busy&&!saving&&current()){setCurrent(r);setDraft(r.draft||'');setError('')}}
+  const nextExercise=()=>{
+    if(lock.current||leaving.current||draftTask.current||!current())return
+    const r=recordRef.current
+    if(r?.phase!=='complete'||r.id!==record?.id||r.revision!==record.revision)return
+    setSelection(r.comparison.next.scenarioId);setCurrent(null);setDraft('')
+  }
+  const retry=()=>work(valid=>{
+    const r=recordRef.current
+    if(r?.phase!=='complete'||r.id!==record?.id||r.revision!==record.revision)return
+    return commit(retryRehearsal(r,newId()),valid)
+  })
   const scenario=record&&getScenario(record.scenarioId)
   if(activeAccountScope()!==scope)return null
   return <div className="mm-content-medium" style={{display:'grid',gap:14,color:T.text1,fontFamily:T.font}}>
@@ -161,8 +181,8 @@ export default function DesignRehearsal({kit,profile={},onHome,leaveGuardRef}) {
       </section>
       <section style={panel}><h2>Practice history</h2>{loading?<p>Loading saved sessions…</p>:past.length===0?<p>No rehearsals yet.</p>:past.map(r=><div key={r.id} style={{display:'flex',alignItems:'center',gap:10,flexWrap:'wrap',marginBottom:10}}><span>{getScenario(r.scenarioId).title} · {r.phase}{r.comparison&&(' · '+r.comparison.beforeScore+'% → '+r.comparison.afterScore+'%')}</span><button style={button} disabled={busy||loading} onClick={()=>resume(r)}>{r.phase==='complete'?'Review':'Resume'}</button><button style={button} disabled={busy||loading} onClick={()=>remove(r)}>Delete</button></div>)}{hasMore&&<button style={button} disabled={loading||busy} onClick={()=>void loadPage(pageOffset,++sequence.current)}>Load earlier rehearsals</button>}</section>
     </>:record.phase==='complete'?<>
-      <SoloFeedback report={rehearsalReport(record)} transcript={transcriptFor(record)} onAgain={()=>{setSelection(record.comparison.next.scenarioId);setCurrent(null);setDraft('')}} onAgainLabel="Next exercise" />
-      <button style={button} disabled={busy} onClick={()=>work(valid=>commit(retryRehearsal(record,newId()),valid))}>Retry revised design</button>
+      <SoloFeedback report={rehearsalReport(record)} transcript={transcriptFor(record)} onAgain={nextExercise} onAgainDisabled={busy} onAgainLabel="Next exercise" />
+      <button style={button} disabled={busy} onClick={retry}>Retry revised design</button>
     </>:<section style={panel}>
       <h2>{scenario.title}</h2><p>{scenario.prompt}</p><ul>{scenario.requirements.map(x=><li key={x.id}>{x.text}</li>)}</ul>
       {record.phase!=='clarify'&&<details open={record.phase==='initial'}><summary>Clarification responses</summary>{record.clarifications&&<p style={{whiteSpace:'pre-wrap'}}>{record.clarifications}</p>}{record.clarificationResponse.length?record.clarificationResponse.map(x=><p key={x}>{x}</p>):<p>No additional facts supplied. State reasonable assumptions.</p>}</details>}
