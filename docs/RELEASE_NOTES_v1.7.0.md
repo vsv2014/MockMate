@@ -2,7 +2,7 @@
 
 ## Distribution status
 
-This version is requested through the repository's guarded `unsigned-public` workflow. A successful workflow publishes an **unsigned, isolated, BYOK-only Windows x64 prerelease** named `v1.7.0`, plus `SHA256SUMS.txt` and `PERSONAL-PREVIEW-NOTICE.txt`.
+This version was published through the repository's guarded `unsigned-public` workflow as an **unsigned, isolated, BYOK-only Windows x64 prerelease** named `v1.7.0`, plus `SHA256SUMS.txt` and `PERSONAL-PREVIEW-NOTICE.txt`. The source commit is `e411dcff790cf2c86e76e934598b4b61b571c14b`; the installer SHA-256 is `f49c50d8ce84dc23e74bfd14593691b912a22b9cdb38a629d2042dd3ef97c5aa`.
 
 It is not a signed production release. It does not publish `latest.yml`, update blockmaps, or an automatic-update feed, and it does not replace the signed MockMate application identity. Windows SmartScreen may warn or block the installer.
 

@@ -4,7 +4,7 @@ MockMate is a desktop-first AI interview preparation and coaching app. Create an
 
 ## Get MockMate
 
-The desktop source version is **1.7.0**. The latest published Windows preview is **`personal-v1.6.15-1`**, built from `c705c0d`; the 1.7.0 unsigned public preview is pending its guarded Windows publication workflow. Published previews use an isolated app identity and user-data directory, require your own provider keys, and upgrade by manual download. Verify every installer against its `SHA256SUMS.txt`. [Windows releases](https://github.com/vsv2014/MockMate/releases) · [Release channels](docs/RELEASE.md)
+The desktop source version is **1.7.0**. The latest published Windows preview is the unsigned **`v1.7.0`** prerelease, built from `e411dcf`. It uses an isolated app identity and user-data directory, requires your own provider keys, and upgrades by manual download. Its installer SHA-256 is `f49c50d8ce84dc23e74bfd14593691b912a22b9cdb38a629d2042dd3ef97c5aa`; verify the download against the release's `SHA256SUMS.txt`. [Windows preview](https://github.com/vsv2014/MockMate/releases/tag/v1.7.0) · [Release channels](docs/RELEASE.md)
 
 GitHub Releases lists published builds. The validation record tracks which functions have been checked on each exact build, including outstanding Windows and macOS installer, audio, capture, and update tests. [All releases](https://github.com/vsv2014/MockMate/releases) · [Validation record](docs/evidence/VALIDATION_STATUS.md)
 

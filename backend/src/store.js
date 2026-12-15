@@ -31,7 +31,7 @@ function duplicateUserError() {
 function makeFileBackend() {
   const dir = process.env.MOCKMATE_DATA_DIR || path.join(process.cwd(), '.data')
   const file = path.join(dir, 'auth-db.json')
-  let db = { users: [], usage: [] }
+  let db = { users: [], usage: [], sttTickets: [] }
   let writeChain = Promise.resolve()
 
   function load() {
@@ -42,10 +42,11 @@ function makeFileBackend() {
       const backup = path.join(dir, `auth-db.corrupt.${Date.now()}.json`)
       try { fs.copyFileSync(file, backup) } catch {}
       console.error(`[store] load failed; preserved corrupt DB at ${backup}:`, error.message)
-      db = { users: [], usage: [] }
+      db = { users: [], usage: [], sttTickets: [] }
     }
     if (!db.users) db.users = []
     if (!db.usage) db.usage = []
+    if (!db.sttTickets) db.sttTickets = []
   }
 
   function persist() {
@@ -95,11 +96,13 @@ function makeFileBackend() {
       try { await persist(); return u } catch (error) { Object.assign(u, before); throw error }
     },
     async deleteUser(id) {
-      const usersBefore = db.users; const usageBefore = db.usage
+      const usersBefore = db.users; const usageBefore = db.usage; const ticketsBefore = db.sttTickets
       const nextUsers = db.users.filter(u => String(u.id) !== String(id))
       if (nextUsers.length === db.users.length) return false
-      db.users = nextUsers; db.usage = db.usage.filter(r => String(r.userId) !== String(id))
-      try { await persist(); return true } catch (error) { db.users = usersBefore; db.usage = usageBefore; throw error }
+      db.users = nextUsers
+      db.usage = db.usage.filter(r => String(r.userId) !== String(id))
+      db.sttTickets = db.sttTickets.filter(r => String(r.userId) !== String(id))
+      try { await persist(); return true } catch (error) { db.users = usersBefore; db.usage = usageBefore; db.sttTickets = ticketsBefore; throw error }
     },
     async getUsage(userId, period) { return db.usage.find(r => String(r.userId) === String(userId) && r.period === period) || { userId: String(userId), period, llmCalls: 0, sttSeconds: 0 } },
     async addUsage(userId, period, { llmCalls = 0, sttSeconds = 0 }) {
@@ -145,6 +148,21 @@ function makeFileBackend() {
       await persist()
       return true
     },
+    async issueSttTicket(tokenHash, userId, expiresAt) {
+      const before = [...db.sttTickets]
+      const now = Date.now()
+      db.sttTickets = db.sttTickets.filter(row => Number(row.expiresAt) > now && row.tokenHash !== tokenHash)
+      db.sttTickets.push({ tokenHash, userId: String(userId), expiresAt: Number(expiresAt) })
+      try { await persist(); return true } catch (error) { db.sttTickets = before; throw error }
+    },
+    async consumeSttTicket(tokenHash, at = Date.now()) {
+      const index = db.sttTickets.findIndex(row => row.tokenHash === tokenHash)
+      if (index < 0) return null
+      const before = [...db.sttTickets]
+      const [record] = db.sttTickets.splice(index, 1)
+      try { await persist() } catch (error) { db.sttTickets = before; throw error }
+      return Number(record.expiresAt) > Number(at) ? record : null
+    },
   }
 }
 
@@ -166,8 +184,15 @@ async function makeMongoBackend() {
     llmCalls: { type: Number, default: 0 }, sttSeconds: { type: Number, default: 0 },
   }, { timestamps: true })
   usageSchema.index({ userId: 1, period: 1 }, { unique: true })
+  const sttTicketSchema = new mongoose.Schema({
+    tokenHash: { type: String, required: true, unique: true, index: true },
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+    expiresAt: { type: Date, required: true },
+  }, { timestamps: true })
+  sttTicketSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 })
   const User = mongoose.models.User || mongoose.model('User', userSchema)
   const Usage = mongoose.models.Usage || mongoose.model('Usage', usageSchema)
+  const SttTicket = mongoose.models.SttTicket || mongoose.model('SttTicket', sttTicketSchema)
   const lean = u => (u ? { ...u.toObject(), id: String(u._id) } : null)
   return {
     async init() { mongoose.set('strictQuery', true); await mongoose.connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 8000 }); console.log('[store] mongo connected:', mongoose.connection.name) },
@@ -196,6 +221,7 @@ async function makeMongoBackend() {
       const [result] = await Promise.all([
         User.deleteOne({ _id: id }, { session }),
         Usage.deleteMany({ userId: id }, { session }),
+        SttTicket.deleteMany({ userId: id }, { session }),
       ])
       return result.deletedCount === 1
     },
@@ -239,6 +265,15 @@ async function makeMongoBackend() {
         await Usage.updateOne({ userId, period, sttSeconds: { $gt: 0, $lt: delta } }, { $set: { sttSeconds: 0 } })
       }
       return true
+    },
+    async issueSttTicket(tokenHash, userId, expiresAt) {
+      await SttTicket.create({ tokenHash, userId, expiresAt: new Date(Number(expiresAt)) })
+      return true
+    },
+    async consumeSttTicket(tokenHash, at = Date.now()) {
+      const record = await SttTicket.findOneAndDelete({ tokenHash })
+      if (!record || record.expiresAt.getTime() <= Number(at)) return null
+      return { tokenHash: record.tokenHash, userId: String(record.userId), expiresAt: record.expiresAt.getTime() }
     },
   }
 }

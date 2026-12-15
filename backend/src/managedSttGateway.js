@@ -19,7 +19,12 @@ const MAX_FRAME = 1024 * 1024
 const MAX_PENDING_AUDIO = 512 * 1024
 const MAX_BACKPRESSURE = 1024 * 1024
 const TICKET_TTL_MS = 30_000
-const MAX_TICKETS = 2048
+const TICKET_LOOKUP_TIMEOUT_MS = 5_000
+const MAX_PENDING_TICKET_LOOKUPS = 64
+const TICKET_LOOKUP_RATE_WINDOW_MS = 60_000
+const MAX_TICKET_LOOKUPS_PER_SOURCE = 120
+const MAX_TICKET_LOOKUPS_GLOBAL = 600
+const MAX_TICKET_RATE_SOURCES = 1024
 const MAX_OPEN_STREAMS_PER_USER = 2
 const MAGIC = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 const PROTOCOL = 'mockmate-stt'
@@ -161,26 +166,69 @@ export function makeManagedSttGateway({
   now = Date.now,
   originAllowed = () => true,
   maxSeconds = STT_LEASE_SECONDS,
+  ticketLookupTimeoutMs = TICKET_LOOKUP_TIMEOUT_MS,
+  maxPendingTicketLookups = MAX_PENDING_TICKET_LOOKUPS,
+  ticketLookupRateWindowMs = TICKET_LOOKUP_RATE_WINDOW_MS,
+  maxTicketLookupsPerSource = MAX_TICKET_LOOKUPS_PER_SOURCE,
+  maxTicketLookupsGlobal = MAX_TICKET_LOOKUPS_GLOBAL,
+  getLookupSource = (_req, socket) => socket.remoteAddress || 'unknown',
 } = {}) {
-  const pendingTickets = new Map()
   const activePerUser = new Map()
   const sockets = new Set()
   const socketClosers = new Map()
   const pendingStartups = new Set()
   const pendingSettlements = new Set()
+  const pendingTicketOperations = new Set()
+  const pendingTicketLookups = new Set()
+  const preAuthClosers = new Map()
+  const ticketLookupRates = new Map()
+  let globalTicketLookupRate = { count: 0, resetAt: 0 }
   let settlementFailures = 0
   let draining = false
 
   function trackSettlement(promise) {
-    const operation = Promise.resolve(promise).catch(err => {
+    const operation = Promise.resolve(promise).catch(() => {
       settlementFailures += 1
-      console.error('[stt-gateway] usage settlement failed:', err?.message)
+      console.error('[stt-gateway] usage settlement failed')
     })
     pendingSettlements.add(operation)
     void operation.finally(() => pendingSettlements.delete(operation))
   }
 
-  function issueTicket(req) {
+  function trackTicketOperation(promise) {
+    const operation = Promise.resolve(promise)
+    pendingTicketOperations.add(operation)
+    operation.then(
+      () => pendingTicketOperations.delete(operation),
+      () => pendingTicketOperations.delete(operation),
+    )
+    return operation
+  }
+
+  function allowTicketLookup(req, socket) {
+    const at = now()
+    let source = String(getLookupSource(req, socket) || 'unknown').slice(0, 200)
+    if (globalTicketLookupRate.resetAt <= at) {
+      globalTicketLookupRate = { count: 0, resetAt: at + ticketLookupRateWindowMs }
+    }
+    if (globalTicketLookupRate.count >= maxTicketLookupsGlobal) return false
+    let rate = ticketLookupRates.get(source)
+    if (!rate && ticketLookupRates.size >= MAX_TICKET_RATE_SOURCES) {
+      for (const [key, value] of ticketLookupRates) {
+        if (value.resetAt <= at) ticketLookupRates.delete(key)
+      }
+      if (ticketLookupRates.size >= MAX_TICKET_RATE_SOURCES) source = 'overflow'
+      rate = ticketLookupRates.get(source)
+    }
+    if (!rate || rate.resetAt <= at) rate = { count: 0, resetAt: at + ticketLookupRateWindowMs }
+    if (rate.count >= maxTicketLookupsPerSource) return false
+    rate.count += 1
+    globalTicketLookupRate.count += 1
+    ticketLookupRates.set(source, rate)
+    return true
+  }
+
+  async function issueTicket(req) {
     if (draining) {
       const e = new Error('Managed transcription is shutting down')
       e.status = 503
@@ -192,20 +240,21 @@ export function makeManagedSttGateway({
       e.status = 503
       throw e
     }
-    for (const [ticket, record] of pendingTickets) {
-      if (record.expiresAt <= now()) pendingTickets.delete(ticket)
-    }
-    if (pendingTickets.size >= MAX_TICKETS) {
-      const e = new Error('Too many pending audio sessions')
-      e.status = 429
+    const ticket = crypto.randomBytes(32).toString('base64url')
+    const expiresAt = now() + TICKET_TTL_MS
+    const tokenHash = crypto.createHash('sha256').update(ticket).digest('hex')
+    await trackTicketOperation(
+      Promise.resolve().then(() => getStore().issueSttTicket(tokenHash, String(req.userId), expiresAt)),
+    )
+    if (draining) {
+      const e = new Error('Managed transcription is shutting down')
+      e.status = 503
       throw e
     }
-    const ticket = crypto.randomBytes(32).toString('base64url')
-    pendingTickets.set(ticket, { userId: String(req.userId), expiresAt: now() + TICKET_TTL_MS })
     return { gateway: true, gateway_ticket: ticket, expires_in: TICKET_TTL_MS / 1000 }
   }
 
-  function handleUpgrade(req, socket, head) {
+  async function handleUpgrade(req, socket, head) {
     if (draining) return rejectUpgrade(socket, 503)
     const pathname = (() => { try { return new URL(req.url, 'http://localhost').pathname } catch { return '' } })()
     if (pathname !== '/api/stt-stream') return rejectUpgrade(socket, 404)
@@ -213,9 +262,7 @@ export function makeManagedSttGateway({
 
     const parts = String(req.headers['sec-websocket-protocol'] || '').split(',').map(v => v.trim())
     const ticket = parts.length === 2 && parts[0] === PROTOCOL ? parts[1] : ''
-    const record = pendingTickets.get(ticket)
-    pendingTickets.delete(ticket) // Always single use, including expired tokens.
-    if (!record || record.expiresAt <= now()) return rejectUpgrade(socket, 401)
+    if (!/^[A-Za-z0-9_-]{43}$/.test(ticket)) return rejectUpgrade(socket, 401)
     const key = String(req.headers['sec-websocket-key'] || '')
     if (String(req.headers.upgrade || '').toLowerCase() !== 'websocket'
         || !String(req.headers.connection || '').toLowerCase().split(',').some(v => v.trim() === 'upgrade')
@@ -224,6 +271,53 @@ export function makeManagedSttGateway({
         || Buffer.from(key, 'base64').length !== 16) return rejectUpgrade(socket, 400)
     let upstreamUrl
     try { upstreamUrl = validatedListenUrl(req.url) } catch { return rejectUpgrade(socket, 400) }
+
+    if (!allowTicketLookup(req, socket)) return rejectUpgrade(socket, 429)
+    if (pendingTicketLookups.size >= maxPendingTicketLookups) return rejectUpgrade(socket, 503)
+    socket.pause()
+    // Own the socket throughout the asynchronous storage lookup, including
+    // disconnects before the normal stream lifecycle is installed.
+    let abandoned = false
+    const abandon = () => { abandoned = true }
+    socket.once('error', abandon)
+    socket.once('close', abandon)
+    preAuthClosers.set(socket, () => {
+      abandoned = true
+      rejectUpgrade(socket, 503)
+      try { socket.destroy() } catch {}
+    })
+    const tokenHash = crypto.createHash('sha256').update(ticket).digest('hex')
+    let record
+    let timer = null
+    const lookupStartedAt = now()
+    const lookup = trackTicketOperation(
+      Promise.resolve().then(() => getStore().consumeSttTicket(tokenHash, lookupStartedAt)),
+    )
+    pendingTicketLookups.add(lookup)
+    lookup.then(
+      () => pendingTicketLookups.delete(lookup),
+      () => pendingTicketLookups.delete(lookup),
+    )
+    try {
+      record = await Promise.race([
+        lookup,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('ticket lookup timeout')), ticketLookupTimeoutMs)
+          timer.unref?.()
+        }),
+      ])
+    } catch {
+      console.error('[stt-gateway] ticket consumption failed')
+      return rejectUpgrade(socket, 503)
+    } finally {
+      clearTimeout(timer)
+      preAuthClosers.delete(socket)
+      socket.removeListener('error', abandon)
+      socket.removeListener('close', abandon)
+    }
+    if (abandoned || socket.destroyed) return
+    if (!record || Number(record.expiresAt) <= now()) return rejectUpgrade(socket, 401)
+    if (draining) return rejectUpgrade(socket, 503)
 
     const userId = record.userId
     const nActive = activePerUser.get(userId) || 0
@@ -432,25 +526,31 @@ export function makeManagedSttGateway({
           const code = [1008, 4001, 4003, 4008].includes(ev.code) ? ev.code : 1012
           close(code, code === 1012 ? 'STT provider connection closed' : 'STT provider rejected the stream')
         })
-      } catch (err) {
-        console.error('[stt-gateway] session establishment failed:', err?.message)
+      } catch {
+        console.error('[stt-gateway] session establishment failed')
         close(1011, 'STT provider temporarily unavailable')
       }
     })()
     pendingStartups.add(startup)
     void startup.finally(() => pendingStartups.delete(startup))
+    socket.resume()
   }
 
   async function closeAll() {
     // Close sockets synchronously before waiting for the database. This also
     // covers connections for which the initial quota reservation is in flight.
     draining = true
-    pendingTickets.clear()
-    for (const disconnect of [...socketClosers.values()]) {
-      try { disconnect() } catch (err) {
-        console.error('[stt-gateway] socket drain failed:', err?.message)
+    for (const disconnect of [...preAuthClosers.values()]) {
+      try { disconnect() } catch {
+        console.error('[stt-gateway] pending socket drain failed')
       }
     }
+    for (const disconnect of [...socketClosers.values()]) {
+      try { disconnect() } catch {
+        console.error('[stt-gateway] socket drain failed')
+      }
+    }
+    await Promise.allSettled([...pendingTicketOperations])
     // A reservation may finish after the WebSocket has already been closed.
     // Its startup task performs the matching refund; do not close Mongo first.
     await Promise.allSettled([...pendingStartups])
