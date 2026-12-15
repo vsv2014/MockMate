@@ -49,7 +49,16 @@ class SessionStore {
     this.db.prepare('INSERT INTO sessions VALUES(?,?,?,?,?) ON CONFLICT(scope,run_id) DO UPDATE SET payload=excluded.payload,bytes=excluded.bytes').run(scope, entry.id, entry.ts, this.encrypt(entry), size)
     return { ...entry, storage: 'sqlite' }
   }
-  save(scope, entry) { this.scope(scope); return this.transaction(() => this.write(scope,entry)) }
+  save(scope, entry) {
+    this.scope(scope)
+    return this.transaction(() => {
+      if (!entry || !Object.hasOwn(entry, 'rehearsalExpectedRevision')) return this.write(scope,entry)
+      const { rehearsalExpectedRevision: expected, ...next } = entry
+      const current = this.get(scope, next.id)
+      if (!next.report?.rehearsal || (current?.report?.rehearsal?.revision ?? null) !== expected || (current && expected === null)) throw fail('stale_rehearsal')
+      return this.write(scope,next)
+    })
+  }
   replaceEvaluation(scope, runId, report, expectedTranscript) {
     this.scope(scope)
     if (typeof runId !== 'string' || !runId || !hasValidEvaluationScore(report)) throw fail('invalid_evaluation')

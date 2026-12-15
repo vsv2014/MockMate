@@ -44,6 +44,26 @@ function FeedbackHeader({ title, onAgain, actionLabel }) {
   )
 }
 
+function RehearsalScorecard({ record }) {
+  const c = record.comparison
+  const evidence = e => e ? '“' + e.quote + '”' : 'No candidate evidence'
+  return <section style={panel}>
+    <h2 style={h2}>Original requirements: before / after</h2>
+    <p>{c.beforeScore}% → {c.afterScore}% · new requirements scored separately: {c.changedScore}%</p>
+    {c.original.map(x => <div key={x.id} style={{marginBottom:14}}>
+      <strong>{x.name}: {x.before.score}/5 → {x.after.score}/5 ({x.status})</strong>
+      <p>Before: {evidence(x.before.evidence)} — {x.before.comment}</p>
+      <p>After: {evidence(x.after.evidence)} — {x.after.comment}</p>
+    </div>)}
+    <h2 style={h2}>Changed requirements</h2>
+    {c.changed.map(x => <div key={x.id}><strong>{x.name}: {x.score}/5</strong><p>{evidence(x.evidence)} — {x.comment}</p></div>)}
+    <h2 style={h2}>Remaining gaps</h2>
+    {c.remainingGaps.length ? <ul>{c.remainingGaps.map(x => <li key={x.id}>{x.name}: {x.action}</li>)}</ul> : <p>No remaining rubric gaps below 4/5.</p>}
+    <p><strong>Next exercise:</strong> {c.next.exercise}</p>
+    <CopyBtn text={JSON.stringify(record, null, 2)} label="Copy portable rehearsal JSON" />
+  </section>
+}
+
 // Pair the transcript into Question → Answer items for the timeline.
 function pairs(transcript) {
   const out = []
@@ -65,6 +85,13 @@ function pairs(transcript) {
 export default function SoloFeedback({ report, onAgain, transcript = [], allowRetry = false, retryProvider = '', onAgainLabel = 'Practice again' }) {
   const [openQ, setOpenQ] = useState(null)
   const [retryIndex, setRetryIndex] = useState(null)
+
+  if (report?.rehearsal) return (
+    <div className="mm-solo-feedback" style={{ maxWidth: 720, fontFamily: T.font }}>
+      <FeedbackHeader title="Design rehearsal feedback" onAgain={onAgain} actionLabel={onAgainLabel} />
+      {report.rehearsal.comparison ? <RehearsalScorecard record={report.rehearsal} /> : <p>{report.summary} Resume this rehearsal in the Interview Kit’s Ready Room.</p>}
+    </div>
+  )
 
   if (!report || report.error) {
     const qa = pairs(transcript)

@@ -8,6 +8,7 @@ import { inElectron, isLinux } from './lib/desktopEnvironment.js'
 import AuthGate from './auth/AuthGate'
 
 const Solo = lazy(() => import('./Solo'))
+const DesignRehearsal = lazy(() => import('./DesignRehearsal'))
 const Duo = lazy(() => import('./Duo'))
 const Jobs = lazy(() => import('./Jobs'))
 const Career = lazy(() => import('./Career'))
@@ -56,7 +57,7 @@ import {
 // Views that render in the full windowed app shell (large window + sidebar). Solo runs
 // here too — there's no interviewer watching, so it gets the roomy dashboard, not the
 // overlay. ONLY the Live companion drops to the compact always-on-top overlay.
-const SHELL_VIEWS = ['home', 'kits', 'ready-room', 'solo', 'duo', 'jobs', 'career', 'sources', 'operations', 'settings', 'account', 'history']
+const SHELL_VIEWS = ['home', 'kits', 'ready-room', 'solo', 'design-rehearsal', 'duo', 'jobs', 'career', 'sources', 'operations', 'settings', 'account', 'history']
 
 function StealthSafetyPrompt({ confirmOff, notice, onCancel, onConfirmOff }) {
   if (!confirmOff && !notice) return null
@@ -989,9 +990,16 @@ function ElectronShell({ auth }) {
         onEditKit={openKitEditor}
         onSettings={() => setView('settings')}
         onContinueLive={continueToLive}
+        onStartPractice={startPractice}
+        onDesignRehearsal={() => { if (activeKit) setView('design-rehearsal') }}
         onApplyProtection={applyReadyRoomProtection}
         isLinux={isLinux} stealth={stealth} />
     )
+    else if (view === 'design-rehearsal') {
+      content = <DesignRehearsal key={activeKit?.id || 'no-active-kit'} kit={activeKit}
+        profile={activeKit ? profileFromInterviewKit(activeKit, loadProfile()) : loadProfile()}
+        onHome={() => setView('ready-room')} />
+    }
     else if (view === 'solo') {
       const soloKit = launchKit
       const initialProfile = soloKit ? profileFromInterviewKit(soloKit, loadProfile()) : undefined

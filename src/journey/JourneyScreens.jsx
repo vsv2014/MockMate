@@ -387,7 +387,7 @@ function CheckCard({ number, title, status, statusText, children, action, tone }
 }
 
 export function ReadyRoom({
-  kit, onOpenKits, onEditKit, onSettings, onContinueLive, onApplyProtection, isLinux = false, stealth = true, previewMode = false,
+  kit, onOpenKits, onEditKit, onSettings, onContinueLive, onStartPractice, onDesignRehearsal, onApplyProtection, isLinux = false, stealth = true, previewMode = false,
 }) {
   const [service, setService] = useState({ status: 'checking', providers: [], deepgram: false, error: '' })
   const [aiTest, setAiTest] = useState({ status: 'idle', message: '' })
@@ -799,6 +799,14 @@ export function ReadyRoom({
               {allReady ? 'Continue to Live setup →' : primaryLabel || 'Complete readiness checks'}
             </Button>
           </section>
+          {(onStartPractice || onDesignRehearsal) && <section className="mm-panel" style={{ ...panelStyle, padding: 16 }}>
+            <h2>Solo practice</h2>
+            <p>Practice a standard interview or rehearse a design and adapt it to a changed requirement.</p>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {onStartPractice && <Button disabled={previewMode} onClick={onStartPractice}>Standard Solo</Button>}
+              {onDesignRehearsal && <Button disabled={previewMode} onClick={onDesignRehearsal}>Design Rehearsal</Button>}
+            </div>
+          </section>}
           <div className="mm-ready-room-checks">
               <CheckCard number="01" title="Interview context" status={contextReady ? 'passed' : 'missing'} statusText={contextReady ? 'Kit context found' : 'Needs context'} action={<Button variant="quiet" onClick={() => onEditKit?.(kit)}>{contextReady ? 'Review Kit' : 'Add role or materials'}</Button>}>
                 <div style={{ color: T.text1, fontWeight: 650, marginBottom: 6 }}>{kit.title}</div>

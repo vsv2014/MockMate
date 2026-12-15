@@ -3,6 +3,7 @@ import { activeAccountScope, getScopedItem, setScopedItem, removeScopedItem } fr
 import { sqliteEnabled, sqliteRequest, ensureLegacyImport } from './lib/desktopSessionStore.js'
 import { readScopedArrayWithRecovery } from './lib/storageRecovery'
 import { hasValidEvaluationScore, isSavedEvaluationEligible, matchesExpectedTranscript, withScoredEvaluation } from '../shared/savedEvaluation.js'
+import { getScenario } from '../shared/rehearsal/scenarios.js'
 
 const KEY = 'mm-sessions'
 const CORRUPT_HISTORY_BACKUP_KEY = 'mm-sessions-corrupt-backup-v1'
@@ -86,10 +87,11 @@ function newSessionId(ts) {
   return `s_${ts}_${Math.random().toString(36).slice(2, 10)}`
 }
 
-export function saveSession({ report, transcript = [], config = {}, profile = {}, note, runId, captureStatus, evaluationStatus, sink, previousEntry } = {}) {
+export function saveSession({ report, transcript = [], config = {}, profile = {}, note, runId, captureStatus, evaluationStatus, sink, previousEntry, rehearsalExpectedRevision } = {}) {
   if (!report) return null
   try {
     const previous = sink ? previousEntry : runId ? loadSessions().find(row => row.id === runId) : null
+    if (rehearsalExpectedRevision !== undefined && (!report.rehearsal || (previous?.report?.rehearsal?.revision ?? null) !== rehearsalExpectedRevision || (previous && rehearsalExpectedRevision === null))) return null
     const ts = previous?.ts || Date.now(); const isError = !!report.error; const setup = config.interviewSetup || config
     const company = setup.targetCompany || profile.targetCompany || ''
     const role = setup.targetRole || config.domainLabel || profile.targetRole || ''
@@ -132,7 +134,7 @@ export function saveSession({ report, transcript = [], config = {}, profile = {}
       verdict: report.verdict || (isError ? 'Evaluation failed' : null), report, transcript,
       note: note || (isError ? 'evaluate_error' : undefined),
     }
-    if (sink) return sink(entry)
+    if (sink) return sink(rehearsalExpectedRevision === undefined ? entry : { ...entry, rehearsalExpectedRevision })
     const next = [entry, ...loadSessions().filter(row => row.id !== entry.id)].slice(0, MAX_SESSIONS)
     for (let keep = next.length; keep >= 1; keep--) {
       try {
@@ -160,6 +162,18 @@ export function feedbackToText(report) {
   if (!report) return ''
   if (report.error) return `Evaluation failed: ${report.error}`
   const L = []
+  if (report.rehearsal) {
+    const r = report.rehearsal
+    const scenario = getScenario(r.scenarioId)
+    L.push('Design rehearsal — ' + (scenario?.title || r.scenarioId), 'Contract ' + r.contractVersion + ' / rubric ' + r.rubricVersion, '', 'Initial answer:', r.initial, '', 'Changed requirement:', scenario?.change.text || r.changeId, '', 'Revised answer:', r.revised)
+    if (r.comparison) {
+      L.push('', 'Before / after original requirements:')
+      for (const x of r.comparison.original) L.push(x.name + ': ' + x.before.score + '/5 → ' + x.after.score + '/5 (' + x.status + '); before: ' + (x.before.evidence?.quote || 'No evidence') + '; after: ' + (x.after.evidence?.quote || 'No evidence') + '; ' + x.after.comment)
+      L.push('', 'New requirements:')
+      for (const x of r.comparison.changed) L.push(x.name + ': ' + x.score + '/5; ' + (x.evidence?.quote || 'No evidence') + '; ' + x.comment)
+      L.push('', 'Next exercise: ' + r.comparison.next.exercise)
+    }
+  }
   if (report.overallScore != null) {
     const outOf10 = (Math.max(0, Math.min(100, report.overallScore)) / 10).toFixed(1)
     L.push(`Overall: ${outOf10}/10${report.verdict ? `  —  ${report.verdict}` : ''}`)
