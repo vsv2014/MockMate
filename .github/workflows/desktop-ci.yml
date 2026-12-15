@@ -71,6 +71,29 @@ jobs:
           grep -Fxq '/api/_lib/core.js' /tmp/mockmate-asar.txt
       - name: Smoke packaged Mongo-mode routes
         run: node scripts/packaged-mongo-routes-smoke.mjs release/linux-unpacked/mockmate release/linux-unpacked/resources/app.asar
+      # The disposable Ubuntu runner restricts unprivileged user namespaces.
+      # Configure only the pinned Electron distribution's sandbox helper for
+      # this preflight, after packaging; never disable Chromium sandboxing.
+      - name: Verify installed Linux runtime (Doctor, sandbox enabled)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(id -u)" -ne 0
+          ./node_modules/.bin/install-electron
+          helper="$PWD/node_modules/electron/dist/chrome-sandbox"
+          test -f "$helper"
+          test ! -L "$helper"
+          runner_uid="$(id -u)"
+          runner_gid="$(id -g)"
+          cleanup() {
+            sudo chmod 0755 -- "$helper"
+            sudo chown "$runner_uid:$runner_gid" -- "$helper"
+          }
+          trap cleanup EXIT
+          sudo chown root:root -- "$helper"
+          sudo chmod 4755 -- "$helper"
+          test "$(stat -c '%u:%g:%a' "$helper")" = '0:0:4755'
+          xvfb-run -a npm run doctor
 
   # Windows validates both the runtime directory and the NSIS package we actually ship.
   # The unpacked executable is launched and both local services are probed so ASAR,
