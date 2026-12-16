@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — after the December 3 Windows preview
+
+- Managed speech: shared single-use STT ticket ownership and lifecycle hardening ([#179](https://github.com/vsv2014/MockMate/pull/179)); crash reconciliation and hosted multi-instance acceptance remain open.
+- Connectors: pinned Composio compatibility fixture and offline concurrency, deterministic preview, reviewed retrieval and Solo Kit-context regressions ([#178](https://github.com/vsv2014/MockMate/pull/178), [#180](https://github.com/vsv2014/MockMate/pull/180), [#182](https://github.com/vsv2014/MockMate/pull/182), [#183](https://github.com/vsv2014/MockMate/pull/183), [#184](https://github.com/vsv2014/MockMate/pull/184)). Fixtures are not native OAuth certification.
+- Structured LLD design rehearsal in Interview Kits / Ready Room, versioned scenarios, clarification, changed requirements, independent grades, drafts, history, retry and export ([#185](https://github.com/vsv2014/MockMate/pull/185)). Linux and Windows Desktop CI [49581152280](https://github.com/vsv2014/MockMate/actions/runs/49581152280) passed on PR head `b46abd8c`; live-model quality and device acceptance remain open.
+- Refresh public website, account download links and documentation. Add release metadata and offline consistency checks.
+
+These changes are not present in the December 3 installer. No new installer is published by this documentation change.
+
 ## v1.7.0 — 2026-12-03 (unsigned Windows preview candidate)
 
 - Integrates the reviewed desktop reliability candidate from [PR #176](https://github.com/vsv2014/MockMate/pull/176), including Live generation/session fencing, screenshot queue and pending-analysis handling, audio lifecycle guards, provider readiness and bounded routing, Solo retry/history consistency, ARCH evidence operations, account-scoped diagnostics, connector approval/sync replay protection, and renderer/UI decomposition.
@@ -9,7 +18,7 @@
 
 [Release notes](docs/RELEASE_NOTES_v1.7.0.md) · [Desktop CI run](https://github.com/vsv2014/MockMate/actions/runs/47038552206)
 
-## Changes after the published Windows preview
+## Historical December 2 pre-preview review
 
 On December 2, 2026, `main` was at `68869c6` and the most recent published preview was built from `c705c0d`. Changes on `main` since that preview include same-question Solo retries and grounded feedback, opt-in OpenRouter Free Models, terminal Live SSE handling, bounded model retries and vision repair, and Google OAuth-denial handling. [Compare the preview to `main`](https://github.com/vsv2014/MockMate/compare/c705c0d...68869c6)
 

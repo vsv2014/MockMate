@@ -4,6 +4,12 @@
 
 The validation record lists the published Windows preview and its assets, the latest source revision checked, the local candidate, and the physical acceptance still required. Use the release checklist for the artifact being considered. [Validation status](evidence/VALIDATION_STATUS.md) · [Release checklist](RELEASE_CHECKLIST.md)
 
+The public download target is the explicit [v1.7.0 unsigned Windows x64 preview](https://github.com/vsv2014/MockMate/releases/tag/v1.7.0), published December 3. GitHub's generic `releases/latest` endpoint can omit prereleases or resolve to an assetless release; do not use it as a download button. macOS and Linux package targets are not current publicly downloadable installers.
+
+### Public release metadata contract
+
+`public/product-release.json` records the published tag, date, exact commit, installer name/URL, checksum URL and hash, channel, platform availability and source-only feature boundary. After authorized publication, verify actual release assets and update this record together with the static landing page, dashboard and README. Run `node scripts/verify-public-release.mjs` (also called by `verify:vite-output`). Do not change the public version merely because the source manifest changes. Preserve earlier evidence.
+
 ## Choose the distribution path
 
 | Intended use | Workflow and trigger | Output |

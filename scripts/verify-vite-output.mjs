@@ -1,3 +1,4 @@
+import './verify-public-release.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,6 +13,9 @@ function assert(condition, message) {
 
 assert(fs.existsSync(path.join(dist, 'index.html')), 'dist/index.html missing')
 assert(fs.existsSync(path.join(dist, 'landing.html')), 'public landing.html was not copied to dist')
+for (const name of ['landing.html', 'dashboard.html', 'product-release.json', 'media/mockmate-video-captions.vtt']) {
+  assert(fs.readFileSync(path.join(dist, name)).equals(fs.readFileSync(path.join(root, 'public', name))), `Public output drift: ${name}`)
+}
 assert(fs.existsSync(path.join(dist, 'media', 'card-solo-practice.png')), 'Solo landing media missing from dist')
 assert(fs.existsSync(path.join(dist, 'media', 'card-live-mode.png')), 'Live landing media missing from dist')
 assert(!fs.existsSync(path.join(dist, 'marketing')), 'marketing source directory must not be deployed through Vite public output')

@@ -1,5 +1,12 @@
 # Validation status
 
+## December 17, 2026 source/release reconciliation
+
+- Source baseline inspected: `de091a7176861cc2ce13046420b16654f4429372`, merge of [PR #185](https://github.com/vsv2014/MockMate/pull/185). PR head `b46abd8c0d8080808f1449854ad64eac661e822c` passed [Desktop CI 49581152280](https://github.com/vsv2014/MockMate/actions/runs/49581152280): Linux `verify-desktop` and Windows `windows-tests` both report success. This is exact PR-head evidence, not a new release or test claim for subsequent commits.
+- The preceding head `1d21d7209d620423f4fb338c21fa101b9246de3e` has separate [CI 49579436628](https://github.com/vsv2014/MockMate/actions/runs/49579436628) evidence. Do not transfer its test counts to the later head without checking logs.
+- GitHub release records confirm `v1.7.0` is the latest published preview; its EXE, notice and checksums are listed. The generic stable Latest endpoint returned `v1.6.0` with no assets at inspection. Production Vercel deployment metadata pointed to `de091a717`; this verifies deployed source provenance, not visual or functional acceptance.
+- Design rehearsal and post-preview STT/connector changes are source-only. The unsigned installer predates them. Real-provider, native capture, signing, install/update/rollback and hosted acceptance remain separate gates.
+
 ## December 3, 2026 v1.7.0 unsigned preview
 
 [PR #176](https://github.com/vsv2014/MockMate/pull/176) merged as `3bbf740e5020900187a08607b0d2906ce5ac2f5b` after exact-head [Desktop CI run 47038552206](https://github.com/vsv2014/MockMate/actions/runs/47038552206) passed Linux and Windows jobs. The run covered dependency audits, 1,635 tests, API smoke, production output, packaged Linux entry points/Mongo routes, a Windows validation installer, packaged Windows runtime/Mongo smoke and artifact verification. The Windows-only CRLF failure was reproduced as 13 failed/25 passed before the harness normalization; patched CRLF and neighboring LF fixtures both passed 38/38.

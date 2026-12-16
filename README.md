@@ -1,10 +1,18 @@
 # MockMate
 
-MockMate is a desktop-first AI interview preparation and coaching app. Create an Interview Kit for a role, practice in Solo, review saved feedback, and use Live transcription and guidance in sessions where assistance is permitted. An Expo companion is in private beta.
+**Prepare with context. Improve with evidence.**
+
+MockMate is a desktop-first AI workspace for interview preparation, practice, session review and career tools. Organize a role-specific Interview Kit, rehearse with grounded questions, review feedback on your actual answers, and use Live transcription and guidance only in sessions that permit it.
+
+[Official website](https://mock-mate-theta-nine.vercel.app/landing.html) · [Documentation](docs/README.md) · [Release evidence](docs/evidence/VALIDATION_STATUS.md) · [Report an issue](https://github.com/vsv2014/MockMate/issues)
 
 ## Get MockMate
 
-The desktop source version is **1.7.0**. The latest published Windows preview is the unsigned **`v1.7.0`** prerelease, built from `e411dcf`. It uses an isolated app identity and user-data directory, requires your own provider keys, and upgrades by manual download. Its installer SHA-256 is `f49c50d8ce84dc23e74bfd14593691b912a22b9cdb38a629d2042dd3ef97c5aa`; verify the download against the release's `SHA256SUMS.txt`. [Windows preview](https://github.com/vsv2014/MockMate/releases/tag/v1.7.0) · [Release channels](docs/RELEASE.md)
+<!-- product-release:start -->
+**[Download the v1.7.0 Windows preview](https://github.com/vsv2014/MockMate/releases/tag/v1.7.0)** · [Installer](https://github.com/vsv2014/MockMate/releases/download/v1.7.0/MockMate-Personal-Preview-1.7.0-UNSIGNED.exe) · [SHA-256 checksums](https://github.com/vsv2014/MockMate/releases/download/v1.7.0/SHA256SUMS.txt)
+
+Published 2026-12-03 from `e411dcf`. This is an unsigned, isolated Windows x64 prerelease, BYOK-only and manually updated. Windows SmartScreen may warn or block it. Verify the checksum before installing. There is no current public macOS or Linux installer. The source manifest version is 1.7.0; changes merged after this preview are not included in its installer.
+<!-- product-release:end -->
 
 GitHub Releases lists published builds. The validation record tracks which functions have been checked on each exact build, including outstanding Windows and macOS installer, audio, capture, and update tests. [All releases](https://github.com/vsv2014/MockMate/releases) · [Validation record](docs/evidence/VALIDATION_STATUS.md)
 
@@ -16,7 +24,20 @@ GitHub Releases lists published builds. The validation record tracks which funct
 - **Review source material.** Import selected local documents and reviewed material from supported desktop connectors. Document selection controls which material is used for retrieval. Packaged OAuth and keyring acceptance is tracked separately. [Connector guide](docs/TRACK_B_CONNECTED_ACCOUNTS_OAUTH.md) · [PR review](docs/PR_REVIEW_SEQUENCE_2026-12-02.md)
 - **Prepare application materials.** Resume Studio supports role-specific edits and PDF, text, and LaTeX export. Jobs can pass a role description to an interview Kit or practice session. Referral drafts are available to copy.
 
-The mobile beta supports hosted account flows, text practice, selected documents, and microphone uploads. See the mobile runbook for the setup and device acceptance still required. [Mobile beta](docs/MOBILE_BETA.md)
+**Availability matters:**
+
+| Capability | Status |
+| --- | --- |
+| Interview Kits, Solo, Live, local History, Resume Studio, Jobs and selected documents | Included in the Windows preview; physical device checks still open |
+| Structured low-level design rehearsal | Merged into source after the published preview ([PR #185](https://github.com/vsv2014/MockMate/pull/185)); not included in the December 3 installer |
+| Managed AI and connected accounts | Configuration, authorization and native/hosted verification dependent; the public preview is BYOK-only |
+| Mobile companion | Private beta; no general store release |
+
+See the [mobile runbook](docs/MOBILE_BETA.md) and [validation status](docs/evidence/VALIDATION_STATUS.md). Do not use CI success as proof of physical-device acceptance.
+
+## Privacy and responsible use
+
+Use authorized capture and comply with meeting and assessment rules. Desktop session history is local and account-scoped by default; AI and transcription requests can still transmit selected inputs to configured providers. Never assume that recording or assistance is permitted. See [security](SECURITY.md) and [architecture](docs/ARCHITECTURE.md).
 
 ## Run from source
 
