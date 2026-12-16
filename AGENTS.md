@@ -43,6 +43,10 @@ authorization for that action or workflow.
 - Treat Linux Electron tests as local evidence, not Windows/macOS certification.
 - Keep PRs draft while required physical or hosted release gates remain unverified.
 
+## Public product consistency
+
+When changing published releases or public availability claims, update `public/product-release.json`, `public/landing.html`, `public/dashboard.html`, `README.md` and the owning guide together. Run `node scripts/verify-public-release.mjs` and normal build/output checks. Do not promote source-only or private features as released; preserve dated evidence. Public copy must not imply guaranteed invisibility or unauthorized interview assistance.
+
 ## Repository boundaries
 
 - `api/`: provider routing, model compatibility, streaming, vision, and serverless APIs.

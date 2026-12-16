@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "sourceVersion": "1.7.0",
+  "published": {
+    "tag": "v1.7.0",
+    "date": "2026-12-03",
+    "channel": "unsigned Windows x64 preview",
+    "url": "https://github.com/vsv2014/MockMate/releases/tag/v1.7.0",
+    "installer": "https://github.com/vsv2014/MockMate/releases/download/v1.7.0/MockMate-Personal-Preview-1.7.0-UNSIGNED.exe",
+    "asset": "MockMate-Personal-Preview-1.7.0-UNSIGNED.exe",
+    "checksum": "https://github.com/vsv2014/MockMate/releases/download/v1.7.0/SHA256SUMS.txt",
+    "sha256": "f49c50d8ce84dc23e74bfd14593691b912a22b9cdb38a629d2042dd3ef97c5aa",
+    "commit": "e411dcff790cf2c86e76e934598b4b61b571c14b",
+    "manualUpdate": true,
+    "byokOnly": true
+  },
+  "platforms": {
+    "windows": "preview",
+    "macos": "source-only",
+    "linux": "source-only"
+  },
+  "sourceFeatures": {
+    "designRehearsal": {
+      "availability": "source-only",
+      "pr": 185,
+      "ci": 49581152280
+    },
+    "mobile": {
+      "availability": "private-beta"
+    },
+    "managed": {
+      "availability": "configuration-dependent"
+    }
+  }
+}

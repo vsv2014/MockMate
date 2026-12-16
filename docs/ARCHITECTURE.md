@@ -2,7 +2,7 @@
 
 ## 1. System shape
 
-MockMate is desktop-first with a private-beta mobile client. This map describes the v1.7.0 source. GitHub `main`, the published Windows preview and the pending unsigned public preview have separate commits and evidence. [Validation status](evidence/VALIDATION_STATUS.md) · [PR review](PR_REVIEW_SEQUENCE_2026-12-02.md) · [Roadmap](ROADMAP.md)
+MockMate is desktop-first with a private-beta mobile client. This map includes source changes through merged PR #185 (December 15, 2026). GitHub `main` and the December 3 v1.7.0 unsigned Windows preview have separate commits and evidence; the preview does not contain later source features. [Validation status](evidence/VALIDATION_STATUS.md) · [PR review](PR_REVIEW_SEQUENCE_2026-12-02.md) · [Roadmap](ROADMAP.md)
 
 - **Desktop:** Electron + React/Vite, with Solo, Live overlay/teleprompter, Resume Studio, Jobs, Documents/RAG, Career and Duo surfaces.
 - **Local backend:** `server.js` serves the desktop UI and BYOK API, normally at port 3002. The packaged desktop also starts a separate local account service at port 4000. Electron utility processes run both packaged services.
@@ -67,7 +67,7 @@ Windows/macOS use Electron content protection where supported. This is a partial
 
 The desktop manifest declares Windows x64 NSIS, macOS x64 and arm64 DMG/ZIP, and Linux x64 AppImage targets. Published artifacts and platform acceptance are tracked by their exact build. [Release channels](RELEASE.md) · [Platform evidence](evidence/VALIDATION_STATUS.md)
 
-In the local audit candidate, Electron accepts screenshot actions only from the trusted main frame during a visible Live run. Native shortcuts register for that run and release on exit. Each result carries the issuing run and generation. Ending, hiding, changing the account or replacing the renderer invalidates native results that have yet to be published. An unavailable selected display requires another selection. Windows and macOS native verification is pending.
+In the implemented Live capture path, Electron accepts screenshot actions only from the trusted main frame during a visible Live run. Native shortcuts register for that run and release on exit. Each result carries the issuing run and generation. Ending, hiding, changing the account or replacing the renderer invalidates native results that have yet to be published. An unavailable selected display requires another selection. Windows and macOS native verification is pending.
 
 ### Interview preparation screens and Kit context
 
@@ -76,6 +76,12 @@ The desktop shell includes Home, Interview Kits, and Ready Room. Interview Kits 
 ### Session storage and isolation
 
 Desktop History defaults to an account-scoped SQLite worker. The main process wraps the encryption key with Electron safeStorage. Session and turn payloads are encrypted. Indexed metadata includes account scope, IDs and timestamps. The browser and explicit legacy override use scoped localStorage. Import receipts and backup rules are recorded in the storage contract. [SQLite storage](DESKTOP_SQLITE_PILOT.md) · [Session contract](SESSION_CONTRACT_v1.md)
+
+### Structured design rehearsal (source-only after December 3 preview)
+
+`src/DesignRehearsal.jsx` uses the selected Interview Kit and account-scoped History adapter. `shared/rehearsal/scenarios.js` defines versioned scenarios and `shared/rehearsal/engine.js` defines transitions, validated evidence and scorecards. `api/_lib/rehearsal.js` handles provider-backed grading through the existing route/metering boundaries. Original, revised and changed-requirement grades have distinct purposes; candidate-visible clarifications must not be mixed with assessor-only assumptions. Drafts, retry, history and export use existing persistence. [Merged PR #185](https://github.com/vsv2014/MockMate/pull/185) · [Exact-head CI](https://github.com/vsv2014/MockMate/actions/runs/49581152280).
+
+CI is not a real-model quality benchmark or device acceptance result. Remaining lifecycle, timeout, provider-attempt and partial-grade recovery checks belong to the roadmap.
 
 ## 3. Live interview pipeline
 

@@ -1,0 +1,34 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const read = file => fs.readFileSync(path.join(root, file), 'utf8')
+function verify(ok, message) { if (!ok) throw new Error('Public release consistency: ' + message) }
+const p = JSON.parse(read('public/product-release.json'))
+const pkg = JSON.parse(read('package.json'))
+const r = p.published
+const prefix = 'https://github.com/vsv2014/MockMate/releases/'
+verify(p.schemaVersion === 1 && p.sourceVersion === pkg.version, 'source version drift')
+verify(/^v\d+\.\d+\.\d+(?:[-.][\w.-]+)?$/.test(r.tag), 'invalid release tag')
+verify(/^\d{4}-\d{2}-\d{2}$/.test(r.date), 'invalid release date')
+verify(/^[a-f0-9]{40}$/.test(r.commit) && /^[a-f0-9]{64}$/.test(r.sha256), 'missing release provenance')
+verify(r.url === prefix + 'tag/' + r.tag, 'release URL drift')
+verify(r.installer === prefix + 'download/' + r.tag + '/' + r.asset && r.checksum === prefix + 'download/' + r.tag + '/SHA256SUMS.txt', 'asset URL drift')
+const landing = read('public/landing.html')
+const dashboard = read('public/dashboard.html')
+const readme = read('README.md')
+for (const [name, content] of [['landing', landing], ['dashboard', dashboard], ['README', readme]]) {
+  verify(content.includes(r.tag) && content.includes(r.url), name + ' missing current release')
+  verify(!content.includes(prefix + 'latest'), name + ' uses generic Latest download')
+  verify(/unsigned/i.test(content) && /BYOK/i.test(content) && /manual/i.test(content), name + ' missing preview limitations')
+}
+for (const id of ['nav-download', 'hero-download', 'cta-download', 'mobile-download']) {
+  const link = [...landing.matchAll(/<a\b[^>]*>/g)].map(m => m[0]).find(a => a.includes('id="' + id + '"'))
+  verify(link?.includes('href="' + r.url + '"'), id + ' is not using the verified release')
+}
+verify(dashboard.includes(r.checksum) && readme.includes(r.installer) && readme.includes(r.checksum), 'checksum or installer link missing')
+verify(landing.includes('NEW IN SOURCE · NOT IN THE PUBLISHED INSTALLER') && p.sourceFeatures.designRehearsal.availability === 'source-only' && readme.includes('not included in the December 3 installer'), 'source-only feature disclosure missing')
+verify(landing.includes('No current public macOS or Linux installer') && dashboard.includes('no current public installer'), 'platform availability missing')
+verify(landing.includes('src="/media/mockmate-video-captions.vtt"') && read('public/media/mockmate-video-captions.vtt').startsWith('WEBVTT'), 'native caption format missing')
+for (const id of ['nav-signin','nav-user','au-overlay','li-submit','su-submit','menu-account','theme-toggle']) verify(landing.includes('id="' + id + '"'), 'landing auth or theme control missing: ' + id)
+console.log('Public release consistency verified against ' + r.tag + ' (offline metadata; not live asset verification).')

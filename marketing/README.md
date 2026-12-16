@@ -1,6 +1,6 @@
 # MockMate marketing
 
-Website-first campaign copy and publishing notes for MockMate.
+Website-first campaign copy and publishing notes for MockMate. Current positioning: desktop-first interview preparation, structured practice, session review and career intelligence. Distinguish published installer features from newer source-only features. Existing campaign art and narrated walkthrough are earlier illustrative assets, not current product screenshots or testimonials. Capture new verified media only from a clean consented/synthetic test workspace. Check [`public/product-release.json`](../public/product-release.json) before publication.
 
 Public landing page:
 

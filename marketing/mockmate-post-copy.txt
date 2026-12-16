@@ -1,11 +1,11 @@
 MOCKMATE PROMO — WEBSITE-FIRST POST COPY
 
-Hook: The follow-up question is where your story gets stronger.
+Hook: Prepare with context. Improve with evidence.
 
 Caption:
 Sometimes the real interview question comes after your first answer: “What did you try next?”
 
-MockMate Solo Practice helps you rehearse that moment with questions tailored to your role, realistic follow-ups, and feedback based on what you actually said. Practice your own stories, see what to improve, and try again.
+MockMate brings role-specific Interview Kits, Solo Practice, saved feedback, Resume Studio and selected document context into one desktop-first workspace. Practice your own stories, review what to improve and try again. Live is for explicitly permitted sessions only. The current public download is an unsigned Windows preview requiring your own supported provider keys; newer source features are tracked separately.
 
 Explore MockMate and see the current download options on the official website:
 https://mock-mate-theta-nine.vercel.app/landing.html

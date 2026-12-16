@@ -1,5 +1,7 @@
 # MockMate documentation
 
+**Current source baseline:** after PR #185 (December 15, 2026). **Published installer:** v1.7.0 unsigned Windows preview (December 3). Read [release information](RELEASE.md) and [validation status](evidence/VALIDATION_STATUS.md) before making availability or readiness claims. Dated reviews preserve original status and do not supersede current guides.
+
 ## Start here
 
 | What you need | Where to look |
@@ -7,7 +9,7 @@
 | Install or explore the app | [Project README](../README.md) |
 | Set up a development checkout | [Developer onboarding](../ONBOARDING.md) · [Agent workflow](../AGENTS.md) |
 | Find the code that owns a behavior | [Architecture and code ownership](ARCHITECTURE.md) |
-| Decide what to work on next | [Roadmap](ROADMAP.md) · [Current PR review sequence](PR_REVIEW_SEQUENCE_2026-12-02.md) |
+| Decide what to work on next | [Roadmap](ROADMAP.md) · [Unreleased changes](../CHANGELOG.md) |
 | Check what shipped or passed verification | [Changelog](../CHANGELOG.md) · [Validation status](evidence/VALIDATION_STATUS.md) · [GitHub releases](https://github.com/vsv2014/MockMate/releases) |
 
 ## Current guides
@@ -20,8 +22,7 @@
 | Diagnostics and evaluation | [Diagnostics and log export](DIAGNOSTICS.md) · [Session metrics](SESSION_METRICS.md) · [Evaluation protocol](EVALS.md) · [Harness](../evals/README.md) · [Models](../evals/models/README.md) · [Voice](../evals/voice/README.md) · [Promptfoo](../evals/promptfoo/README.md) · [Rubric](../evals/rubric.md) |
 | Desktop UI and data | [Readable UI](READABLE_DESKTOP_UI.md) · [SQLite storage](DESKTOP_SQLITE_PILOT.md) |
 | Connectors and professional evidence | [Native account connection and sync](TRACK_B_CONNECTED_ACCOUNTS_OAUTH.md) · [ARCH design and acceptance](PROFESSIONAL_MODEL.md) |
-| Latest signup, model lifecycle and ARCH audit | [User journeys, verified fixes and remaining acceptance](JOURNEY_ARCH_MODEL_AUDIT_2026-12-03.md) |
-| Artemis capabilities and a MockMate pilot | [Artemis and ARCH comparison](ARTEMIS_ARCH_COMPARISON_2026-12-03.md) |
+| Structured design rehearsal | [Implementation ownership](ARCHITECTURE.md#structured-design-rehearsal-source-only-after-december-3-preview) · [Merged PR #185](https://github.com/vsv2014/MockMate/pull/185) · [Pending acceptance](ROADMAP.md) |
 | Mobile | [Private-beta setup and device gates](MOBILE_BETA.md) |
 | Media and automation | [Marketing assets](../marketing/README.md) · [Agent runner](ECC_AGENT_RUNNER.md) · [PR template](../.github/PULL_REQUEST_TEMPLATE.md) |
 
@@ -46,6 +47,7 @@ The documents below preserve release notes, assumptions, and implementation evid
 <details>
 <summary>Engineering reviews and migration records</summary>
 
+- Dated [December 5 architecture/remediation record](ARCHITECTURE_DECISION_REMEDIATION_2026-12-05.md), [December 2 PR review sequence](PR_REVIEW_SEQUENCE_2026-12-02.md), [December 3 journey audit](JOURNEY_ARCH_MODEL_AUDIT_2026-12-03.md), and [December 3 conceptual comparison](ARTEMIS_ARCH_COMPARISON_2026-12-03.md). These are historical/research records, not the current release checklist.
 - December 2 [desktop overlay review](DESKTOP_OVERLAY_REVIEW_2026-12-02.md) and [lifecycle bug hunt](LIFECYCLE_BUG_HUNT_2026-12-02.md).
 - [Model and audio review](MODEL_AND_AUDIO_REVIEW.md), [answer pipeline review](ANSWER_PIPELINE_REVIEW.md), [ARCH quality pass](ARCH_INTERVIEW_QUALITY.md), and [diagram language review](DIAGRAM_LANGUAGE_UX.md).
 - [v1.5.2 blast radius](BLAST_RADIUS_REVIEW.md), [historical debris audit](../DEBRIS_AUDIT.md), [v1.6.6 cleanup](CLEANUP_EXECUTION_v1.6.6.md), [October dependency audit](DEPENDENCY_AUDIT_2026-10.md), [modernization reviews](MODERNIZATION_REVIEWS.md), and [Vitest 5 migration](VITEST5_MIGRATION.md).
@@ -63,4 +65,4 @@ The documents below preserve release notes, assumptions, and implementation evid
 
 ## Keep this index current
 
-Update the owning guide when behavior or setup changes. Put open work in the roadmap and test results in exact-revision evidence. Preserve release paths consumed by workflows or existing links. Keep raw interviews, credentials, screenshots, and customer data out of the repository.
+Update the owning guide when behavior or setup changes. Keep [`public/product-release.json`](../public/product-release.json) synchronized with the website, dashboard and README; run `node scripts/verify-public-release.mjs` before review. Distinguish published, source-only, private beta and proposed features. Do not rewrite dated test results. Put open work in the roadmap and test results in exact-revision evidence. Preserve release paths consumed by workflows or existing links. Keep raw interviews, credentials, screenshots, and customer data out of the repository.

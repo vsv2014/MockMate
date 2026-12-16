@@ -1,5 +1,7 @@
 # Architecture decision and remediation record — 2026-12-05
 
+> Historical decision record. The original candidate status and evidence below are retained. The ticket-ownership work subsequently merged in [PR #179](https://github.com/vsv2014/MockMate/pull/179). Consult [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md) and [Validation status](evidence/VALIDATION_STATUS.md) for current delivery and acceptance.
+
 Status: candidate implementation for review. Base: `main@e411dcff790cf2c86e76e934598b4b61b571c14b`. The only open pull request at selection time was draft [#178](https://github.com/vsv2014/MockMate/pull/178), a development-only Composio compatibility fixture; it does not overlap this change.
 
 This is the single decision/remediation record for the first consolidation phase. It separates source verification from hosted, provider and packaged-runtime evidence.
