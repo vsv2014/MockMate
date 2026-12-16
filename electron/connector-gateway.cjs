@@ -338,6 +338,11 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
       let u
       try { u = new URL(req.url, 'http://127.0.0.1') } catch { res.writeHead(400); res.end('Invalid request'); return }
       if (u.pathname !== '/oauth/callback') { res.writeHead(404); res.end('Not found'); return }
+      if (req.method !== 'GET') {
+        res.writeHead(405, { Allow: 'GET', 'Cache-Control': 'no-store' })
+        res.end('Method not allowed')
+        return
+      }
       const code = u.searchParams.get('code')
       const returnedState = u.searchParams.get('state') || ''
       // timingSafeEqual requires equal byte lengths, not JavaScript string
