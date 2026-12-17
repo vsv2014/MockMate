@@ -38,7 +38,14 @@ jobs:
       - run: npm ci
       - run: npm --prefix backend ci
       - run: npm --prefix mobile ci
+      - name: Fail on any mobile dependency advisory
+        run: npm --prefix mobile audit --audit-level=low
       - run: npm run mobile:verify
+      - name: Export iOS and Android JavaScript bundles
+        working-directory: mobile
+        run: |
+          EXPO_OFFLINE=1 npx expo export --platform ios --output-dir /tmp/mockmate-mobile-ios-export
+          EXPO_OFFLINE=1 npx expo export --platform android --output-dir /tmp/mockmate-mobile-android-export
       - run: npm test
       - run: npm run smoke:api
       - run: npm run build

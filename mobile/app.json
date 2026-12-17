@@ -10,7 +10,7 @@
       "supportsTablet": true,
       "bundleIdentifier": "com.mockmate.mobile",
       "infoPlist": {
-        "NSMicrophoneUsageDescription": "MockMate uses your microphone only when you start a voice practice or companion session."
+        "NSMicrophoneUsageDescription": "MockMate accesses your microphone only after you tap Record. Stopped clips stay on this device unless you tap Transcribe to upload them."
       }
     },
     "android": {
@@ -24,7 +24,7 @@
       [
         "expo-audio",
         {
-          "microphonePermission": "Allow MockMate to record your answer or a question only when you tap Record."
+          "microphonePermission": "Allow MockMate to record your answer or a question only when you tap Record. Clips stay on this device unless you tap Transcribe to upload them."
         }
       ],
       "expo-document-picker"

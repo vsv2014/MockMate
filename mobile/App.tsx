@@ -19,6 +19,8 @@ import {
 import { ApiError, api, apiConfigured, setUnauthorizedHandler, type Account, type SyncedSession } from './src/api'
 import { DocumentSetup } from './src/components/DocumentSetup'
 import { InterviewSession } from './src/components/InterviewSession'
+import { LocalRecordingLibrary } from './src/components/LocalRecordingLibrary'
+import { localRecordingStore } from './src/domain/localRecordings.native'
 import {
   PLAYBOOK_LIMIT,
   RESPONSE_STYLES,
@@ -307,17 +309,26 @@ function AccountScreen({ account, onRefresh, onSignedOut }: { account: Account |
       <Metric label="AI responses" value={`${account?.usage?.llmCalls || 0}${account?.limits?.llmCalls == null ? '' : ` / ${account.limits.llmCalls}`}`} />
       <Metric label="Transcription" value={`${Math.round(seconds / 60)} min${cap == null ? '' : ` / ${Math.round(cap / 60)} min`}`} />
     </View>
+    {account?.user.id && <LocalRecordingLibrary ownerId={account.user.id} language={account.user.language} />}
     <PrimaryButton variant="secondary" label="Refresh account" onPress={async () => { setBusy(true); try { await onRefresh() } finally { setBusy(false) } }} busy={busy} />
     <PrimaryButton variant="danger" label="Sign out" onPress={async () => { setBusy(true); try { await api.logout(); onSignedOut() } finally { setBusy(false) } }} />
     <Pressable accessibilityRole="button" onPress={() => Alert.alert(
       'Permanently delete account?',
-      'Your account, hosted documents and session history will be deleted. This cannot be undone.',
+      'Your account, hosted documents, session history, and this account’s recordings in MockMate local storage will be deleted. Any OS-level backup copy is controlled by your device settings. This cannot be undone.',
       [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Delete account', style: 'destructive', onPress: async () => {
           setBusy(true)
-          try { await api.deleteAccount(); onSignedOut() }
-          catch (error) { Alert.alert('Could not delete account', error instanceof Error ? error.message : 'Please try again.') }
+          try {
+            await api.deleteAccount()
+            let localRecordingsRemoved = true
+            if (account?.user.id) {
+              try { await localRecordingStore.deleteAll(account.user.id) }
+              catch { localRecordingsRemoved = false }
+            }
+            onSignedOut()
+            if (!localRecordingsRemoved) Alert.alert('Account deleted; local cleanup incomplete', 'The hosted account was deleted, but MockMate could not remove every local audio file. Clear MockMate app storage through device settings before another account uses this installation. Device backup copies, if any, remain governed by your OS settings.')
+          } catch (error) { Alert.alert('Could not delete account', error instanceof Error ? error.message : 'Please try again.') }
           finally { setBusy(false) }
         } },
       ],
