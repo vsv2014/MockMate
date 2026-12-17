@@ -70,6 +70,7 @@ jobs:
       - run: npm run smoke:api
       - run: npm run build
       - run: npm run verify:vite-output
+      - run: npm run verify:public-boundary -- --dist
       - name: Package desktop directory
         run: npx electron-builder --linux --dir --publish never
       - name: Verify packaged runtime entrypoints
@@ -85,6 +86,7 @@ jobs:
           grep -Fxq '/backend/server-entry.cjs' /tmp/mockmate-asar.txt
           grep -Fxq '/api/_lib/core.js' /tmp/mockmate-asar.txt
           grep -Fxq '/LICENSE' /tmp/mockmate-asar.txt
+      - run: npm run verify:public-boundary -- --asar release/linux-unpacked/resources/app.asar
       - name: Smoke packaged Mongo-mode routes
         run: node scripts/packaged-mongo-routes-smoke.mjs release/linux-unpacked/mockmate release/linux-unpacked/resources/app.asar
       # The disposable Ubuntu runner restricts unprivileged user namespaces.
@@ -138,6 +140,7 @@ jobs:
       - run: npm run smoke:api
       - run: npm run build
       - run: npm run verify:vite-output
+      - run: npm run verify:public-boundary -- --dist
       - name: Verify installed Windows runtime (Doctor)
         run: npm run doctor
       # CI-only runtime validation is not the signed public release route.
@@ -145,6 +148,7 @@ jobs:
         run: npx electron-builder --win --publish never --config.win.forceCodeSigning=false
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
+      - run: npm run verify:public-boundary -- --asar release/win-unpacked/resources/app.asar
       - name: Smoke packaged Windows runtime
         shell: pwsh
         run: ./scripts/windows-packaged-smoke.ps1

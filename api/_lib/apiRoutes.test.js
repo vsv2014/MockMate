@@ -82,7 +82,7 @@ describe('API route contract', () => {
     expect(src).toMatch(/from ['"]\.\/api\/_lib\/apiRoutes\.js['"]/)
   })
 
-  it.each(['output_truncated','code_missing','code_unfinished'])('does not classify quality issue %s as provider availability failure', code => {
+  it.each(['output_truncated','code_missing','code_unfinished','evaluation_timeout'])('does not classify application/quality issue %s as provider availability failure', code => {
     expect(isProviderFailureError(Object.assign(new Error(code),{code,status:502}))).toBe(false)
   })
 

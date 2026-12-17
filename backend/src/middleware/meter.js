@@ -2,7 +2,8 @@
 import { withManagedTextRouting, currentRequestTrace } from '../../../api/_lib/traceContext.js'
 import { describeManagedTextAvailability } from '../../../api/_lib/core.js'
 import { store, currentPeriod } from '../store.js'
-import { effectivePlan, limitFor, measureInputChars, estimateLlmUnits, rehearsalOperation } from '../plans.js'
+import { REHEARSAL_JSON_ATTEMPTS_PER_STAGE } from '../../../shared/rehearsal/attemptBudget.js'
+import { effectivePlan, limitFor, measureInputChars, estimateLlmUnits, rehearsalOperation, canonicalLlmPath } from '../plans.js'
 
 // Re-exported for existing consumers/tests; the definitions live in plans.js
 // (single source of truth — blast-radius review fix).
@@ -128,8 +129,9 @@ export async function releaseLlm(req) {
 }
 
 function managedTextAliasesForPath(path) {
-  const envName = ['/api/hint-stream', '/api/hint'].includes(path) ? 'MOCKMATE_MANAGED_LIVE_PROVIDERS'
-    : ['/api/interview', '/api/evaluate'].includes(path) ? 'MOCKMATE_MANAGED_SOLO_PROVIDERS' : null
+  const route = canonicalLlmPath(path)
+  const envName = ['/api/hint-stream', '/api/hint'].includes(route) ? 'MOCKMATE_MANAGED_LIVE_PROVIDERS'
+    : ['/api/interview', '/api/evaluate'].includes(route) ? 'MOCKMATE_MANAGED_SOLO_PROVIDERS' : null
   const configured = envName && process.env[envName]?.trim()
   return configured ? [...new Set(configured.split(',').map(alias => alias.trim()).filter(Boolean))] : null
 }
@@ -154,5 +156,6 @@ export function enforceManagedModelPolicy(req, _res, next) {
   }
   const rehearsal = rehearsalOperation(req.body, req.path)
   const attemptLimit = rehearsal && req._llmReserved ? req._llmUnits : undefined
-  return withManagedTextRouting(managedTextAliasesForPath(req.path), next, attemptLimit)
+  return withManagedTextRouting(managedTextAliasesForPath(req.path), next, attemptLimit,
+    rehearsal ? REHEARSAL_JSON_ATTEMPTS_PER_STAGE : undefined)
 }

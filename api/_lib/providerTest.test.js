@@ -1,5 +1,5 @@
 import { OPENROUTER_FREE_ROUTE } from '../../shared/modelRegistry.js'
-import { withManagedTextRouting } from './traceContext.js'
+import { withManagedTextRouting, currentRequestTrace } from './traceContext.js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   testProviderConnection, describeAutomaticRouting, streamText, completeJSON, listModels, getFallbackProviders,
@@ -306,6 +306,41 @@ describe('managed text routing', () => {
     await expect(withManagedTextRouting(['groq', 'gemini_flash_lite'], () => completeJSON(args)))
       .rejects.toMatchObject({ code: 'managed_attempt_limit' })
     expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('preserves later comparison stages after a fallback and JSON repair in the first stage', async () => {
+    process.env.GROQ_API_KEY = 'unit-test-groq'
+    process.env.GEMINI_API_KEY = 'unit-test-gemini'
+    let requests = 0
+    const fetchMock = vi.fn(async () => {
+      requests++
+      if (requests === 1) return Response.json({ error: { message: 'Try later' } }, { status: 503 })
+      return Response.json({ choices: [{ message: { content: requests === 2 ? 'invalid JSON' : '{"ok":true}' }, finish_reason: 'stop' }] })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const args = { messages: [{ role: 'user', content: 'Q' }] }
+    await withManagedTextRouting(['groq', 'gemini_flash_lite'], async () => {
+      for (let stage = 0; stage < 3; stage++) {
+        await expect(completeJSON(args)).resolves.toEqual({ ok: true })
+      }
+      expect(currentRequestTrace().managedText.remaining).toBe(4)
+    }, 9, 3)
+    expect(fetchMock).toHaveBeenCalledTimes(5)
+  })
+
+  it('caps a single malformed stage without spending later grades’ reservation', async () => {
+    process.env.GROQ_API_KEY = 'unit-test-groq'
+    process.env.GEMINI_API_KEY = 'unit-test-gemini'
+    const fetchMock = vi.fn(async () => Response.json({
+      choices: [{ message: { content: 'invalid JSON' }, finish_reason: 'stop' }],
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    await withManagedTextRouting(['groq', 'gemini_flash_lite'], async () => {
+      await expect(completeJSON({ messages: [{ role: 'user', content: 'Q' }] }))
+        .rejects.toMatchObject({ code: 'managed_attempt_limit' })
+      expect(currentRequestTrace().managedText.remaining).toBe(6)
+    }, 9, 3)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
   })
 
   it('keeps hosted requests inside the configured lane when its only key is missing', async () => {

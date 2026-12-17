@@ -1,5 +1,5 @@
 import { getScenario } from '../../shared/rehearsal/scenarios.js'
-import { validateSession, compareRehearsal, completeRehearsal, rehearsalReport } from '../../shared/rehearsal/engine.js'
+import { validateSession, nextRehearsalGrade, checkpointRehearsal, rehearsalReport } from '../../shared/rehearsal/engine.js'
 // Canonical facts are not automatically part of the candidate's prompt.
 export function gradingContext(scenario, disclosed = [], changed = false) {
   const known = scenario.clarification.filter(f=>disclosed.includes(f.answer))
@@ -32,14 +32,19 @@ export async function clarifyRehearsal({rehearsal,provider,primaryOnly,signal,co
   if(!Array.isArray(result?.indices)||result.indices.some(i=>!Number.isInteger(i)||i<0||i>=facts.length)) throw Object.assign(new Error('Invalid clarification response.'),{status:502})
   return {clarification:[...new Set(result.indices)].map(i=>facts[i].answer)}
 }
-export async function evaluateRehearsal({rehearsal,provider,primaryOnly,signal,completeJSON}) {
-  const r=validateSession(rehearsal,{ready:true}),s=getScenario(r.scenarioId,r.rubricVersion)
-  const grade=async(answer,changed=false)=>{
+export async function evaluateRehearsal({rehearsal,provider,primaryOnly,signal,completeJSON,step=false}) {
+  let r=validateSession(rehearsal,{ready:true})
+  const s=getScenario(r.scenarioId,r.rubricVersion),revision=r.revision
+  do {
     signal?.throwIfAborted()
-    const result=await completeJSON({provider,primaryOnly,signal,maxTokens:3000,messages:gradeRequest(s,answer,changed,r.clarificationResponse)})
+    const stage=nextRehearsalGrade(r)
+    const answer=stage==='before'?r.initial:r.revised
+    const result=await completeJSON({provider,primaryOnly,signal,maxTokens:3000,messages:gradeRequest(s,answer,stage==='changed',r.clarificationResponse)})
     signal?.throwIfAborted()
-    return result?.rows
-  }
-  const before=await grade(r.initial),after=await grade(r.revised),changed=await grade(r.revised,true)
-  return rehearsalReport(completeRehearsal(r,compareRehearsal(r,{before,after,changed})))
+    r=checkpointRehearsal(r,result?.rows)
+    // Staged requests persist one validated grade before starting another. The
+    // legacy full-comparison operation still produces a single revision update.
+    if(step)return rehearsalReport(r)
+  }while(r.phase==='evaluate')
+  return rehearsalReport({...r,revision:revision+1})
 }

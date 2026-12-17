@@ -24,3 +24,9 @@ All `resolved` URLs in the inspected root, backend, and mobile lockfiles use `ht
 ## Verification
 
 Run `npm run provenance:sbom` after installing the exact lockfile. The script fails if npm cannot produce a valid CycloneDX SBOM for any package, if a root component's version/license does not match its manifest, or if the tested source revision or required digests are missing. It reports license metadata gaps rather than guessing or rewriting upstream license terms. Generated files are intentionally excluded from Git; preserve the artifact from the exact CI run used for review.
+
+## Reliability follow-up
+
+The production desktop/backend audit gates remain at zero advisories. The mobile lockfile was updated within its existing dependency ranges for brace-expansion, compression, cross-spawn, node-forge, shell-quote, source-map-js, terser and ws (7.x and 8.x). The mobile production audit changed from 17 findings (2 critical, 7 high, 8 moderate) to 9 (0 critical, 2 high, 7 moderate). Expo and React Native versions were preserved. The remaining zod 3.x, glob/minimatch and uuid findings need a compatible upstream upgrade and physical mobile build acceptance; do not force an Expo downgrade or override across incompatible major versions. The desktop development-inclusive audit still reports 12 findings, including a high node-tar advisory; production packages passed, and builder/toolchain upgrades require separate packaging compatibility validation.
+
+The Linux validation ASAR was checked for the root MIT notice, the Kanit OFL notice, and the existing packaged license files for busboy, streamsearch, duck, khroma and rgbcolor (including FEEL-FREE.md). Their presence does not independently establish that license terms have been legally fulfilled. See [asset provenance](ASSET_PROVENANCE.md) for ownership follow-up.

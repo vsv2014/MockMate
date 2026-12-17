@@ -1066,24 +1066,59 @@ function enqueueActiveModelRecovery(queue, currentIndex, provId, previousModel, 
   providerDiagnostic('model_replacement_selected', { provider: family, previousModel, replacementModel: nextModel })
 }
 
-function createTextCompletion(llm, params, options) {
+function createTextCompletion(llm, params, options, observation) {
+  options?.signal?.throwIfAborted()
   const policy = currentRequestTrace()?.managedText
-  if (!policy) return llm.chat.completions.create(params, options)
-  if (policy.remaining <= 0) {
-    throw Object.assign(new Error('Managed AI reached its retry limit. Please try again.'), {
-      status: 503, code: 'managed_attempt_limit',
-    })
+  if (policy) {
+    if (policy.remaining <= 0) {
+      throw Object.assign(new Error('Managed AI reached its retry limit. Please try again.'), {
+        status: 503, code: 'managed_attempt_limit',
+      })
+    }
+    policy.remaining -= 1
+    options = { timeout: 20000, ...options, maxRetries: 0 }
   }
-  policy.remaining -= 1
-  return llm.chat.completions.create(params, { timeout: 20000, ...options, maxRetries: 0 })
+  // In-process, opt-in benchmark observer. Notify only at the actual provider
+  // dispatch, after the abort and authenticated managed budget gates. Never
+  // report request/response text, credentials or upstream error messages.
+  if (!observation?.notify) return llm.chat.completions.create(params, options)
+  const { notify, ...identity } = observation
+  const emit = fields => { try { notify({ ...identity, ...fields }) } catch {} }
+  const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null
+  emit({ state: 'started' })
+  return (async () => {
+    try {
+      const response = await llm.chat.completions.create(params, options)
+      const usage = response?.usage
+      emit({
+        state: 'settled', status: 200,
+        returnedModel: typeof response?.model === 'string' && response.model ? response.model : null,
+        inputTokens: count(usage?.prompt_tokens),
+        outputTokens: count(usage?.completion_tokens),
+        cachedInputTokens: count(usage?.prompt_tokens_details?.cached_tokens),
+        cacheWriteInputTokens: count(usage?.prompt_tokens_details?.cache_write_tokens),
+        providerReportedCostUsd: baseOf(identity.provider) === 'openrouter' && Number.isFinite(usage?.cost) && usage.cost >= 0 ? usage.cost : null,
+      })
+      return response
+    } catch (error) {
+      emit({ state: 'settled', status: count(error?.status ?? error?.statusCode), returnedModel: null,
+        inputTokens: null, outputTokens: null, cachedInputTokens: null, cacheWriteInputTokens: null, providerReportedCostUsd: null })
+      throw error
+    }
+  })()
 }
 
-export async function completeJSON({ messages, maxTokens = 1600, provider, primaryOnly = false, thinkingTokenFloor = 0, signal }) {
+export async function completeJSON({ messages, maxTokens = 1600, provider, primaryOnly = false, thinkingTokenFloor = 0, signal, onProviderAttempt }) {
   signal?.throwIfAborted()
   if (provider !== OPENROUTER_FREE_ROUTE) assertProviderConfigured()
   const providerQueue = getFallbackProviders(provider, { primaryOnly })
   if (!providerQueue.length) throw textProviderCoolingError()
   let lastError, sawQuota = false, sawRate = false, sawTransient = false, retryAfterMs = 0
+  // Full rehearsal grading shares one prepaid reservation across stages.
+  // Cap each JSON call separately so an early stage cannot spend later grades'
+  // fallback allowance. Non-rehearsal Managed and BYOK routing are unchanged.
+  const stagePolicy = currentRequestTrace()?.managedText
+  const stageStartRemaining = stagePolicy?.remaining
 
   const recoveredFamilies = new Set()
   for (let queueIndex = 0; queueIndex < providerQueue.length; queueIndex++) {
@@ -1111,9 +1146,14 @@ export async function completeJSON({ messages, maxTokens = 1600, provider, prima
           const params = { model, ...completionBudget(prov, maxTokens, thinkingTokenFloor), messages: msgs }
           if (useExtras && jsonMode) params.response_format = { type: 'json_object' }
           if (useExtras && claudeThinking) params.thinking = claudeThinking
+          if (stagePolicy?.jsonStageLimit && stageStartRemaining - stagePolicy.remaining >= stagePolicy.jsonStageLimit) {
+            throw Object.assign(new Error('Managed AI reached its retry limit. Please try again.'), {
+              status: 503, code: 'managed_attempt_limit',
+            })
+          }
           const requestIndex = requestCount++
           const requestStartedAt = Date.now()
-          const r = await createTextCompletion(llm, params, { signal, maxRetries: 0 })
+          const r = await createTextCompletion(llm, params, { signal, maxRetries: 0 }, { notify: onProviderAttempt, id: `${attemptId}:${requestIndex}`, provider: provId, model })
           signal?.throwIfAborted()
           providerDiagnostic('request_usage', {
             attemptId, operation: 'json', provider: provId, model,

@@ -1,6 +1,7 @@
 import { CONTRACT_VERSION, getScenario, SCENARIOS } from './scenarios.js'
 export const MAX_ANSWER = 12000
 export const PHASES = Object.freeze(['clarify','initial','revised','evaluate','complete'])
+const GRADING_VERSION = 1
 const invalid = (message, status=400) => Object.assign(new Error(message), {status})
 const text = (v, max=MAX_ANSWER, allowEmpty=false) => {
   if (typeof v !== 'string' || v.length > max || (!allowEmpty && !v.trim())) throw invalid('Invalid rehearsal answer.')
@@ -24,6 +25,7 @@ export function validateSession(record, { ready=false }={}) {
   if (record.phase==='complete' && !record.comparison) throw invalid('Missing comparison.')
   if (record.phase!=='complete' && record.comparison!=null) throw invalid('Unexpected comparison.')
   const normalized = {...base,phase:record.phase,revision:record.revision,clarifications:record.clarifications,clarificationResponse,draft,initial:record.initial,revised:record.revised,comparison:null}
+  if(record.grading!=null) normalized.grading=validateGrading(normalized,record.grading)
   if (record.phase === 'complete') {
     const grounded = validateComparison({...normalized, phase:'evaluate'}, record.comparison)
     // Verify derived fields, offsets, phase, deltas, gaps and next exercise.
@@ -47,7 +49,11 @@ export function advance(record, input) {
 export function retryRehearsal(record, newId) {
   const r=validateSession(record)
   if (r.phase!=='complete') throw invalid('Complete the current rehearsal first.')
-  return {...createRehearsal(newId,r.scenarioId,r.rubricVersion),phase:'revised',initial:r.initial,clarifications:r.clarifications,clarificationResponse:r.clarificationResponse,revision:2}
+  const retry={...createRehearsal(newId,r.scenarioId,r.rubricVersion),phase:'revised',initial:r.initial,clarifications:r.clarifications,clarificationResponse:r.clarificationResponse,revision:2}
+  // The candidate-facing initial requirements and the submitted initial answer
+  // have not changed. Carry the validated baseline, never the old revised grades.
+  retry.grading={version:GRADING_VERSION,initialContext:gradingContextKey(retry),before:r.comparison.original.map(x=>x.before)}
+  return validateSession(retry)
 }
 export function transcriptFor(record) {
   const r=validateSession(record),s=getScenario(r.scenarioId,r.rubricVersion)
@@ -75,11 +81,78 @@ export function groundRows(raw, rubric, answer, phase) {
     return {id:c.id,name:c.name,score:criticalViolation?Math.min(1,row.score):row.score,comment:row.comment.trim(),action:row.action.trim(),evidence:quote?{phase,quote,start,end:start+quote.length}:null,...(c.criticalRule?{criticalViolation}:{})}
   })
 }
+// The key detects incompatible/stale local checkpoints without duplicating a full
+// answer in every request. It is a content-compatibility check, not an auth or
+// metering credential. Every row is independently grounded against the answer.
+function gradingContextKey(r, revised=false) {
+  const input=JSON.stringify([GRADING_VERSION,r.contractVersion,r.scenarioId,r.scenarioVersion,r.rubricVersion,r.changeId,r.clarificationResponse,r.initial,...(revised?[r.revised]:[])])
+  let a=2166136261,b=2246822519
+  for(let i=0;i<input.length;i++){
+    const c=input.charCodeAt(i)
+    a=Math.imul(a^c,16777619)>>>0
+    b=Math.imul(b^(c+i),3266489917)>>>0
+  }
+  return input.length+':'+a.toString(36)+':'+b.toString(36)
+}
+function unpack(rows) {
+  if(!Array.isArray(rows))throw invalid('Malformed rehearsal scorecard.')
+  return rows.map(x=>{
+    if(!x||typeof x!=='object') throw invalid('Malformed rehearsal scorecard.')
+    return {id:x.id,score:x.score,comment:x.comment,action:x.action,quote:x.evidence?.quote??'',criticalViolation:x.criticalViolation}
+  })
+}
+function validateGrading(r,grading) {
+  if(!['revised','evaluate'].includes(r.phase)||grading?.version!==GRADING_VERSION||grading.initialContext!==gradingContextKey(r))throw invalid('Incompatible rehearsal grading checkpoint.')
+  const s=getScenario(r.scenarioId,r.rubricVersion)
+  const before=groundRows(unpack(grading.before),s.rubric,r.initial,'initial')
+  const normalized={version:GRADING_VERSION,initialContext:gradingContextKey(r),before}
+  if(grading.after!==undefined){
+    if(r.phase!=='evaluate'||grading.revisedContext!==gradingContextKey(r,true))throw invalid('Incompatible revised grading checkpoint.')
+    normalized.revisedContext=gradingContextKey(r,true)
+    normalized.after=groundRows(unpack(grading.after),s.rubric,r.revised,'revised')
+  }
+  if(!sameJson(grading,normalized))throw invalid('Corrupt rehearsal grading checkpoint.')
+  return normalized
+}
+export function nextRehearsalGrade(record) {
+  const r=validateSession(record,{ready:true})
+  return !r.grading?'before':!r.grading.after?'after':'changed'
+}
+// Commit exactly one newly validated grade, or produce the complete comparison
+// when the last grade arrives. Validation happens before advancing the revision.
+export function checkpointRehearsal(record, rows) {
+  const r=validateSession(record,{ready:true}),s=getScenario(r.scenarioId,r.rubricVersion)
+  const stage=nextRehearsalGrade(r)
+  if(stage==='before')return validateSession({...r,revision:r.revision+1,grading:{version:GRADING_VERSION,initialContext:gradingContextKey(r),before:groundRows(rows,s.rubric,r.initial,'initial')}})
+  if(stage==='after')return validateSession({...r,revision:r.revision+1,grading:{...r.grading,revisedContext:gradingContextKey(r,true),after:groundRows(rows,s.rubric,r.revised,'revised')}})
+  return completeRehearsal(r,compareRehearsal(r,{before:unpack(r.grading.before),after:unpack(r.grading.after),changed:rows}))
+}
+// Neither later grades nor a stale response may replace an already committed
+// score. A legacy full evaluation response remains usable if its input and any
+// previously committed grades match exactly.
+export function acceptRehearsalStep(previous,incoming) {
+  const r=validateSession(previous,{ready:true}),next=validateSession(incoming)
+  const {revision,phase,grading,comparison,...input}=r
+  const {revision:nextRevision,phase:nextPhase,grading:nextGrading,comparison:nextComparison,...nextInput}=next
+  if(!sameJson(input,nextInput)||nextRevision!==revision+1||!['evaluate','complete'].includes(nextPhase))throw invalid('Unexpected rehearsal grading response.')
+  if(nextPhase==='complete'){
+    assertPriorGrades(r,nextComparison.original.map(x=>x.before),nextComparison.original.map(x=>x.after))
+    return next
+  }
+  const stage=nextRehearsalGrade(r)
+  if(stage==='changed'||!nextGrading||((stage==='before')!==!nextGrading.after))throw invalid('Unexpected rehearsal grading stage.')
+  assertPriorGrades(r,nextGrading.before,nextGrading.after)
+  return next
+}
+function assertPriorGrades(r,before,after) {
+  if((r.grading?.before&&!sameJson(r.grading.before,before))||(r.grading?.after&&!sameJson(r.grading.after,after)))throw invalid('Rehearsal grading checkpoint changed.')
+}
 export function compareRehearsal(record, grades) {
   const r=validateSession(record,{ready:true}),s=getScenario(r.scenarioId,r.rubricVersion)
   const before=groundRows(grades?.before,s.rubric,r.initial,'initial')
   const after=groundRows(grades?.after,s.rubric,r.revised,'revised')
   const changed=groundRows(grades?.changed,s.changedRubric,r.revised,'revised')
+  assertPriorGrades(r,before,after)
   const original=before.map((b,i)=>({id:b.id,name:b.name,before:b,after:after[i],delta:after[i].score-b.score,status:after[i].score>b.score?'improved':after[i].score<b.score?'regressed':'unchanged'}))
   const remainingGaps=[...after,...changed].filter(x=>x.score<4).sort((a,b)=>a.score-b.score).map(x=>({id:x.id,name:x.name,score:x.score,action:x.action,evidence:x.evidence}))
   const weakest=remainingGaps[0]
@@ -98,16 +171,15 @@ function validateComparison(r, comparison) {
   if(comparison?.scenarioId!==r.scenarioId||comparison?.scenarioVersion!==r.scenarioVersion||comparison?.rubricVersion!==r.rubricVersion||comparison?.changeId!==r.changeId||comparison?.contractVersion!==r.contractVersion) throw invalid('Comparison version mismatch.')
   const s=getScenario(r.scenarioId,r.rubricVersion)
   if(!Array.isArray(comparison.original)||comparison.original.length!==s.rubric.length||!Array.isArray(comparison.changed)||comparison.changed.length!==s.changedRubric.length) throw invalid('Malformed rehearsal comparison.')
-  const unpack=rows=>rows.map(x=>{
-    if(!x||typeof x!=='object') throw invalid('Malformed rehearsal scorecard.')
-    return {id:x.id,score:x.score,comment:x.comment,action:x.action,quote:x.evidence?.quote??'',criticalViolation:x.criticalViolation}
-  })
   return compareRehearsal(r,{before:unpack(comparison.original.map(x=>x?.before)),after:unpack(comparison.original.map(x=>x?.after)),changed:unpack(comparison.changed)})
 }
 export function completeRehearsal(record, comparison) {
   const r=validateSession(record,{ready:true})
   const grounded=validateComparison(r,comparison)
-  return {...r,phase:'complete',revision:r.revision+1,comparison:grounded}
+  // The comparison already contains each validated row; avoid persisting two
+  // copies of the grades when all stages are complete.
+  const {grading,...base}=r
+  return {...base,phase:'complete',revision:r.revision+1,comparison:grounded}
 }
 export function rehearsalReport(record) {
   const r=validateSession(record), c=r.comparison, s=getScenario(r.scenarioId,r.rubricVersion)
