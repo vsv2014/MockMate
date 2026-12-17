@@ -20,6 +20,7 @@ function registerRecordingIpc({ controller, authorize = async () => ({ isCurrent
   const revokeRecordingCapabilities = vi.fn()
   const scope = {
     mainWindow,
+    recordingController: controller,
     ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
     getRecordingAuthorizer: () => ({ authorize }),
     authTransitionAllowsRecordingOperation: allowTransition,
@@ -85,6 +86,28 @@ describe('trusted local recording IPC and cancellation', () => {
       .resolves.toEqual({ ok: false, code: 'scope_not_authorized' })
     expect(authorize).toHaveBeenCalledExactlyOnceWith('account-b')
     expect(store.list).not.toHaveBeenCalled()
+  })
+
+  it('finalizes only the exact active local recording when hosted authorization is unavailable', async () => {
+    const id = 'b30c1c4f-925e-4fc2-938a-03bb4ca12420'
+    const store = { stop: vi.fn(async () => ({ id, status: 'complete', byteLength: 128 })) }
+    const { controller } = makeController({ store })
+    controller.active = { id, scope: 'account-a', frame: controller.trustedWindow.webContents.mainFrame }
+    const authorize = vi.fn(async () => null)
+    const ipc = registerRecordingIpc({ controller, authorize })
+
+    await expect(ipc.handler(ipc.event, { op: 'stop', scope: 'account-a', id }))
+      .resolves.toEqual({ ok: true, value: { id, status: 'complete', byteLength: 128 } })
+    expect(store.stop).toHaveBeenCalledExactlyOnceWith({ scope: 'account-a', id, failureCode: null })
+    expect(controller.active).toBeNull()
+    expect(authorize).not.toHaveBeenCalled()
+
+    await expect(ipc.handler(ipc.event, { op: 'stop', scope: 'account-a', id: 'another-id' }))
+      .resolves.toEqual({ ok: false, code: 'scope_not_authorized' })
+    await expect(ipc.handler(ipc.event, { op: 'list', scope: 'account-a' }))
+      .resolves.toEqual({ ok: false, code: 'scope_not_authorized' })
+    expect(store.stop).toHaveBeenCalledOnce()
+    expect(authorize).toHaveBeenCalledTimes(2)
   })
 
   it('runs account deletion through native IPC, keeps the scope held, then releases it only on explicit cancellation', async () => {

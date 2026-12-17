@@ -1,10 +1,45 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createRequire } from 'node:module'
+import { readFileSync } from 'node:fs'
+import vm from 'node:vm'
 
 const require = createRequire(import.meta.url)
 const { createRecordingAuthorizer } = require('./recording-authorization.cjs')
+const mainSource = readFileSync(new URL('./main.cjs', import.meta.url), 'utf8')
+
+function hostedTokenVerifier(fetchImpl) {
+  const start = mainSource.indexOf('async function verifyHostedRecordingToken(')
+  const end = mainSource.indexOf('\nfunction getRecordingAuthorizer()', start)
+  if (start < 0 || end < 0) throw new Error('hosted_recording_verifier_source_not_found')
+  const context = { API_BASE: 'https://mockmate.example/', AbortSignal, fetch: fetchImpl }
+  vm.runInNewContext(`${mainSource.slice(start, end)}\nglobalThis.verify = verifyHostedRecordingToken`, context)
+  return context.verify
+}
 
 describe('main-process recording account authorization', () => {
+  it('distinguishes hosted session rejection from a transient network/service failure', async () => {
+    const cancel = vi.fn(async () => {})
+    const rejected = hostedTokenVerifier(vi.fn(async () => ({ ok: false, status: 401, body: { cancel } })))
+    await expect(rejected('hosted-token')).resolves.toBeNull()
+    expect(cancel).toHaveBeenCalledOnce()
+
+    const unavailable = hostedTokenVerifier(vi.fn(async () => ({ ok: false, status: 503, body: { cancel } })))
+    await expect(unavailable('hosted-token')).rejects.toMatchObject({ code: 'recording_auth_service_unavailable' })
+
+    const offline = hostedTokenVerifier(vi.fn(async () => { throw new TypeError('fetch failed') }))
+    await expect(offline('hosted-token')).rejects.toMatchObject({ code: 'recording_auth_network_unavailable' })
+
+    const interruptedBody = hostedTokenVerifier(vi.fn(async () => ({
+      ok: true, json: async () => { throw new TypeError('connection reset while reading body') },
+    })))
+    await expect(interruptedBody('hosted-token')).rejects.toMatchObject({ code: 'recording_auth_network_unavailable' })
+
+    const malformedBody = hostedTokenVerifier(vi.fn(async () => ({
+      ok: true, json: async () => { throw new SyntaxError('invalid account response') },
+    })))
+    await expect(malformedBody('hosted-token')).resolves.toBeNull()
+  })
+
   it('authorizes only a locally signed account offline and binds the lease to the live token generation', async () => {
     let token = 'locally-signed-a'
     let revision = 4
@@ -59,6 +94,80 @@ describe('main-process recording account authorization', () => {
     revision += 1
     finishRemote({ scope: 'hosted-a' })
     await expect(pending).resolves.toBeNull()
+  })
+
+  it('bridges a transient offline period only within the bounded cached-hosted grant window', async () => {
+    let now = 10_000
+    let online = true
+    const verifyRemoteToken = vi.fn(async () => {
+      if (!online) throw Object.assign(new Error('network down'), { code: 'recording_auth_network_unavailable' })
+      return { scope: 'hosted-a' }
+    })
+    const authorizer = createRecordingAuthorizer({
+      readSnapshot: () => ({ token: 'hosted-token-a' }),
+      verifyLocalToken: () => null,
+      verifyRemoteToken,
+      now: () => now,
+      remoteCacheMs: 100,
+      offlineGraceMs: 300,
+    })
+
+    const first = await authorizer.authorize('hosted-a')
+    expect(first).toMatchObject({ scope: 'hosted-a', kind: 'hosted' })
+    online = false
+    now += 101
+    const offlineLease = await authorizer.authorize('hosted-a')
+    expect(offlineLease).toMatchObject({ scope: 'hosted-a', kind: 'hosted' })
+    await expect(offlineLease.isCurrent()).resolves.toBe(true)
+    expect(verifyRemoteToken).toHaveBeenCalledTimes(3)
+
+    now += 200
+    await expect(authorizer.authorize('hosted-a')).resolves.toBeNull()
+    expect(verifyRemoteToken).toHaveBeenCalledTimes(4)
+  })
+
+  it('caps offline authorization at the expiry of the exact remotely verified JWT', async () => {
+    let now = 10_000
+    const expiringToken = `e30.${Buffer.from(JSON.stringify({ exp: 11 })).toString('base64url')}.signature`
+    const verifyRemoteToken = vi.fn(async () => ({ scope: 'hosted-a' }))
+    const authorizer = createRecordingAuthorizer({
+      readSnapshot: () => ({ token: expiringToken }),
+      verifyLocalToken: () => null,
+      verifyRemoteToken,
+      now: () => now,
+      remoteCacheMs: 100,
+      offlineGraceMs: 60_000,
+    })
+
+    expect(await authorizer.authorize('hosted-a')).toMatchObject({ scope: 'hosted-a' })
+    verifyRemoteToken.mockRejectedValue(Object.assign(new Error('network down'), { code: 'recording_auth_network_unavailable' }))
+    now = 10_999
+    expect(await authorizer.authorize('hosted-a')).toMatchObject({ scope: 'hosted-a' })
+    now = 11_000
+    await expect(authorizer.authorize('hosted-a')).resolves.toBeNull()
+  })
+
+  it('does not fall back to offline identity after the trusted account endpoint rejects the token', async () => {
+    let now = 10_000
+    let response = { scope: 'hosted-a' }
+    const verifyRemoteToken = vi.fn(async () => response)
+    const authorizer = createRecordingAuthorizer({
+      readSnapshot: () => ({ token: 'hosted-token-a' }),
+      verifyLocalToken: () => null,
+      verifyRemoteToken,
+      now: () => now,
+      remoteCacheMs: 100,
+      offlineGraceMs: 300,
+    })
+
+    expect(await authorizer.authorize('hosted-a')).toMatchObject({ scope: 'hosted-a' })
+    now += 101
+    response = null
+    await expect(authorizer.authorize('hosted-a')).resolves.toBeNull()
+    response = Object.assign(new Error('network down'), { code: 'recording_auth_network_unavailable' })
+    verifyRemoteToken.mockImplementation(async () => { throw response })
+    now += 1
+    await expect(authorizer.authorize('hosted-a')).resolves.toBeNull()
   })
 
   it('expires hosted authorization cache and consults the trusted account endpoint again', async () => {

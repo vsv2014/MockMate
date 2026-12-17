@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync, statSync, openSync, ftruncateSync, 
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import fs from 'node:fs'
+import crypto from 'node:crypto'
 
 const require = createRequire(import.meta.url)
 const { RecordingStore, MIN_START_FREE_BYTES, DISK_RESERVE_BYTES, RETENTION_MS, scopeHash } = require('./recording-store.cjs')
@@ -45,6 +46,45 @@ async function readRecording(store, scope, id, range = {}) {
 
 function encryptedMediaPath(store, scope, id, partial = true) {
   return path.join(store.recordingDirectory(scope, id), partial ? 'capture.webm.k2.enc.part' : 'capture.webm.k2.enc')
+}
+
+function writeSchemaV2Recording(store, { id = crypto.randomUUID(), scope = 'guest', startedAt, media, sharedKey, retentionPolicy, legacyProtection } = {}) {
+  const expectedScopeHash = scopeHash(scope)
+  const recordDirectory = store.recordingDirectory(scope, id)
+  fs.mkdirSync(recordDirectory, { recursive: true })
+  if (!fs.existsSync(store.keyFilePath)) {
+    writeFileSync(store.keyFilePath, safeStorage.encryptString(sharedKey.toString('base64')))
+  }
+  const content = Buffer.from(media)
+  writeFileSync(path.join(recordDirectory, 'capture.webm.enc'), store.encryptChunkRecord(expectedScopeHash, id, 0, content, sharedKey))
+  const manifest = {
+    schemaVersion: 2,
+    id,
+    scopeHash: expectedScopeHash,
+    runId: `legacy-${id}`,
+    status: 'complete',
+    startedAt,
+    endedAt: new Date(Date.parse(startedAt) + 5_000).toISOString(),
+    recoveredAt: null,
+    source: { id: 'screen:1:0', type: 'screen', name: 'Legacy screen' },
+    settings: { width: 1280, height: 720, fps: 30 },
+    audio: { microphone: true, system: true, webcam: false },
+    container: 'webm',
+    byteLength: content.length,
+    chunkSizes: [content.length],
+    failureCode: null,
+    consentAttestation: null,
+    ...(retentionPolicy ? { retentionPolicy } : {}),
+    ...(legacyProtection ? { legacyProtection } : {}),
+  }
+  const encryptedManifest = store.encryptEnvelope(
+    Buffer.from('MMRMAN1!'),
+    Buffer.from(JSON.stringify(manifest)),
+    Buffer.from(`mockmate:recording:manifest:v2:${expectedScopeHash}:${id}`),
+    sharedKey,
+  )
+  writeFileSync(path.join(recordDirectory, 'manifest.enc'), encryptedManifest)
+  return { id, scope, recordDirectory, media: content, manifest }
 }
 
 describe('encrypted local desktop recording store', () => {
@@ -147,6 +187,34 @@ describe('encrypted local desktop recording store', () => {
     await expect(store.stop({ scope: 'guest', id: created.id })).resolves.toMatchObject({ status: 'complete', canPlay: true })
   })
 
+  it('recovers committed media when shutdown interrupts finalization after the media rename', async () => {
+    let store = createStore()
+    const created = await store.start(source)
+    const committed = Buffer.from('committed-before-finalize-crash')
+    await store.appendChunk({ scope: 'guest', id: created.id, index: 0, data: committed })
+
+    await fs.promises.rename(
+      encryptedMediaPath(store, 'guest', created.id),
+      encryptedMediaPath(store, 'guest', created.id, false),
+    )
+    expect((await store.readManifest('guest', created.id)).manifest.status).toBe('recording')
+    store = createStore()
+    await store.initialize()
+
+    const [recovered] = await store.list('guest')
+    expect(recovered).toMatchObject({
+      id: created.id,
+      status: 'interrupted',
+      failureCode: 'app_closed',
+      byteLength: committed.length,
+      chunkCount: 1,
+      canPlay: true,
+    })
+    expect(await readRecording(store, 'guest', created.id)).toEqual(committed)
+    expect(fs.existsSync(encryptedMediaPath(store, 'guest', created.id, false))).toBe(true)
+    expect(fs.existsSync(encryptedMediaPath(store, 'guest', created.id))).toBe(false)
+  })
+
   it('recovers a live recording after reopen and keeps only authenticated committed chunks', async () => {
     let store = createStore()
     const created = await store.start(source)
@@ -230,6 +298,58 @@ describe('encrypted local desktop recording store', () => {
     })
     expect(adopted.startedAt).toBe('2026-12-10T10:00:00.000Z')
     expect(await readRecording(store, 'guest', id)).toEqual(media)
+  })
+
+  it.each([31, 91])('protects a %i-day-old schema-v2 recording with no explicit retention during key rotation', async ageDays => {
+    const now = Date.parse('2026-12-17T12:00:00.000Z')
+    const startedAt = new Date(now - ageDays * 24 * 60 * 60 * 1000).toISOString()
+    const sharedKey = crypto.randomBytes(32)
+    const media = Buffer.from(`schema-v2-${ageDays}-day-private-media`)
+    const legacyStore = createStore({ now: () => now })
+    const legacy = writeSchemaV2Recording(legacyStore, { startedAt, media, sharedKey })
+
+    const migratedStore = createStore({ now: () => now })
+    const records = await migratedStore.list('guest')
+    expect(records).toHaveLength(1)
+    expect(records[0]).toMatchObject({
+      id: legacy.id,
+      status: 'complete',
+      byteLength: media.length,
+      retentionPolicy: { mode: 'legacy-protected' },
+    })
+    const { manifest } = await migratedStore.readManifest('guest', legacy.id)
+    expect(manifest).toMatchObject({
+      schemaVersion: 3,
+      keyVersion: 2,
+      retentionPolicy: { mode: 'legacy-protected' },
+      legacyProtection: { protected: true, sourceSchemaVersion: 2 },
+    })
+    expect(manifest.createdAt).toBe(startedAt)
+    expect(await readRecording(migratedStore, 'guest', legacy.id)).toEqual(media)
+    expect(fs.existsSync(path.join(legacy.recordDirectory, 'capture.webm.enc'))).toBe(false)
+    expect(fs.existsSync(path.join(legacy.recordDirectory, 'capture.webm.k2.enc'))).toBe(true)
+  })
+
+  it('keeps a schema-v2 legacy-protected record beyond 90 days even when it also has an explicit policy', async () => {
+    const now = Date.parse('2026-12-17T12:00:00.000Z')
+    const startedAt = new Date(now - 91 * 24 * 60 * 60 * 1000).toISOString()
+    const sharedKey = crypto.randomBytes(32)
+    const legacyProtection = { protected: true, protectedAt: startedAt, sourceSchemaVersion: 2 }
+    const media = Buffer.from('already-protected-schema-v2-media')
+    const legacyStore = createStore({ now: () => now })
+    const legacy = writeSchemaV2Recording(legacyStore, {
+      startedAt, media, sharedKey,
+      retentionPolicy: { mode: 'days', days: 30, anchorAt: startedAt, source: 'existing-policy' },
+      legacyProtection,
+    })
+
+    const migratedStore = createStore({ now: () => now })
+    const [record] = await migratedStore.list('guest')
+    expect(record).toMatchObject({ id: legacy.id, status: 'complete', retentionPolicy: { mode: 'legacy-protected' } })
+    const { manifest } = await migratedStore.readManifest('guest', legacy.id)
+    expect(manifest.retentionPolicy).toEqual({ mode: 'legacy-protected' })
+    expect(manifest.legacyProtection).toEqual(legacyProtection)
+    expect(await readRecording(migratedStore, 'guest', legacy.id)).toEqual(media)
   })
 
   it('keeps existing retention unchanged when the account policy changes and scopes the policy per account', async () => {

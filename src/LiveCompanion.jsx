@@ -623,7 +623,7 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
           stopped = true
           setPhoneCompanion(current => {
             if (current?.id !== id) return current
-            const next = { ...current, status: 'expired' }
+            const next = { ...current, code: '', status: 'expired' }
             phoneCompanionRef.current = next
             return next
           })
@@ -631,7 +631,7 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
         }
         setPhoneCompanion(current => {
           if (current?.id !== id) return current
-          const next = { ...current, status: data.status, codeExpiresAt: data.codeExpiresAt || current.codeExpiresAt }
+          const next = { ...current, code: data.status === 'waiting' ? current.code : '', status: data.status, codeExpiresAt: data.codeExpiresAt || current.codeExpiresAt }
           phoneCompanionRef.current = next
           return next
         })
@@ -643,7 +643,7 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
           stopped = true
           setPhoneCompanion(current => {
             if (current?.id !== id) return current
-            const next = { ...current, status: 'ended' }
+            const next = { ...current, code: '', status: 'ended' }
             phoneCompanionRef.current = next
             return next
           })
@@ -696,7 +696,7 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
           stopped = true
           setPhoneCompanion(current => {
             if (current?.id !== id) return current
-            const next = { ...current, status: 'ended' }
+            const next = { ...current, code: '', status: 'ended' }
             phoneCompanionRef.current = next
             return next
           })
@@ -2047,7 +2047,7 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
           <button type="button" onClick={() => setPhoneCompanionPanelOpen(false)} style={btn('rgba(255,255,255,0.08)', T.text2)}>Close</button>
         </div>
         {!phoneCompanion || ['expired', 'ended'].includes(phoneCompanion.status) ? <>
-          <p style={{ margin: '6px 0 8px', color: T.text2 }}>After you create a one-use code, pair the phone signed in to the same hosted MockMate account. MockMate relays only the current question and allowlisted hint text over HTTPS—no raw audio, full transcript, résumé, profile, or screen capture. The latest hint is deleted when you stop sharing, end Live, or delete the account; a two-hour TTL is the safety net if cleanup cannot reach the server.</p>
+          <p style={{ margin: '6px 0 8px', color: T.text2 }}>After you create a one-use code, pair the phone signed in to the same hosted MockMate account. MockMate relays only the current question and allowlisted hint text over HTTPS—no raw audio, recording media, full transcript, résumé, profile, or screen capture. Recording files stay on this computer and are not sent through the phone relay. The latest hint is deleted when you stop sharing, end Live, or delete the account; a two-hour TTL is the safety net if cleanup cannot reach the server.</p>
           {!canUsePhoneCompanion && <p style={{ margin: '0 0 8px', color: '#fcd34d' }}>This needs desktop Live in Managed mode with a hosted account. Local/BYOK accounts cannot securely connect to the phone app.</p>}
           <button type="button" disabled={!canUsePhoneCompanion || phoneCompanionBusy} onClick={createPhoneCompanion}
             style={{ ...btn('rgba(20,184,166,0.2)', '#5eead4'), border: '1px solid rgba(20,184,166,0.4)', fontWeight: 700 }}>

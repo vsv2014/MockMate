@@ -389,7 +389,9 @@ class RecordingController {
         try {
           value = await this.store.stop({ scope, id: payload.id, failureCode: payload.failureCode || null })
           this.active = null
-          await assertAuthorization()
+          // stop is a non-destructive local commit. If the hosted lease expires
+          // while it is finalizing, the durable result must still reach the UI
+          // so it does not retry with a recording ID that is already complete.
         } finally {
           this.trustedWindow?.webContents?.setBackgroundThrottling?.(true)
         }

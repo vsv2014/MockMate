@@ -1,7 +1,22 @@
 const crypto = require('node:crypto')
 
 const VALID_SCOPE = /^[a-zA-Z0-9._-]{1,160}$/
+const DEFAULT_OFFLINE_GRACE_MS = 5 * 60_000
+const TRANSIENT_REMOTE_FAILURES = new Set([
+  'recording_auth_network_unavailable',
+  'recording_auth_service_unavailable',
+])
 const tokenFingerprint = token => crypto.createHash('sha256').update(String(token)).digest('hex')
+
+function tokenExpiresAt(token) {
+  try {
+    const payload = String(token).split('.')[1]
+    if (!payload) return null
+    const claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
+    const expiry = Number(claims?.exp)
+    return Number.isFinite(expiry) && expiry > 0 ? expiry * 1000 : null
+  } catch { return null }
+}
 
 function validIdentity(identity) {
   return identity && typeof identity.scope === 'string' && VALID_SCOPE.test(identity.scope)
@@ -15,6 +30,7 @@ function createRecordingAuthorizer({
   onIdentity = () => {},
   now = Date.now,
   remoteCacheMs = 20_000,
+  offlineGraceMs = DEFAULT_OFFLINE_GRACE_MS,
 } = {}) {
   if (typeof readSnapshot !== 'function' || typeof verifyLocalToken !== 'function'
     || typeof verifyRemoteToken !== 'function') throw new Error('recording_authorizer_configuration_invalid')
@@ -32,15 +48,39 @@ function createRecordingAuthorizer({
     if (validIdentity(localIdentity) && localIdentity.scope !== 'guest') return { ...localIdentity, kind: 'local', fingerprint }
 
     const cached = remoteCache.get(fingerprint)
-    if (!forceRemote && cached && now() - cached.verifiedAt < remoteCacheMs) return cached.identity
+    const currentTime = Number(now())
+    if (!forceRemote && cached && currentTime >= cached.verifiedAt
+      && currentTime - cached.verifiedAt < remoteCacheMs
+      && (cached.tokenExpiry == null || currentTime < cached.tokenExpiry)) return cached.identity
 
     let hostedIdentity = null
-    try { hostedIdentity = await verifyRemoteToken(token) } catch {}
-    if (!validIdentity(hostedIdentity) || hostedIdentity.scope === 'guest') return null
-    const identity = { ...hostedIdentity, kind: 'hosted', fingerprint }
-    remoteCache.set(fingerprint, { identity, verifiedAt: now() })
-    while (remoteCache.size > 8) remoteCache.delete(remoteCache.keys().next().value)
-    return identity
+    let remoteFailure = null
+    try { hostedIdentity = await verifyRemoteToken(token) }
+    catch (error) { remoteFailure = error }
+    if (validIdentity(hostedIdentity) && hostedIdentity.scope !== 'guest') {
+      const identity = { ...hostedIdentity, kind: 'hosted', fingerprint }
+      const verifiedAt = Number(now())
+      const tokenExpiry = tokenExpiresAt(token)
+      const graceExpiry = verifiedAt + Math.max(0, Number(offlineGraceMs) || 0)
+      const offlineUntil = tokenExpiry == null ? graceExpiry : Math.min(graceExpiry, tokenExpiry)
+      remoteCache.set(fingerprint, { identity, verifiedAt, tokenExpiry, offlineUntil })
+      while (remoteCache.size > 8) remoteCache.delete(remoteCache.keys().next().value)
+      return identity
+    }
+
+    if (remoteFailure && TRANSIENT_REMOTE_FAILURES.has(remoteFailure.code)) {
+      // A recent successful server check may bridge a brief network/service
+      // outage, but only for the same exact token, in this process, and never
+      // beyond its JWT expiry or the short offline grace period.
+      const fallbackTime = Number(now())
+      if (!forceRemote && cached && fallbackTime < cached.offlineUntil) return cached.identity
+      return null
+    }
+
+    // A definitive rejection or malformed identity invalidates the cached
+    // grant immediately; an outage must not make a revoked token usable.
+    remoteCache.delete(fingerprint)
+    return null
   }
 
   async function resolveToken(token, options) {

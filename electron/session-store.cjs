@@ -14,12 +14,18 @@ class SessionStore {
     const version = this.db.prepare('PRAGMA user_version').get().user_version
     if (version > 1) { this.db.close(); throw fail('schema_too_new') }
     this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=1000;')
-    this.db.exec(`BEGIN IMMEDIATE;
-      CREATE TABLE IF NOT EXISTS sessions (scope TEXT NOT NULL, run_id TEXT NOT NULL, ts INTEGER NOT NULL, payload BLOB NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY(scope,run_id));
-      CREATE TABLE IF NOT EXISTS turns (scope TEXT NOT NULL, run_id TEXT NOT NULL, turn_id TEXT NOT NULL, seq INTEGER NOT NULL, payload BLOB NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY(scope,run_id,turn_id), UNIQUE(scope,run_id,seq), FOREIGN KEY(scope,run_id) REFERENCES sessions(scope,run_id) ON DELETE CASCADE);
-      CREATE TABLE IF NOT EXISTS imports (scope TEXT NOT NULL, source_key TEXT NOT NULL, hash TEXT NOT NULL, payload BLOB NOT NULL, PRIMARY KEY(scope,source_key));
-      CREATE INDEX IF NOT EXISTS sessions_recent ON sessions(scope,ts DESC,run_id);
-      PRAGMA user_version=1; COMMIT;`)
+    // Schema creation is only needed for a new/unversioned database. Running
+    // DDL inside BEGIN IMMEDIATE on every open needlessly acquires a write lock
+    // and forces a FULL-synchronous commit, which is especially costly for the
+    // file-backed reopen path on Windows.
+    if (version === 0) {
+      this.db.exec(`BEGIN IMMEDIATE;
+        CREATE TABLE IF NOT EXISTS sessions (scope TEXT NOT NULL, run_id TEXT NOT NULL, ts INTEGER NOT NULL, payload BLOB NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY(scope,run_id));
+        CREATE TABLE IF NOT EXISTS turns (scope TEXT NOT NULL, run_id TEXT NOT NULL, turn_id TEXT NOT NULL, seq INTEGER NOT NULL, payload BLOB NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY(scope,run_id,turn_id), UNIQUE(scope,run_id,seq), FOREIGN KEY(scope,run_id) REFERENCES sessions(scope,run_id) ON DELETE CASCADE);
+        CREATE TABLE IF NOT EXISTS imports (scope TEXT NOT NULL, source_key TEXT NOT NULL, hash TEXT NOT NULL, payload BLOB NOT NULL, PRIMARY KEY(scope,source_key));
+        CREATE INDEX IF NOT EXISTS sessions_recent ON sessions(scope,ts DESC,run_id);
+        PRAGMA user_version=1; COMMIT;`)
+    }
   }
   encrypt(value) {
     const iv = crypto.randomBytes(12), cipher = crypto.createCipheriv('aes-256-gcm', this.key, iv)

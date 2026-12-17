@@ -1273,16 +1273,28 @@ ipcMain.handle('recordings', async (event, payload = {}) => {
   }
   const scope = String(payload.scope || '')
   const op = String(payload.op || '')
+  // Finalizing the exact in-memory active recording is a local, non-destructive
+  // recovery operation. Do not strand committed media behind an expired hosted
+  // session or a network outage; the controller still binds it to this trusted
+  // frame, account scope and active recording ID. All other operations require
+  // a current account authorization as usual.
+  const activeLocalStop = op === 'stop'
+    && recordingController?.active?.scope === scope
+    && recordingController?.active?.id === payload.id
   let authorization
-  try { authorization = await getRecordingAuthorizer().authorize(scope) } catch {}
-  if (!authorization || !await authorization.isCurrent()) return { ok: false, code: 'scope_not_authorized' }
+  let authorized = false
+  if (!activeLocalStop) {
+    try { authorization = await getRecordingAuthorizer().authorize(scope) } catch {}
+    authorized = Boolean(authorization && await authorization.isCurrent())
+  }
+  if (!authorized && !activeLocalStop) return { ok: false, code: 'scope_not_authorized' }
   if (!authTransitionAllowsRecordingOperation(scope, op)) return { ok: false, code: 'recording_scope_draining' }
   try {
     const controller = initializeDesktopRecorder()
     if (!controller.accountDeletionScopes.has(scope)) controller.resumeScope(scope)
     if (op === 'delete') revokeRecordingCapabilities({ scope, id: payload.id })
     if (op === 'delete-all' || op === 'account-delete-begin') revokeRecordingCapabilities({ scope })
-    const result = await controller.handle(event, { ...payload, scope }, authorization)
+    const result = await controller.handle(event, { ...payload, scope }, activeLocalStop ? null : authorization)
     if (result?.ok && (op === 'delete-all' || op === 'delete' || op === 'account-delete-begin')) {
       revokeRecordingCapabilities({ scope, id: op === 'delete' ? payload.id : null })
     }
@@ -1385,13 +1397,26 @@ async function verifyHostedRecordingToken(token) {
       signal: AbortSignal.timeout(5000),
       redirect: 'error',
     })
-  } catch { return null }
+  } catch {
+    throw Object.assign(new Error('recording_auth_network_unavailable'), { code: 'recording_auth_network_unavailable' })
+  }
   if (!response.ok) {
     try { await response.body?.cancel() } catch {}
+    if (response.status === 408 || response.status === 429 || response.status >= 500) {
+      throw Object.assign(new Error('recording_auth_service_unavailable'), { code: 'recording_auth_service_unavailable' })
+    }
     return null
   }
   let identity
-  try { identity = await response.json() } catch { return null }
+  try { identity = await response.json() } catch (error) {
+    // A dropped connection while reading a successful response is transient,
+    // unlike a syntactically invalid account payload. Keep that distinction so
+    // the authorizer can use its bounded, previously verified offline grant.
+    if (error?.name === 'TypeError') {
+      throw Object.assign(new Error('recording_auth_network_unavailable'), { code: 'recording_auth_network_unavailable' })
+    }
+    return null
+  }
   const scope = String(identity?.user?.id || identity?.user?._id || '')
   if (!/^[a-zA-Z0-9._-]{1,160}$/.test(scope) || scope === 'guest') return null
   return { scope }

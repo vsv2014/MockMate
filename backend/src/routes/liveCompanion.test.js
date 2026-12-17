@@ -12,8 +12,10 @@ const { companionMock } = vi.hoisted(() => ({
 
 vi.mock('../models/LiveCompanion.js', () => ({ LiveCompanion: companionMock }))
 vi.mock('../middleware/auth.js', () => ({
-  requireAuth: (req, _res, next) => {
-    req.userId = req.get('x-test-user') || '64f000000000000000000001'
+  requireAuth: (req, res, next) => {
+    const userId = req.get('x-test-user')
+    if (!userId) return res.status(401).json({ error: 'Authentication required.' })
+    req.userId = userId
     next()
   },
 }))
@@ -50,11 +52,71 @@ beforeEach(() => {
   for (const mock of Object.values(companionMock)) mock.mockReset()
 })
 afterEach(() => {
+  vi.restoreAllMocks()
   if (originalSecret === undefined) delete process.env.JWT_SECRET
   else process.env.JWT_SECRET = originalSecret
 })
 
 describe('authenticated, ephemeral phone companion routes', () => {
+  it('requires an authenticated account for pairing, polling, snapshot updates, and revocation', async () => {
+    await withServer(async base => {
+      const requests = [
+        fetch(`${base}/companion/pairings`, { method: 'POST' }),
+        fetch(`${base}/companion/pair`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: 'ABCD-EFGH-JK23' }) }),
+        fetch(`${base}/companion/${companionId}`),
+        fetch(`${base}/companion/${companionId}/snapshot`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: 'Q', status: 'waiting' }) }),
+        fetch(`${base}/companion/${companionId}`, { method: 'DELETE' }),
+      ]
+      const responses = await Promise.all(requests)
+      expect(responses.map(response => response.status)).toEqual([401, 401, 401, 401, 401])
+      for (const response of responses) {
+        expect(response.headers.get('cache-control')).toBe('no-store')
+        await response.body?.cancel()
+      }
+      expect(companionMock.create).not.toHaveBeenCalled()
+      expect(companionMock.findOneAndUpdate).not.toHaveBeenCalled()
+      expect(companionMock.findOne).not.toHaveBeenCalled()
+      expect(companionMock.deleteOne).not.toHaveBeenCalled()
+    })
+  })
+
+  it('fails closed with generic no-store responses when hosted relay storage is unavailable', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    await withServer(async base => {
+      companionMock.create.mockRejectedValueOnce(new Error('sensitive Mongo connection detail'))
+      const create = await post(base, '/pairings')
+      expect(create.status).toBe(503)
+      expect(create.headers.get('cache-control')).toBe('no-store')
+      expect(await create.json()).toMatchObject({ error: expect.stringContaining('Could not create a phone-companion code') })
+
+      companionMock.findOneAndUpdate.mockRejectedValueOnce(new Error('sensitive Mongo connection detail'))
+      const pair = await post(base, '/pair', { code: 'ABCD-EFGH-JK23' })
+      expect(pair.status).toBe(503)
+      expect(await pair.json()).toMatchObject({ error: expect.stringContaining('Could not pair this phone') })
+
+      companionMock.findOne.mockRejectedValueOnce(new Error('sensitive Mongo connection detail'))
+      const read = await fetch(`${base}/companion/${companionId}`, { headers: { 'X-Test-User': ownerA } })
+      expect(read.status).toBe(503)
+      expect(await read.json()).toMatchObject({ error: expect.stringContaining('Could not refresh the phone companion') })
+
+      companionMock.findOneAndUpdate.mockRejectedValueOnce(new Error('sensitive Mongo connection detail'))
+      const publish = await fetch(`${base}/companion/${companionId}/snapshot`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Test-User': ownerA },
+        body: JSON.stringify({ question: 'Current question', status: 'waiting' }),
+      })
+      expect(publish.status).toBe(503)
+      expect(await publish.json()).toMatchObject({ error: expect.stringContaining('Could not send the latest hint') })
+
+      companionMock.deleteOne.mockRejectedValueOnce(new Error('sensitive Mongo connection detail'))
+      const stop = await fetch(`${base}/companion/${companionId}`, { method: 'DELETE', headers: { 'X-Test-User': ownerA } })
+      expect(stop.status).toBe(503)
+      const stopBody = await stop.json()
+      expect(stopBody).toMatchObject({ error: expect.stringContaining('Could not stop the phone companion') })
+      expect(JSON.stringify(stopBody)).not.toContain('sensitive Mongo connection detail')
+      for (const response of [pair, read, publish, stop]) expect(response.headers.get('cache-control')).toBe('no-store')
+    })
+  })
+
   it('creates a one-use code but stores only its account-secret HMAC', async () => {
     companionMock.create.mockImplementation(async doc => ({ _id: companionId, ...doc }))
     await withServer(async base => {

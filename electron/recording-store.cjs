@@ -270,7 +270,7 @@ class RecordingStore {
     return key
   }
 
-  async loadAccountKey(expectedScopeHash, { create = false } = {}) {
+  async loadAccountKey(expectedScopeHash, { create = false, allowLegacyMigration = false } = {}) {
     if (!/^[a-f0-9]{64}$/.test(expectedScopeHash)) throw fail('invalid_scope')
     if (this.accountKeys.has(expectedScopeHash)) return this.accountKeys.get(expectedScopeHash)
     const existing = this.accountKeyLoads.get(expectedScopeHash)
@@ -278,13 +278,13 @@ class RecordingStore {
       const key = await existing
       if (key || !create) return key
     }
-    const loading = this.loadAccountKeyUnlocked(expectedScopeHash, { create })
+    const loading = this.loadAccountKeyUnlocked(expectedScopeHash, { create, allowLegacyMigration })
     this.accountKeyLoads.set(expectedScopeHash, loading)
     try { return await loading }
     finally { if (this.accountKeyLoads.get(expectedScopeHash) === loading) this.accountKeyLoads.delete(expectedScopeHash) }
   }
 
-  async loadAccountKeyUnlocked(expectedScopeHash, { create = false } = {}) {
+  async loadAccountKeyUnlocked(expectedScopeHash, { create = false, allowLegacyMigration = false } = {}) {
     if (this.accountKeys.has(expectedScopeHash)) return this.accountKeys.get(expectedScopeHash)
     if (!isSafeStorageAvailable(this.safeStorage, this.platform)) throw fail('recording_secure_storage_unavailable')
     const keyPath = this.accountKeyPath(expectedScopeHash)
@@ -293,8 +293,8 @@ class RecordingStore {
     catch (error) {
       if (error?.code !== 'ENOENT') throw fail('recording_secure_storage_unavailable')
       if (!create) return null
-      if (await this.hasEncryptedDataForScope(expectedScopeHash)
-        || await exists(path.join(this.directory, expectedScopeHash, RETENTION_POLICY_FILE_NAME))) {
+      if (!allowLegacyMigration && (await this.hasEncryptedDataForScope(expectedScopeHash)
+        || await exists(path.join(this.directory, expectedScopeHash, RETENTION_POLICY_FILE_NAME)))) {
         throw fail('recording_encryption_key_missing')
       }
       const key = crypto.randomBytes(32)
@@ -355,6 +355,39 @@ class RecordingStore {
       if (entries.some(name => name === MANIFEST_FILE_NAME || name.startsWith('capture.webm.'))) return true
     }
     return false
+  }
+
+  async loadAccountKeyForLegacyMigration(expectedScopeHash) {
+    const existing = await this.loadAccountKey(expectedScopeHash)
+    if (existing) return existing
+    await this.assertOnlySharedKeyEncryptedRecords(expectedScopeHash)
+    return this.loadAccountKey(expectedScopeHash, { create: true, allowLegacyMigration: true })
+  }
+
+  async assertOnlySharedKeyEncryptedRecords(expectedScopeHash) {
+    const scopeDirectory = path.join(this.directory, expectedScopeHash)
+    if (await exists(path.join(scopeDirectory, RETENTION_POLICY_FILE_NAME))) {
+      throw fail('recording_encryption_key_missing')
+    }
+    for (const item of await this.recordingDirectories()) {
+      if (item.scopeHash !== expectedScopeHash) continue
+      let entries
+      try { entries = await fsp.readdir(item.directory) }
+      catch (error) { if (error?.code === 'ENOENT') continue; throw fail('recordings_store_unavailable') }
+
+      const hasSharedMedia = entries.includes(SHARED_MEDIA_FILE_NAME) || entries.includes(SHARED_PART_FILE_NAME)
+      const hasVersion3Media = entries.some(name => name.startsWith('capture.webm.k2.'))
+      const hasMigrationArtifacts = entries.some(name => name === 'manifest.shared-key-v1.bak' || /^manifest\..+\.tmp$/.test(name))
+      if (hasVersion3Media || hasMigrationArtifacts) throw fail('recording_encryption_key_missing')
+
+      if (!entries.includes(MANIFEST_FILE_NAME)) {
+        if (hasSharedMedia) throw fail('recording_encryption_key_missing')
+        continue
+      }
+      const manifest = await this.readManifestFromDirectory(item.directory, expectedScopeHash, item.id)
+      if (manifest.schemaVersion !== PREVIOUS_RECORDING_SCHEMA_VERSION) throw fail('recording_encryption_key_missing')
+      if (manifest.byteLength > 0 && !hasSharedMedia) throw fail('recording_encryption_key_missing')
+    }
   }
 
   async hasLegacyEncryptedData() {
@@ -1199,17 +1232,35 @@ class RecordingStore {
     const sourcePath = hasSharedFinal ? sharedFinalPath : sharedPartPath
     const stat = hasSharedFinal || hasSharedPart ? await fsp.stat(sourcePath) : { size: 0 }
     await this.assertFreeSpace(directory, stat.size + this.diskReserveBytes)
-    const key = await this.loadAccountKey(expectedScopeHash, { create: true })
+    const key = await this.loadAccountKeyForLegacyMigration(expectedScopeHash)
+    const previousPolicy = oldManifest.retentionPolicy
+    const hasExplicitDaysPolicy = previousPolicy?.mode === 'days'
+      && RETENTION_CHOICES_DAYS.includes(Number(previousPolicy.days))
+      && Number.isFinite(Date.parse(previousPolicy.anchorAt))
+    const hasExplicitKeepPolicy = previousPolicy?.mode === 'keep-until-deleted'
+      && previousPolicy.days == null
+    const hasExplicitPolicy = hasExplicitDaysPolicy || hasExplicitKeepPolicy
+    const isAlreadyProtected = previousPolicy?.mode === 'legacy-protected'
+      || oldManifest.legacyProtection?.protected === true
+    const preserveLegacy = isAlreadyProtected || !hasExplicitPolicy
+    const legacyProtection = preserveLegacy
+      ? oldManifest.legacyProtection?.protected === true
+        ? oldManifest.legacyProtection
+        : { protected: true, protectedAt: new Date(this.now()).toISOString(), sourceSchemaVersion: PREVIOUS_RECORDING_SCHEMA_VERSION }
+      : oldManifest.legacyProtection || null
+    const retentionPolicy = preserveLegacy
+      ? { mode: 'legacy-protected' }
+      : hasExplicitDaysPolicy
+        ? { mode: 'days', days: Number(previousPolicy.days), anchorAt: previousPolicy.anchorAt, source: 'existing-policy' }
+        : { mode: 'keep-until-deleted', days: null, anchorAt: null, source: 'existing-policy' }
     const manifest = {
       ...oldManifest,
       schemaVersion: RECORDING_SCHEMA_VERSION,
       keyVersion: 2,
       mediaFileName: MEDIA_FILE_NAME,
       createdAt: oldManifest.createdAt || oldManifest.startedAt,
-      retentionPolicy: oldManifest.retentionPolicy || {
-        mode: 'days', days: RETENTION_DAYS, anchorAt: oldManifest.startedAt, source: 'existing-default',
-      },
-      legacyProtection: null,
+      retentionPolicy,
+      legacyProtection,
     }
     const temporaryMedia = path.join(directory, `capture.webm.k2.${process.pid}.${this.randomUUID()}.rotate.tmp`)
     const targetName = manifest.status === 'recording' ? this.partName(manifest) : this.mediaName(manifest)

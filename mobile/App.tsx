@@ -442,7 +442,7 @@ function CompanionScreen({ companionId, onCompanionChange, restoreError }: { com
   const hint = snapshot?.hint
   const answer = hint?.fullAnswer || ''
   return <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
-    <Header eyebrow="PHONE COMPANION" title={companionId ? 'Live interview hints' : 'Pair with desktop Live'} subtitle="Keep Zoom, Teams, or Meet on the computer. The desktop captures the permitted audio source; this phone receives private text hints and never captures another app’s call audio." />
+    <Header eyebrow="PHONE COMPANION" title={companionId ? 'Live interview hints' : 'Pair with desktop Live'} subtitle="Keep Zoom, Teams, or Meet on the computer. The desktop captures the permitted audio source; this phone receives private text hints only, never captures call audio, and never receives the desktop recording files." />
     {!!restoreError && <Banner text={`${restoreError} If an earlier pairing is still active, stop it on desktop; the relay expires within two hours.`} />}
 
     {!companionId ? <>
@@ -454,7 +454,7 @@ function CompanionScreen({ companionId, onCompanionChange, restoreError }: { com
       </View>
       <View style={styles.card}>
         <Text style={styles.cardTitle}>Privacy by design</Text>
-        <Text style={styles.muted}>Only the latest interviewer question and allowlisted AI hint fields are relayed over the authenticated HTTPS API. No meeting audio, full transcript, résumé, profile, or screen capture is sent to this phone. The relay is deleted when desktop Live ends, you tap Stop here, or the account is deleted; it expires after two hours if cleanup cannot reach the server.</Text>
+        <Text style={styles.muted}>Only the latest interviewer question and allowlisted AI hint fields are relayed over the authenticated HTTPS API. No recording media, meeting audio, full transcript, résumé, profile, or screen capture is sent to this phone; desktop recording files stay on the computer. The relay is deleted when desktop Live ends, you tap Stop here, or the account is deleted; it expires after two hours if cleanup cannot reach the server.</Text>
       </View>
       <Field label="12-character desktop code" value={pairCode} onChangeText={value => { setPairCode(normalizeCompanionCode(value)); setError(''); setEnded(false) }} placeholder="ABCD-EFGH-JK23" autoCapitalize="characters" autoCorrect={false} maxLength={14} />
       <PrimaryButton label="Pair phone" onPress={pair} busy={busy} disabled={!isValidCompanionCode(pairCode)} />
