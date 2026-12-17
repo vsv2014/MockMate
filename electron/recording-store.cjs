@@ -1,6 +1,6 @@
 // Local-first desktop media store. App-managed media and manifests are encrypted
-// at rest with AES-256-GCM. The data key is wrapped by Electron safeStorage; this
-// module has no network/upload path and never writes plaintext recordings.
+// at rest with AES-256-GCM and versioned, per-account keys wrapped by Electron
+// safeStorage. This module has no network/upload path and never writes plaintext recordings.
 const fs = require('node:fs')
 const fsp = fs.promises
 const path = require('node:path')
@@ -8,7 +8,8 @@ const crypto = require('node:crypto')
 const { Readable } = require('node:stream')
 
 const MiB = 1024 * 1024
-const RECORDING_SCHEMA_VERSION = 2
+const RECORDING_SCHEMA_VERSION = 3
+const PREVIOUS_RECORDING_SCHEMA_VERSION = 2
 const LEGACY_RECORDING_SCHEMA_VERSION = 1
 const MIN_START_FREE_BYTES = 512 * MiB
 const DISK_RESERVE_BYTES = 256 * MiB
@@ -20,14 +21,23 @@ const LEGACY_FALLBACK_CHUNK_BYTES = 8 * MiB
 const RETENTION_DAYS = 30
 const RETENTION_MS = RETENTION_DAYS * 24 * 60 * 60 * 1000
 const RETENTION_SWEEP_INTERVAL_MS = 6 * 60 * 60 * 1000
+const RETENTION_CHOICES_DAYS = Object.freeze([7, 30, 90])
 const KEY_FILE_NAME = 'recording-key-v1.bin'
+const ACCOUNT_KEY_DIRECTORY = 'recording-keyring-v2'
+const ACCOUNT_KEY_SUFFIX = '.wrapped-key-v2.bin'
+const RETENTION_POLICY_FILE_NAME = 'retention-policy.enc'
 const MANIFEST_FILE_NAME = 'manifest.enc'
 const LEGACY_MANIFEST_FILE_NAME = 'manifest.json'
-const MEDIA_FILE_NAME = 'capture.webm.enc'
-const PART_FILE_NAME = 'capture.webm.enc.part'
+const SHARED_MEDIA_FILE_NAME = 'capture.webm.enc'
+const SHARED_PART_FILE_NAME = 'capture.webm.enc.part'
+const MEDIA_FILE_NAME = 'capture.webm.k2.enc'
+const PART_FILE_NAME = 'capture.webm.k2.enc.part'
 const LEGACY_MEDIA_FILE_NAME = 'capture.webm'
 const LEGACY_PART_FILE_NAME = 'capture.webm.part'
+const MIGRATION_LOCK_FILE_NAME = '.recording-migration.lock'
+const LEGACY_PROVENANCE_MAX_BYTES = 1024 * 1024
 const MANIFEST_MAGIC = Buffer.from('MMRMAN1!')
+const RETENTION_MAGIC = Buffer.from('MMRPOL1!')
 const CHUNK_MAGIC = Buffer.from('MMRC')
 const GCM_IV_BYTES = 12
 const GCM_TAG_BYTES = 16
@@ -36,6 +46,7 @@ const CHUNK_RECORD_OVERHEAD = CHUNK_HEADER_BYTES + GCM_TAG_BYTES
 const VALID_SCOPE = /^[a-zA-Z0-9._-]{1,160}$/
 const VALID_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const VALID_FAILURE_CODE = /^[a-z][a-z0-9_]{0,63}$/
+const migrationLocks = new Map()
 
 const fail = code => Object.assign(new Error(code), { code })
 const scopeHash = scope => crypto.createHash('sha256').update(String(scope)).digest('hex')
@@ -61,6 +72,14 @@ function normalizeChunk(data) {
 function safeFilePart(value, fallback) {
   if (typeof value !== 'string') return fallback
   return value.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, MAX_SOURCE_NAME_CHARS).trim() || fallback
+}
+
+function normalizeRetentionPolicy(policy) {
+  if (policy?.mode === 'keep-until-deleted') return { mode: 'keep-until-deleted', days: null }
+  if (policy?.mode === 'days' && RETENTION_CHOICES_DAYS.includes(Number(policy.days))) {
+    return { mode: 'days', days: Number(policy.days) }
+  }
+  throw fail('recording_retention_policy_invalid')
 }
 
 function isSafeStorageAvailable(safeStorage, platform) {
@@ -166,6 +185,7 @@ class RecordingStore {
     minStartFreeBytes = MIN_START_FREE_BYTES,
     diskReserveBytes = DISK_RESERVE_BYTES,
     maxChunkBytes = MAX_CHUNK_BYTES,
+    beforeRecordingRemove = null,
   } = {}) {
     if (typeof directory !== 'string' || !directory) throw fail('recordings_directory_invalid')
     this.directory = path.resolve(directory)
@@ -177,25 +197,36 @@ class RecordingStore {
     this.minStartFreeBytes = minStartFreeBytes
     this.diskReserveBytes = diskReserveBytes
     this.maxChunkBytes = maxChunkBytes
-    this.key = null
+    this.accountKeys = new Map()
+    this.accountKeyLoads = new Map()
+    this.legacyKey = null
     this.scopeLocks = new Map()
+    this.operationLeases = new Map()
+    this.beforeRecordingRemove = typeof beforeRecordingRemove === 'function' ? beforeRecordingRemove : null
     this.initialized = false
     this.initializing = null
     this.lastRetentionSweepAt = Number.NEGATIVE_INFINITY
   }
 
   get keyFilePath() { return path.join(this.directory, KEY_FILE_NAME) }
+  get accountKeyDirectoryPath() { return path.join(this.directory, ACCOUNT_KEY_DIRECTORY) }
+  accountKeyPath(hash) { return path.join(this.accountKeyDirectoryPath, `${hash}${ACCOUNT_KEY_SUFFIX}`) }
 
   async initialize() {
     if (this.initialized) return
     if (this.initializing) return this.initializing
     const initializing = (async () => {
       await fsp.mkdir(this.directory, { recursive: true, mode: 0o700 })
-      await this.loadOrCreateKey()
+      await fsp.mkdir(this.accountKeyDirectoryPath, { recursive: true, mode: 0o700 })
       const recordingDirectories = await this.recordingDirectories()
-      for (const item of recordingDirectories) await this.migrateLegacyDirectory(item)
-      for (const item of await this.recordingDirectories()) await this.recover(item.directory, item.scopeHash, item.id)
+      for (const item of recordingDirectories) {
+        await this.withMigrationLock(item, async () => {
+          await this.migrateLegacyDirectoryUnlocked(item)
+          await this.recover(item.directory, item.scopeHash, item.id)
+        })
+      }
       await this.cleanupExpiredInternal({ force: true })
+      await this.removeLegacyKeyIfMigrated()
       this.initialized = true
     })()
     this.initializing = initializing
@@ -204,61 +235,158 @@ class RecordingStore {
     }
   }
 
-  async securityStatus() {
+  async securityStatus(scope = 'guest') {
     try {
+      validateScope(scope)
       await this.initialize()
+      await this.loadAccountKey(scopeHash(scope), { create: true })
       return { available: true, code: null }
     } catch (error) {
       return { available: false, code: error?.code || 'recording_secure_storage_unavailable' }
     }
   }
 
-  async loadOrCreateKey() {
-    if (this.key) return this.key
-    if (!isSafeStorageAvailable(this.safeStorage, this.platform)) throw fail('recording_secure_storage_unavailable')
+  async loadLegacySharedKey({ required = false } = {}) {
+    if (this.legacyKey) return this.legacyKey
+    if (!isSafeStorageAvailable(this.safeStorage, this.platform)) {
+      if (required) throw fail('recording_secure_storage_unavailable')
+      return null
+    }
+    let wrapped
+    try { wrapped = await fsp.readFile(this.keyFilePath) }
+    catch (error) {
+      if (error?.code === 'ENOENT') {
+        if (required) throw fail('recording_encryption_key_missing')
+        return null
+      }
+      throw fail('recording_secure_storage_unavailable')
+    }
+    let encoded
+    try { encoded = this.safeStorage.decryptString(wrapped) }
+    catch { throw fail('recording_encryption_key_unavailable') }
+    const key = Buffer.from(String(encoded), 'base64')
+    if (key.length !== 32) throw fail('recording_encryption_key_unavailable')
+    this.legacyKey = key
+    return key
+  }
 
-    try {
-      const wrapped = await fsp.readFile(this.keyFilePath)
-      let encoded
-      try { encoded = this.safeStorage.decryptString(wrapped) } catch { throw fail('recording_encryption_key_unavailable') }
-      const key = Buffer.from(String(encoded), 'base64')
-      if (key.length !== 32) throw fail('recording_encryption_key_unavailable')
-      this.key = key
-      return key
-    } catch (error) {
-      if (error?.code !== 'ENOENT') {
-        if (error?.code === 'recording_encryption_key_unavailable') throw error
-        throw fail('recording_secure_storage_unavailable')
+  async loadAccountKey(expectedScopeHash, { create = false } = {}) {
+    if (!/^[a-f0-9]{64}$/.test(expectedScopeHash)) throw fail('invalid_scope')
+    if (this.accountKeys.has(expectedScopeHash)) return this.accountKeys.get(expectedScopeHash)
+    const existing = this.accountKeyLoads.get(expectedScopeHash)
+    if (existing) {
+      const key = await existing
+      if (key || !create) return key
+    }
+    const loading = this.loadAccountKeyUnlocked(expectedScopeHash, { create })
+    this.accountKeyLoads.set(expectedScopeHash, loading)
+    try { return await loading }
+    finally { if (this.accountKeyLoads.get(expectedScopeHash) === loading) this.accountKeyLoads.delete(expectedScopeHash) }
+  }
+
+  async loadAccountKeyUnlocked(expectedScopeHash, { create = false } = {}) {
+    if (this.accountKeys.has(expectedScopeHash)) return this.accountKeys.get(expectedScopeHash)
+    if (!isSafeStorageAvailable(this.safeStorage, this.platform)) throw fail('recording_secure_storage_unavailable')
+    const keyPath = this.accountKeyPath(expectedScopeHash)
+    let wrapped
+    try { wrapped = await fsp.readFile(keyPath) }
+    catch (error) {
+      if (error?.code !== 'ENOENT') throw fail('recording_secure_storage_unavailable')
+      if (!create) return null
+      if (await this.hasEncryptedDataForScope(expectedScopeHash)
+        || await exists(path.join(this.directory, expectedScopeHash, RETENTION_POLICY_FILE_NAME))) {
+        throw fail('recording_encryption_key_missing')
+      }
+      const key = crypto.randomBytes(32)
+      const envelope = JSON.stringify({ version: 2, scopeHash: expectedScopeHash, key: key.toString('base64') })
+      let encrypted
+      try { encrypted = this.safeStorage.encryptString(envelope) }
+      catch { throw fail('recording_secure_storage_unavailable') }
+      const temporary = path.join(this.accountKeyDirectoryPath,
+        `.${expectedScopeHash}.${process.pid}.${this.randomUUID()}.tmp`)
+      let handle
+      try {
+        handle = await fsp.open(temporary, 'wx', 0o600)
+        await handle.writeFile(encrypted)
+        await handle.sync()
+        await handle.close()
+        handle = null
+        try { await fsp.link(temporary, keyPath) }
+        catch (linkError) {
+          if (linkError?.code !== 'EEXIST') throw linkError
+          return this.loadAccountKeyUnlocked(expectedScopeHash)
+        }
+        await syncDirectory(this.accountKeyDirectoryPath)
+        this.accountKeys.set(expectedScopeHash, key)
+        return key
+      } catch (writeError) {
+        try { await handle?.close() } catch {}
+        throw fail(writeError?.code === 'ENOSPC' ? 'insufficient_disk_space' : 'recording_secure_storage_unavailable')
+      } finally {
+        try { await fsp.rm(temporary, { force: true }) } catch {}
       }
     }
 
-    if (await this.hasEncryptedData()) throw fail('recording_encryption_key_missing')
-    const key = crypto.randomBytes(32)
-    let wrapped
-    try { wrapped = this.safeStorage.encryptString(key.toString('base64')) }
-    catch { throw fail('recording_secure_storage_unavailable') }
-    try {
-      const handle = await fsp.open(this.keyFilePath, 'wx', 0o600)
-      try { await handle.writeFile(wrapped); await handle.sync() } finally { await handle.close() }
-      await syncDirectory(this.directory)
-      this.key = key
-      return key
-    } catch (error) {
-      if (error?.code === 'EEXIST') return this.loadOrCreateKey()
-      throw fail(error?.code === 'ENOSPC' ? 'insufficient_disk_space' : 'recording_secure_storage_unavailable')
-    }
+    let decoded
+    try { decoded = JSON.parse(this.safeStorage.decryptString(wrapped)) }
+    catch { throw fail('recording_encryption_key_unavailable') }
+    if (decoded?.version !== 2 || decoded.scopeHash !== expectedScopeHash) throw fail('recording_encryption_key_unavailable')
+    const key = Buffer.from(String(decoded.key || ''), 'base64')
+    if (key.length !== 32) throw fail('recording_encryption_key_unavailable')
+    this.accountKeys.set(expectedScopeHash, key)
+    return key
   }
 
-  async hasEncryptedData() {
+  async keyForManifest(manifest) {
+    if (manifest?.schemaVersion === PREVIOUS_RECORDING_SCHEMA_VERSION || manifest?.keyVersion === 1) {
+      return this.loadLegacySharedKey({ required: true })
+    }
+    const key = await this.loadAccountKey(manifest.scopeHash)
+    if (!key) throw fail('recording_encryption_key_missing')
+    return key
+  }
+
+  async hasEncryptedDataForScope(expectedScopeHash) {
+    for (const item of await this.recordingDirectories()) {
+      if (item.scopeHash !== expectedScopeHash) continue
+      let entries
+      try { entries = await fsp.readdir(item.directory) }
+      catch (error) { if (error?.code === 'ENOENT') continue; throw fail('recordings_store_unavailable') }
+      if (entries.some(name => name === MANIFEST_FILE_NAME || name.startsWith('capture.webm.'))) return true
+    }
+    return false
+  }
+
+  async hasLegacyEncryptedData() {
     for (const item of await this.recordingDirectories()) {
       let entries
       try { entries = await fsp.readdir(item.directory) }
       catch (error) { if (error?.code === 'ENOENT') continue; throw fail('recordings_store_unavailable') }
-      if (entries.some(name => name === MANIFEST_FILE_NAME
-        || /^manifest\..+\.tmp$/.test(name)
-        || name.startsWith('capture.webm.enc'))) return true
+      if (entries.includes(MANIFEST_FILE_NAME) && entries.includes(SHARED_MEDIA_FILE_NAME)) {
+        try {
+          const manifest = await this.readManifestFromDirectory(item.directory, item.scopeHash, item.id)
+          if (manifest.schemaVersion === PREVIOUS_RECORDING_SCHEMA_VERSION) return true
+        } catch { return true }
+      }
     }
     return false
+  }
+
+  async removeLegacyKeyIfMigrated() {
+    let hasSharedManifest = false
+    for (const item of await this.recordingDirectories()) {
+      try {
+        const manifest = await this.readManifestFromDirectory(item.directory, item.scopeHash, item.id)
+        if (manifest.schemaVersion === PREVIOUS_RECORDING_SCHEMA_VERSION) { hasSharedManifest = true; break }
+      } catch { hasSharedManifest = true; break }
+    }
+    if (hasSharedManifest) return false
+    try {
+      await fsp.rm(this.keyFilePath, { force: true })
+      await syncDirectory(this.directory)
+      this.legacyKey = null
+      return true
+    } catch { throw fail('recording_legacy_key_cleanup_failed') }
   }
 
   async recordingDirectories() {
@@ -288,8 +416,69 @@ class RecordingStore {
     return path.join(this.scopeDirectory(scope), validateId(id))
   }
 
+  operationKey(expectedScopeHash, id) { return `${expectedScopeHash}:${id}` }
+
+  registerStreamLease(expectedScopeHash, id, stream) {
+    const key = this.operationKey(expectedScopeHash, id)
+    let leases = this.operationLeases.get(key)
+    if (!leases) { leases = new Set(); this.operationLeases.set(key, leases) }
+    leases.add(stream)
+    stream.on('error', () => {})
+    const release = () => {
+      leases.delete(stream)
+      if (leases.size === 0 && this.operationLeases.get(key) === leases) this.operationLeases.delete(key)
+    }
+    stream.once('close', release)
+    return stream
+  }
+
+  async cancelRecordingOperationsByHash(expectedScopeHash, id, timeoutMs = 5_000) {
+    const leases = this.operationLeases.get(this.operationKey(expectedScopeHash, id))
+    if (!leases?.size) return
+    const pending = [...leases]
+    for (const stream of pending) {
+      try { stream.destroy(fail('recording_operation_cancelled')) } catch {}
+    }
+    const deadline = Date.now() + timeoutMs
+    while (this.operationLeases.has(this.operationKey(expectedScopeHash, id)) && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    if (this.operationLeases.has(this.operationKey(expectedScopeHash, id))) throw fail('recording_operation_busy')
+  }
+
+  async cancelScopeOperations(scope, timeoutMs = 5_000) {
+    const expectedScopeHash = scopeHash(validateScope(scope))
+    const keys = [...this.operationLeases.keys()].filter(key => key.startsWith(`${expectedScopeHash}:`))
+    for (const key of keys) {
+      const id = key.slice(expectedScopeHash.length + 1)
+      await this.cancelRecordingOperationsByHash(expectedScopeHash, id, timeoutMs)
+    }
+  }
+
+  forgetAccountKey(scope) { this.accountKeys.delete(scopeHash(validateScope(scope))) }
+
+  async removeRecordingDirectory(item) {
+    await this.beforeRecordingRemove?.({ scopeHash: item.scopeHash, id: item.id })
+    await this.cancelRecordingOperationsByHash(item.scopeHash, item.id)
+    try { await fsp.rm(item.directory, { recursive: true, force: false }) }
+    catch (error) { if (error?.code !== 'ENOENT') throw error }
+    await syncDirectory(path.dirname(item.directory))
+  }
+
   manifestPath(scope, id) {
     return path.join(this.recordingDirectory(scope, id), MANIFEST_FILE_NAME)
+  }
+
+  mediaName(manifest) {
+    return manifest?.schemaVersion === PREVIOUS_RECORDING_SCHEMA_VERSION
+      ? SHARED_MEDIA_FILE_NAME
+      : manifest?.mediaFileName || MEDIA_FILE_NAME
+  }
+
+  partName(manifest) {
+    return manifest?.schemaVersion === PREVIOUS_RECORDING_SCHEMA_VERSION
+      ? SHARED_PART_FILE_NAME
+      : `${this.mediaName(manifest)}.part`
   }
 
   async assertFreeSpace(target, requiredBytes) {
@@ -299,41 +488,148 @@ class RecordingStore {
     return freeBytes
   }
 
-  manifestAad(manifest) {
-    return Buffer.from(`mockmate:recording:manifest:v${RECORDING_SCHEMA_VERSION}:${manifest.scopeHash}:${manifest.id}`)
+  defaultRetentionPolicy() { return { mode: 'days', days: RETENTION_DAYS } }
+
+  async readRetentionPolicyForHash(expectedScopeHash) {
+    const filename = path.join(this.directory, expectedScopeHash, RETENTION_POLICY_FILE_NAME)
+    let wrapped
+    try { wrapped = await fsp.readFile(filename) }
+    catch (error) {
+      if (error?.code === 'ENOENT') return this.defaultRetentionPolicy()
+      throw fail('recording_retention_unavailable')
+    }
+    const key = await this.loadAccountKey(expectedScopeHash)
+    if (!key) throw fail('recording_encryption_key_missing')
+    let decoded
+    try {
+      decoded = this.decryptEnvelope(
+        RETENTION_MAGIC,
+        wrapped,
+        Buffer.from(`mockmate:recording:retention:v1:${expectedScopeHash}`),
+        'recording_retention_invalid',
+        key,
+      )
+    } catch (error) { throw error }
+    let stored
+    try { stored = JSON.parse(decoded.toString('utf8')) } catch { throw fail('recording_retention_invalid') }
+    if (stored?.version !== 1) throw fail('recording_retention_invalid')
+    return normalizeRetentionPolicy(stored.policy)
+  }
+
+  async writeRetentionPolicyForHash(expectedScopeHash, policy) {
+    const normalized = normalizeRetentionPolicy(policy)
+    const key = await this.loadAccountKey(expectedScopeHash, { create: true })
+    const directory = path.join(this.directory, expectedScopeHash)
+    await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
+    const target = path.join(directory, RETENTION_POLICY_FILE_NAME)
+    const temporary = path.join(directory, `retention.${process.pid}.${this.randomUUID()}.tmp`)
+    let handle
+    try {
+      const encrypted = this.encryptEnvelope(
+        RETENTION_MAGIC,
+        Buffer.from(JSON.stringify({ version: 1, policy: normalized }), 'utf8'),
+        Buffer.from(`mockmate:recording:retention:v1:${expectedScopeHash}`),
+        key,
+      )
+      handle = await fsp.open(temporary, 'wx', 0o600)
+      await handle.writeFile(encrypted)
+      await handle.sync()
+      await handle.close()
+      handle = null
+      await fsp.rename(temporary, target)
+      await syncDirectory(directory)
+    } catch (error) {
+      try { await handle?.close() } catch {}
+      try { await fsp.rm(temporary, { force: true }) } catch {}
+      if (error?.code === 'ENOSPC') throw fail('insufficient_disk_space')
+      throw error
+    }
+    return normalized
+  }
+
+  async getRetentionPolicy(scope) {
+    validateScope(scope)
+    await this.initialize()
+    const hash = scopeHash(scope)
+    await this.loadAccountKey(hash, { create: true })
+    return this.readRetentionPolicyForHash(hash)
+  }
+
+  async setRetentionPolicy({ scope, policy } = {}) {
+    validateScope(scope)
+    const normalized = normalizeRetentionPolicy(policy)
+    await this.initialize()
+    const hash = scopeHash(scope)
+    return this.withScopeHashLock(hash, () => this.writeRetentionPolicyForHash(hash, normalized))
+  }
+
+  async adoptLegacyRetention(scope) {
+    validateScope(scope)
+    await this.initialize()
+    const hash = scopeHash(scope)
+    return this.withScopeHashLock(hash, async () => {
+      const policy = await this.readRetentionPolicyForHash(hash)
+      const adoptedAt = new Date(this.now()).toISOString()
+      let adopted = 0
+      let entries = []
+      try { entries = await fsp.readdir(path.join(this.directory, hash), { withFileTypes: true }) }
+      catch (error) { if (error?.code !== 'ENOENT') throw fail('recordings_store_unavailable') }
+      for (const entry of entries) {
+        if (!entry.isDirectory() || !VALID_ID.test(entry.name)) continue
+        const recordDirectory = path.join(this.directory, hash, entry.name)
+        const manifest = await this.readManifestFromDirectory(recordDirectory, hash, entry.name.toLowerCase())
+        if (manifest.retentionPolicy?.mode !== 'legacy-protected') continue
+        const next = {
+          ...manifest,
+          retentionPolicy: policy.mode === 'days'
+            ? { mode: 'days', days: policy.days, anchorAt: manifest.createdAt || manifest.startedAt, source: 'explicit-legacy-adoption' }
+            : { mode: 'keep-until-deleted', days: null, anchorAt: null, source: 'explicit-legacy-adoption' },
+          legacyProtection: { protected: false, adoptedAt },
+        }
+        await this.atomicManifest(recordDirectory, next)
+        adopted += 1
+      }
+      return { adopted, policy, adoptedAt }
+    })
+  }
+
+  manifestAad(manifest, version = manifest.schemaVersion) {
+    return Buffer.from(`mockmate:recording:manifest:v${version}:${manifest.scopeHash}:${manifest.id}`)
   }
 
   chunkAad(expectedScopeHash, id, index, size) {
     return Buffer.from(`mockmate:recording:chunk:v1:${expectedScopeHash}:${id}:${index}:${size}`)
   }
 
-  encryptEnvelope(magic, plaintext, aad) {
-    if (!this.key) throw fail('recording_secure_storage_unavailable')
+  encryptEnvelope(magic, plaintext, aad, key) {
+    if (!Buffer.isBuffer(key) || key.length !== 32) throw fail('recording_secure_storage_unavailable')
     const iv = crypto.randomBytes(GCM_IV_BYTES)
-    const cipher = crypto.createCipheriv('aes-256-gcm', this.key, iv)
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv)
     cipher.setAAD(aad)
     const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()])
     return Buffer.concat([magic, iv, cipher.getAuthTag(), ciphertext])
   }
 
-  decryptEnvelope(magic, data, aad, errorCode) {
+  decryptEnvelope(magic, data, aad, errorCode, key) {
     const minimum = magic.length + GCM_IV_BYTES + GCM_TAG_BYTES
-    if (!Buffer.isBuffer(data) || data.length < minimum || !data.subarray(0, magic.length).equals(magic)) throw fail(errorCode)
+    if (!Buffer.isBuffer(key) || key.length !== 32
+      || !Buffer.isBuffer(data) || data.length < minimum || !data.subarray(0, magic.length).equals(magic)) throw fail(errorCode)
     const ivStart = magic.length
     const tagStart = ivStart + GCM_IV_BYTES
     const dataStart = tagStart + GCM_TAG_BYTES
     try {
-      const decipher = crypto.createDecipheriv('aes-256-gcm', this.key, data.subarray(ivStart, tagStart))
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, data.subarray(ivStart, tagStart))
       decipher.setAAD(aad)
       decipher.setAuthTag(data.subarray(tagStart, dataStart))
       return Buffer.concat([decipher.update(data.subarray(dataStart)), decipher.final()])
     } catch { throw fail(errorCode) }
   }
 
-  encryptChunkRecord(expectedScopeHash, id, index, plaintext) {
+  encryptChunkRecord(expectedScopeHash, id, index, plaintext, key) {
+    if (!Buffer.isBuffer(key) || key.length !== 32) throw fail('recording_secure_storage_unavailable')
     if (plaintext.length > 0xffffffff) throw fail('recording_chunk_too_large')
     const iv = crypto.randomBytes(GCM_IV_BYTES)
-    const cipher = crypto.createCipheriv('aes-256-gcm', this.key, iv)
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv)
     cipher.setAAD(this.chunkAad(expectedScopeHash, id, index, plaintext.length))
     const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()])
     const header = Buffer.alloc(CHUNK_HEADER_BYTES)
@@ -343,7 +639,7 @@ class RecordingStore {
     return Buffer.concat([header, ciphertext, cipher.getAuthTag()])
   }
 
-  async decryptChunkAt(handle, expectedScopeHash, id, index, expectedSize, offset) {
+  async decryptChunkAt(handle, expectedScopeHash, id, index, expectedSize, offset, key) {
     const header = await readExactly(handle, CHUNK_HEADER_BYTES, offset)
     if (header.length !== CHUNK_HEADER_BYTES
       || !header.subarray(0, CHUNK_MAGIC.length).equals(CHUNK_MAGIC)
@@ -353,7 +649,7 @@ class RecordingStore {
     const ciphertextAndTag = await readExactly(handle, expectedSize + GCM_TAG_BYTES, offset + CHUNK_HEADER_BYTES)
     if (ciphertextAndTag.length !== expectedSize + GCM_TAG_BYTES) throw fail('recording_media_integrity_error')
     try {
-      const decipher = crypto.createDecipheriv('aes-256-gcm', this.key, iv)
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv)
       decipher.setAAD(this.chunkAad(expectedScopeHash, id, index, expectedSize))
       decipher.setAuthTag(ciphertextAndTag.subarray(expectedSize))
       const plaintext = Buffer.concat([decipher.update(ciphertextAndTag.subarray(0, expectedSize)), decipher.final()])
@@ -368,9 +664,15 @@ class RecordingStore {
   async atomicManifest(directory, manifest) {
     const target = path.join(directory, MANIFEST_FILE_NAME)
     const temporary = path.join(directory, `manifest.${process.pid}.${this.randomUUID()}.tmp`)
+    const key = await this.keyForManifest(manifest)
     let handle
     try {
-      const encrypted = this.encryptEnvelope(MANIFEST_MAGIC, Buffer.from(JSON.stringify(manifest), 'utf8'), this.manifestAad(manifest))
+      const encrypted = this.encryptEnvelope(
+        MANIFEST_MAGIC,
+        Buffer.from(JSON.stringify(manifest), 'utf8'),
+        this.manifestAad(manifest),
+        key,
+      )
       handle = await fsp.open(temporary, 'wx', 0o600)
       await handle.writeFile(encrypted)
       await handle.sync()
@@ -395,24 +697,62 @@ class RecordingStore {
     } catch (error) {
       if (error?.code === 'ENOENT') throw fail('recording_not_found')
       if (error?.code === 'recording_manifest_invalid') throw error
-      throw fail('recording_manifest_invalid')
+      throw fail('recording_manifest_unavailable')
     }
-    const aad = Buffer.from(`mockmate:recording:manifest:v${RECORDING_SCHEMA_VERSION}:${expectedScopeHash}:${expectedId}`)
-    const decrypted = this.decryptEnvelope(MANIFEST_MAGIC, data, aad, 'recording_manifest_invalid')
-    let manifest
-    try { manifest = JSON.parse(decrypted.toString('utf8')) } catch { throw fail('recording_manifest_invalid') }
-    if (!this.isValidManifest(manifest, expectedScopeHash, expectedId)) throw fail('recording_manifest_invalid')
-    return manifest
+
+    const candidates = []
+    const accountKey = await this.loadAccountKey(expectedScopeHash)
+    if (accountKey) candidates.push({ key: accountKey, version: RECORDING_SCHEMA_VERSION })
+    let sharedKey = null
+    try { sharedKey = await this.loadLegacySharedKey() }
+    catch (error) { if (!accountKey) throw error }
+    if (sharedKey) candidates.push({ key: sharedKey, version: PREVIOUS_RECORDING_SCHEMA_VERSION })
+    if (!candidates.length) throw fail('recording_encryption_key_missing')
+
+    for (const candidate of candidates) {
+      let decoded
+      try {
+        decoded = this.decryptEnvelope(
+          MANIFEST_MAGIC,
+          data,
+          Buffer.from(`mockmate:recording:manifest:v${candidate.version}:${expectedScopeHash}:${expectedId}`),
+          'recording_manifest_invalid',
+          candidate.key,
+        )
+      } catch { continue }
+      let manifest
+      try { manifest = JSON.parse(decoded.toString('utf8')) } catch { throw fail('recording_manifest_invalid') }
+      if (!this.isValidManifest(manifest, expectedScopeHash, expectedId)) throw fail('recording_manifest_invalid')
+      if ((candidate.version === RECORDING_SCHEMA_VERSION && manifest.schemaVersion !== RECORDING_SCHEMA_VERSION)
+        || (candidate.version === PREVIOUS_RECORDING_SCHEMA_VERSION && manifest.schemaVersion !== PREVIOUS_RECORDING_SCHEMA_VERSION)) {
+        throw fail('recording_manifest_invalid')
+      }
+      return manifest
+    }
+    throw fail('recording_manifest_invalid')
   }
 
   isValidManifest(manifest, expectedScopeHash, expectedId) {
-    if (manifest?.schemaVersion !== RECORDING_SCHEMA_VERSION
+    if (![PREVIOUS_RECORDING_SCHEMA_VERSION, RECORDING_SCHEMA_VERSION].includes(manifest?.schemaVersion)
       || manifest.id !== expectedId
       || manifest.scopeHash !== expectedScopeHash
       || !Array.isArray(manifest.chunkSizes)
       || manifest.chunkSizes.length > MAX_MANIFEST_CHUNKS
       || manifest.chunkSizes.some(size => !Number.isSafeInteger(size) || size < 0 || size > MAX_CHUNK_BYTES)
       || !['recording', 'complete', 'interrupted', 'failed'].includes(manifest.status)) return false
+    if (manifest.schemaVersion === RECORDING_SCHEMA_VERSION) {
+      if (manifest.keyVersion !== 2 || manifest.mediaFileName !== MEDIA_FILE_NAME
+        || !Array.isArray(manifest.chunkDigests)
+        || manifest.chunkDigests.length !== manifest.chunkSizes.length
+        || manifest.chunkDigests.some(digest => typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest))) return false
+      const policy = manifest.retentionPolicy
+      if (!policy || !['days', 'keep-until-deleted', 'legacy-protected'].includes(policy.mode)) return false
+      if (policy.mode === 'days'
+        && (!RETENTION_CHOICES_DAYS.includes(policy.days) || !Number.isFinite(Date.parse(policy.anchorAt)))) return false
+      if (policy.mode === 'keep-until-deleted' && policy.days != null) return false
+      if (policy.mode === 'legacy-protected' && manifest.legacyProtection?.protected !== true) return false
+      if (manifest.createdAt != null && !Number.isFinite(Date.parse(manifest.createdAt))) return false
+    }
     try {
       if (plainBytes(manifest.chunkSizes) !== manifest.byteLength) return false
       encryptedBytes(manifest.chunkSizes)
@@ -422,6 +762,9 @@ class RecordingStore {
       if (manifest.consentAttestation?.kind !== 'local_user_assertion'
         || manifest.consentAttestation?.statementVersion !== 1
         || !Number.isFinite(Date.parse(manifest.consentAttestation?.assertedAt))) return false
+    }
+    if (manifest.legacyManifestBase64 != null) {
+      if (typeof manifest.legacyManifestBase64 !== 'string' || Buffer.byteLength(manifest.legacyManifestBase64, 'base64') > LEGACY_PROVENANCE_MAX_BYTES) return false
     }
     return true
   }
@@ -446,6 +789,55 @@ class RecordingStore {
     try { return await next } finally { if (this.scopeLocks.get(hash) === next) this.scopeLocks.delete(hash) }
   }
 
+  async withMigrationLock(item, operation) {
+    const lockPath = path.join(item.directory, MIGRATION_LOCK_FILE_NAME)
+    const previous = migrationLocks.get(lockPath) || Promise.resolve()
+    const next = previous.catch(() => {}).then(async () => {
+      const token = crypto.randomBytes(16).toString('hex')
+      const deadline = Date.now() + 5 * 60_000
+      let handle
+      while (!handle) {
+        try {
+          handle = await fsp.open(lockPath, 'wx', 0o600)
+          await handle.writeFile(JSON.stringify({ pid: process.pid, token, startedAt: Date.now() }))
+          await handle.sync()
+          await syncDirectory(item.directory)
+        } catch (error) {
+          if (handle) {
+            try { await handle.close() } catch {}
+            handle = null
+            try { await fsp.rm(lockPath, { force: true }) } catch {}
+          }
+          if (error?.code !== 'EEXIST') throw error
+          let owner = null
+          try { owner = JSON.parse(await fsp.readFile(lockPath, 'utf8')) } catch {}
+          let ownerAlive = true
+          if (Number.isInteger(owner?.pid) && owner.pid > 0) {
+            try { process.kill(owner.pid, 0) }
+            catch (killError) { ownerAlive = killError?.code !== 'ESRCH' }
+          }
+          if (owner?.pid && !ownerAlive) {
+            try { await fsp.rm(lockPath, { force: true }) } catch {}
+            continue
+          }
+          if (Date.now() >= deadline) throw fail('recording_migration_busy')
+          await new Promise(resolve => setTimeout(resolve, 100))
+        }
+      }
+      try { return await operation() }
+      finally {
+        try { await handle.close() } catch {}
+        let current
+        try { current = JSON.parse(await fsp.readFile(lockPath, 'utf8')) } catch {}
+        if (current?.token === token) {
+          try { await fsp.rm(lockPath, { force: true }); await syncDirectory(item.directory) } catch {}
+        }
+      }
+    })
+    migrationLocks.set(lockPath, next)
+    try { return await next } finally { if (migrationLocks.get(lockPath) === next) migrationLocks.delete(lockPath) }
+  }
+
   async start({ scope, runId, sourceId, sourceName, sourceType, width = 1280, height = 720, fps = 30, webcam = false, consentAttestation } = {}) {
     await this.initialize()
     validateScope(scope)
@@ -463,6 +855,8 @@ class RecordingStore {
       const id = String(this.randomUUID()).toLowerCase()
       validateId(id)
       const expectedScopeHash = scopeHash(scope)
+      await this.loadAccountKey(expectedScopeHash, { create: true })
+      const accountRetention = await this.readRetentionPolicyForHash(expectedScopeHash)
       const scopeDirectory = this.scopeDirectory(scope)
       await fsp.mkdir(scopeDirectory, { recursive: true, mode: 0o700 })
       const directory = this.recordingDirectory(scope, id)
@@ -471,13 +865,21 @@ class RecordingStore {
       try {
         const media = await fsp.open(partPath, 'wx', 0o600)
         try { await media.sync() } finally { await media.close() }
+        const startedAt = new Date(this.now()).toISOString()
         const manifest = {
           schemaVersion: RECORDING_SCHEMA_VERSION,
+          keyVersion: 2,
+          mediaFileName: MEDIA_FILE_NAME,
           id,
           scopeHash: expectedScopeHash,
           runId: runId.trim(),
           status: 'recording',
-          startedAt: new Date(this.now()).toISOString(),
+          createdAt: startedAt,
+          startedAt,
+          retentionPolicy: accountRetention.mode === 'days'
+            ? { mode: 'days', days: accountRetention.days, anchorAt: startedAt, source: 'account-setting' }
+            : { mode: 'keep-until-deleted', days: null, anchorAt: null, source: 'account-setting' },
+          legacyProtection: null,
           endedAt: null,
           recoveredAt: null,
           source: { id: sourceId, type: sourceType, name: safeFilePart(sourceName, sourceType === 'screen' ? 'Screen' : 'Window') },
@@ -486,6 +888,7 @@ class RecordingStore {
           container: 'webm',
           byteLength: 0,
           chunkSizes: [],
+          chunkDigests: [],
           failureCode: null,
           consentAttestation: {
             kind: 'local_user_assertion',
@@ -515,22 +918,39 @@ class RecordingStore {
       const bytes = normalizeChunk(data)
       if (!bytes.length) return { accepted: false, chunkCount: manifest.chunkSizes.length, byteLength: manifest.byteLength }
       if (bytes.length > this.maxChunkBytes) throw fail('recording_chunk_too_large')
-      if (!Number.isInteger(index) || index !== manifest.chunkSizes.length) throw fail('recording_chunk_out_of_order')
+      if (!Number.isInteger(index) || index < 0 || index > manifest.chunkSizes.length) throw fail('recording_chunk_out_of_order')
+      const digest = crypto.createHash('sha256').update(bytes).digest('hex')
+      const partPath = path.join(directory, this.partName(manifest))
+      const key = await this.keyForManifest(manifest)
+      if (index < manifest.chunkSizes.length) {
+        if (manifest.chunkSizes[index] !== bytes.length || manifest.chunkDigests?.[index] !== digest) {
+          throw fail('recording_chunk_conflict')
+        }
+        let existing
+        try {
+          const handle = await fsp.open(partPath, 'r')
+          try { existing = await this.decryptChunkAt(handle, manifest.scopeHash, manifest.id, index, bytes.length, chunkOffset(manifest.chunkSizes, index), key) }
+          finally { await handle.close() }
+        } catch { throw fail('recording_media_integrity_error') }
+        if (crypto.createHash('sha256').update(existing).digest('hex') !== digest) throw fail('recording_media_integrity_error')
+        return { accepted: false, duplicate: true, chunkCount: manifest.chunkSizes.length, byteLength: manifest.byteLength }
+      }
       await this.assertFreeSpace(this.directory, this.diskReserveBytes + bytes.length + CHUNK_RECORD_OVERHEAD)
 
-      const partPath = path.join(directory, PART_FILE_NAME)
       const offset = chunkOffset(manifest.chunkSizes)
       let handle
       try {
         handle = await fsp.open(partPath, 'r+')
         const stat = await handle.stat()
-        if (stat.size !== offset) throw fail('recording_media_integrity_error')
-        await writeExactly(handle, this.encryptChunkRecord(manifest.scopeHash, manifest.id, index, bytes), offset)
+        if (stat.size < offset) throw fail('recording_media_integrity_error')
+        if (stat.size > offset) { await handle.truncate(offset); await handle.sync() }
+        await writeExactly(handle, this.encryptChunkRecord(manifest.scopeHash, manifest.id, index, bytes, key), offset)
         await handle.sync()
         const next = {
           ...manifest,
           byteLength: manifest.byteLength + bytes.length,
           chunkSizes: [...manifest.chunkSizes, bytes.length],
+          chunkDigests: [...manifest.chunkDigests, digest],
         }
         try { await this.atomicManifest(directory, next) }
         catch (error) {
@@ -563,8 +983,8 @@ class RecordingStore {
       const directory = this.recordingDirectory(normalizedScope, normalizedId)
       const manifest = await this.readManifestFromDirectory(directory, scopeHash(normalizedScope), normalizedId)
       if (manifest.status !== 'recording') return this.toSummary(manifest)
-      const partPath = path.join(directory, PART_FILE_NAME)
-      const sourcePath = path.join(directory, MEDIA_FILE_NAME)
+      const partPath = path.join(directory, this.partName(manifest))
+      const sourcePath = path.join(directory, this.mediaName(manifest))
       try {
         const media = await fsp.open(partPath, 'r+')
         try { await media.sync() } finally { await media.close() }
@@ -592,51 +1012,89 @@ class RecordingStore {
   }
 
   async migrateLegacyDirectory(item) {
+    return this.withMigrationLock(item, () => this.migrateLegacyDirectoryUnlocked(item))
+  }
+
+  async migrateLegacyDirectoryUnlocked(item) {
     const { directory, scopeHash: expectedScopeHash, id } = item
     const encryptedManifestPath = path.join(directory, MANIFEST_FILE_NAME)
     const legacyManifestPath = path.join(directory, LEGACY_MANIFEST_FILE_NAME)
     const finalPlainPath = path.join(directory, LEGACY_MEDIA_FILE_NAME)
     const partPlainPath = path.join(directory, LEGACY_PART_FILE_NAME)
     const hasEncryptedManifest = await exists(encryptedManifestPath)
-    const legacyFiles = await Promise.all([legacyManifestPath, finalPlainPath, partPlainPath].map(exists))
-    const hasLegacyFiles = legacyFiles.some(Boolean)
-    let staleManifestTemps = []
-    try {
-      staleManifestTemps = (await fsp.readdir(directory)).filter(name => /^manifest\..+\.tmp$/.test(name))
-    } catch (error) {
-      if (error?.code !== 'ENOENT') throw fail('recording_legacy_cleanup_failed')
-    }
+    const [hasLegacyManifest, hasFinalPlain, hasPartPlain] = await Promise.all([
+      legacyManifestPath, finalPlainPath, partPlainPath,
+    ].map(exists))
+    const hasLegacyFiles = hasLegacyManifest || hasFinalPlain || hasPartPlain
 
     if (hasEncryptedManifest) {
-      if (hasLegacyFiles || staleManifestTemps.length) {
-        const manifest = await this.readManifestFromDirectory(directory, expectedScopeHash, id)
-        await this.verifyEncryptedMedia(directory, manifest)
-        await this.removeLegacyFiles(directory)
+      let manifest
+      try { manifest = await this.readManifestFromDirectory(directory, expectedScopeHash, id) }
+      catch (error) {
+        manifest = await this.restoreSharedKeyManifestBackup(item, error)
       }
-      return
-    }
-    if (!hasLegacyFiles) {
-      // An uncommitted manifest temp is not a recording receipt. No valid legacy
-      // manifest/media exists to migrate, so remove the orphan temp (which may be
-      // plaintext from schema v1) rather than leaving it at rest.
-      for (const name of staleManifestTemps) await fsp.rm(path.join(directory, name), { force: true })
+      if (manifest.schemaVersion === PREVIOUS_RECORDING_SCHEMA_VERSION) {
+        manifest = await this.rotateSharedKeyDirectory(item, manifest)
+      }
+      const sharedFilesRemain = await Promise.all([
+        path.join(directory, SHARED_MEDIA_FILE_NAME),
+        path.join(directory, SHARED_PART_FILE_NAME),
+        path.join(directory, 'manifest.shared-key-v1.bak'),
+      ].map(exists)).then(values => values.some(Boolean))
+      if (hasLegacyFiles || sharedFilesRemain) await this.verifyEncryptedMedia(directory, manifest)
+      if (manifest.schemaVersion === RECORDING_SCHEMA_VERSION && sharedFilesRemain) {
+        await this.removeSharedKeyMedia(directory)
+      }
+      if (hasLegacyFiles) await this.removeLegacyFiles(directory)
+      await this.removeOrphanMigrationFiles(directory, manifest)
       return
     }
 
-    let legacyManifest = null
-    try { legacyManifest = JSON.parse(await fsp.readFile(legacyManifestPath, 'utf8')) } catch {}
-    let plainPath = await exists(finalPlainPath) ? finalPlainPath : await exists(partPlainPath) ? partPlainPath : null
+    if (!hasLegacyFiles) {
+      // A crash may leave encrypted media or manifest temps without a committed
+      // manifest. Preserve them for diagnosis/recovery; never guess they are safe
+      // to delete or treat them as a completed recording.
+      return
+    }
+
+    if (hasFinalPlain && hasPartPlain) throw fail('recording_legacy_media_ambiguous')
+    const plainPath = hasFinalPlain ? finalPlainPath : hasPartPlain ? partPlainPath : null
+    let legacyRaw = null
+    let legacy = null
+    if (hasLegacyManifest) {
+      let rawBytes
+      try {
+        const stat = await fsp.stat(legacyManifestPath)
+        if (!stat.isFile() || stat.size > MAX_MANIFEST_BYTES) throw fail('recording_legacy_manifest_invalid')
+        rawBytes = await fsp.readFile(legacyManifestPath)
+      } catch (error) {
+        if (error?.code === 'recording_legacy_manifest_invalid') throw error
+        if (error?.code === 'ENOENT') throw fail('recording_legacy_manifest_unavailable')
+        throw fail('recording_legacy_manifest_unavailable')
+      }
+      legacyRaw = rawBytes
+      try { legacy = JSON.parse(rawBytes.toString('utf8')) } catch { legacy = null }
+    }
+
     let actualBytes = 0
     let mediaMtime = this.now()
+    let initialStat = null
     if (plainPath) {
       try {
-        const stat = await fsp.stat(plainPath)
-        actualBytes = stat.size
-        mediaMtime = stat.mtimeMs
-      } catch { plainPath = null }
+        initialStat = await fsp.stat(plainPath)
+        if (!initialStat.isFile()) throw fail('recording_media_unavailable')
+        actualBytes = initialStat.size
+        mediaMtime = initialStat.mtimeMs
+      } catch (error) {
+        if (error?.code === 'recording_media_unavailable') throw error
+        throw fail('recording_media_unavailable')
+      }
     }
-    const manifest = this.buildMigratedManifest(legacyManifest, expectedScopeHash, id, actualBytes, mediaMtime)
-    const temporaryMedia = path.join(directory, `capture.webm.enc.${process.pid}.${this.randomUUID()}.migrate.tmp`)
+    let manifest = this.buildMigratedManifest(legacy, legacyRaw, expectedScopeHash, id, actualBytes, mediaMtime)
+    const key = await this.loadAccountKey(expectedScopeHash, { create: true })
+    const chunkOverhead = manifest.chunkSizes.length * CHUNK_RECORD_OVERHEAD
+    await this.assertFreeSpace(directory, actualBytes + chunkOverhead + this.diskReserveBytes)
+    const temporaryMedia = path.join(directory, `capture.webm.k2.${process.pid}.${this.randomUUID()}.migrate.tmp`)
     const encryptedMediaPath = path.join(directory, MEDIA_FILE_NAME)
     let input
     let output
@@ -648,20 +1106,33 @@ class RecordingStore {
       }
       let plainOffset = 0
       let cipherOffset = 0
+      const chunkDigests = []
       for (let index = 0; index < manifest.chunkSizes.length; index += 1) {
         const size = manifest.chunkSizes[index]
         const bytes = await readExactly(input, size, plainOffset)
         if (bytes.length !== size) throw fail('recording_media_integrity_error')
-        const record = this.encryptChunkRecord(expectedScopeHash, id, index, bytes)
+        chunkDigests.push(crypto.createHash('sha256').update(bytes).digest('hex'))
+        const record = this.encryptChunkRecord(expectedScopeHash, id, index, bytes, key)
         await writeExactly(output, record, cipherOffset)
         plainOffset += size
         cipherOffset += record.length
+      }
+      if (plainOffset !== actualBytes) throw fail('recording_media_integrity_error')
+      manifest = { ...manifest, chunkDigests }
+      if (input) {
+        const currentStat = await input.stat()
+        if (currentStat.size !== initialStat.size || currentStat.mtimeMs !== initialStat.mtimeMs) {
+          throw fail('recording_legacy_source_changed')
+        }
       }
       await output.sync()
       await output.close()
       output = null
       await input?.close()
       input = null
+      await this.verifyEncryptedMedia(directory, manifest, { sourcePath: temporaryMedia, key })
+      // The plaintext source remains intact until the committed encrypted manifest
+      // has been re-read and the encrypted bytes have authenticated successfully.
       await fsp.rm(encryptedMediaPath, { force: true })
       await fsp.rename(temporaryMedia, encryptedMediaPath)
       await syncDirectory(directory)
@@ -678,7 +1149,122 @@ class RecordingStore {
     }
   }
 
-  buildMigratedManifest(legacy, expectedScopeHash, id, actualBytes, mediaMtime) {
+  async restoreSharedKeyManifestBackup(item, originalError) {
+    if (originalError?.code !== 'recording_manifest_invalid') throw originalError
+    const { directory, scopeHash: expectedScopeHash, id } = item
+    const backupPath = path.join(directory, 'manifest.shared-key-v1.bak')
+    if (!await exists(backupPath)) throw originalError
+    let bytes
+    try { bytes = await fsp.readFile(backupPath) } catch { throw originalError }
+    const sharedKey = await this.loadLegacySharedKey({ required: true })
+    const decoded = this.decryptEnvelope(
+      MANIFEST_MAGIC,
+      bytes,
+      Buffer.from(`mockmate:recording:manifest:v${PREVIOUS_RECORDING_SCHEMA_VERSION}:${expectedScopeHash}:${id}`),
+      'recording_manifest_invalid',
+      sharedKey,
+    )
+    let manifest
+    try { manifest = JSON.parse(decoded.toString('utf8')) } catch { throw originalError }
+    if (!this.isValidManifest(manifest, expectedScopeHash, id)
+      || manifest.schemaVersion !== PREVIOUS_RECORDING_SCHEMA_VERSION) throw originalError
+    await this.verifyEncryptedMedia(directory, manifest, { key: sharedKey })
+    const temporary = path.join(directory, `manifest.restore.${process.pid}.${this.randomUUID()}.tmp`)
+    let handle
+    try {
+      handle = await fsp.open(temporary, 'wx', 0o600)
+      await handle.writeFile(bytes)
+      await handle.sync()
+      await handle.close()
+      handle = null
+      await fsp.rename(temporary, path.join(directory, MANIFEST_FILE_NAME))
+      await syncDirectory(directory)
+      return manifest
+    } catch (error) {
+      try { await handle?.close() } catch {}
+      try { await fsp.rm(temporary, { force: true }) } catch {}
+      throw error
+    }
+  }
+
+  async rotateSharedKeyDirectory(item, oldManifest) {
+    const { directory, scopeHash: expectedScopeHash, id } = item
+    const oldKey = await this.keyForManifest(oldManifest)
+    await this.verifyEncryptedMedia(directory, oldManifest, { key: oldKey })
+    const sharedFinalPath = path.join(directory, SHARED_MEDIA_FILE_NAME)
+    const sharedPartPath = path.join(directory, SHARED_PART_FILE_NAME)
+    const hasSharedFinal = await exists(sharedFinalPath)
+    const hasSharedPart = await exists(sharedPartPath)
+    if (hasSharedFinal && hasSharedPart) throw fail('recording_migration_media_ambiguous')
+    const sourcePath = hasSharedFinal ? sharedFinalPath : sharedPartPath
+    const stat = hasSharedFinal || hasSharedPart ? await fsp.stat(sourcePath) : { size: 0 }
+    await this.assertFreeSpace(directory, stat.size + this.diskReserveBytes)
+    const key = await this.loadAccountKey(expectedScopeHash, { create: true })
+    const manifest = {
+      ...oldManifest,
+      schemaVersion: RECORDING_SCHEMA_VERSION,
+      keyVersion: 2,
+      mediaFileName: MEDIA_FILE_NAME,
+      createdAt: oldManifest.createdAt || oldManifest.startedAt,
+      retentionPolicy: oldManifest.retentionPolicy || {
+        mode: 'days', days: RETENTION_DAYS, anchorAt: oldManifest.startedAt, source: 'existing-default',
+      },
+      legacyProtection: null,
+    }
+    const temporaryMedia = path.join(directory, `capture.webm.k2.${process.pid}.${this.randomUUID()}.rotate.tmp`)
+    const targetName = manifest.status === 'recording' ? this.partName(manifest) : this.mediaName(manifest)
+    const targetPath = path.join(directory, targetName)
+    const backupManifest = path.join(directory, 'manifest.shared-key-v1.bak')
+    let input
+    let output
+    try {
+      output = await fsp.open(temporaryMedia, 'wx', 0o600)
+      if (manifest.byteLength > 0) input = await fsp.open(sourcePath, 'r')
+      let inputOffset = 0
+      let outputOffset = 0
+      const chunkDigests = []
+      for (let index = 0; index < manifest.chunkSizes.length; index += 1) {
+        const size = manifest.chunkSizes[index]
+        const plain = await this.decryptChunkAt(input, expectedScopeHash, id, index, size, inputOffset, oldKey)
+        chunkDigests.push(crypto.createHash('sha256').update(plain).digest('hex'))
+        const encrypted = this.encryptChunkRecord(expectedScopeHash, id, index, plain, key)
+        await writeExactly(output, encrypted, outputOffset)
+        inputOffset += size + CHUNK_RECORD_OVERHEAD
+        outputOffset += encrypted.length
+      }
+      Object.assign(manifest, { chunkDigests })
+      await output.sync()
+      await output.close()
+      output = null
+      await input?.close()
+      input = null
+      await this.verifyEncryptedMedia(directory, manifest, { sourcePath: temporaryMedia, key })
+      const oldManifestBytes = await fsp.readFile(path.join(directory, MANIFEST_FILE_NAME))
+      if (!await exists(backupManifest)) {
+        const backup = await fsp.open(backupManifest, 'wx', 0o600)
+        try { await backup.writeFile(oldManifestBytes); await backup.sync() } finally { await backup.close() }
+        await syncDirectory(directory)
+      }
+      await fsp.rm(targetPath, { force: true })
+      await fsp.rename(temporaryMedia, targetPath)
+      await syncDirectory(directory)
+      await this.atomicManifest(directory, manifest)
+      const migrated = await this.readManifestFromDirectory(directory, expectedScopeHash, id)
+      await this.verifyEncryptedMedia(directory, migrated)
+      await this.removeSharedKeyMedia(directory)
+      await fsp.rm(backupManifest, { force: true })
+      await syncDirectory(directory)
+      return migrated
+    } catch (error) {
+      try { await input?.close() } catch {}
+      try { await output?.close() } catch {}
+      try { await fsp.rm(temporaryMedia, { force: true }) } catch {}
+      if (error?.code === 'ENOSPC') throw fail('insufficient_disk_space')
+      throw error
+    }
+  }
+
+  buildMigratedManifest(legacy, legacyRaw, expectedScopeHash, id, actualBytes, mediaMtime) {
     const legacyValid = legacy?.schemaVersion === LEGACY_RECORDING_SCHEMA_VERSION
       && legacy.id === id
       && legacy.scopeHash === expectedScopeHash
@@ -690,13 +1276,24 @@ class RecordingStore {
     let status = 'interrupted'
     let endedAt = null
     let recoveredAt = null
+    let chunkMetadataMismatch = false
 
     if (legacyValid) {
       let total = 0
-      for (const size of legacy.chunkSizes) {
-        if (!Number.isSafeInteger(size) || size <= 0 || size > this.maxChunkBytes || total + size > actualBytes) break
-        sizes.push(size)
-        total += size
+      for (const declaredSize of legacy.chunkSizes) {
+        if (!Number.isSafeInteger(declaredSize) || declaredSize <= 0 || declaredSize > this.maxChunkBytes) {
+          chunkMetadataMismatch = true
+          break
+        }
+        if (total >= actualBytes) { chunkMetadataMismatch = true; break }
+        const retainedSize = Math.min(declaredSize, actualBytes - total)
+        sizes.push(retainedSize)
+        total += retainedSize
+        if (retainedSize !== declaredSize) { chunkMetadataMismatch = true; break }
+      }
+      if (total < actualBytes) {
+        sizes.push(...splitSizes(actualBytes - total, this.maxChunkBytes))
+        chunkMetadataMismatch = true
       }
       const declared = legacy.chunkSizes.reduce((sum, size) => Number.isSafeInteger(size) && size >= 0 ? sum + size : sum, 0)
       status = legacy.status
@@ -704,44 +1301,56 @@ class RecordingStore {
       recoveredAt = typeof legacy.recoveredAt === 'string' && Number.isFinite(Date.parse(legacy.recoveredAt)) ? legacy.recoveredAt : null
       failureCode = typeof legacy.failureCode === 'string' && VALID_FAILURE_CODE.test(legacy.failureCode) ? legacy.failureCode : null
       if (legacy.status === 'recording') {
-        status = total > 0 ? 'interrupted' : 'failed'
-        endedAt = null
-        recoveredAt = isoNow()
-        failureCode = total > 0 ? 'app_closed' : 'no_media_recovered'
-      } else if (total < declared || total < Number(legacy.byteLength || 0) || (actualBytes > 0 && !sizes.length)) {
-        status = total > 0 ? 'interrupted' : 'failed'
-        endedAt = null
-        recoveredAt = isoNow()
-        failureCode = total > 0 ? 'legacy_media_truncated' : 'legacy_media_missing'
+        status = actualBytes > 0 ? 'interrupted' : 'failed'
+        recoveredAt ||= new Date(this.now()).toISOString()
+        failureCode = actualBytes > 0 ? (chunkMetadataMismatch ? 'legacy_media_tail_recovered' : 'app_closed') : 'no_media_recovered'
+      } else if (chunkMetadataMismatch || total < declared || (Number.isFinite(legacy.byteLength) && actualBytes < legacy.byteLength)) {
+        status = actualBytes > 0 ? 'interrupted' : 'failed'
+        recoveredAt ||= new Date(this.now()).toISOString()
+        failureCode = actualBytes > 0 ? 'legacy_media_tail_recovered' : 'legacy_media_missing'
       }
-      if (!actualBytes && total === 0 && status === 'complete') {
+      if (!actualBytes && status === 'complete') {
         status = 'failed'
-        endedAt = null
-        recoveredAt = isoNow()
+        recoveredAt ||= new Date(this.now()).toISOString()
         failureCode = 'legacy_media_missing'
       }
     } else {
-      sizes = actualBytes > 0 ? splitSizes(actualBytes) : []
+      sizes = actualBytes > 0 ? splitSizes(actualBytes, this.maxChunkBytes) : []
       status = actualBytes > 0 ? 'interrupted' : 'failed'
       failureCode = legacy ? 'legacy_manifest_invalid' : 'legacy_manifest_missing'
-      recoveredAt = isoNow()
+      recoveredAt = new Date(this.now()).toISOString()
     }
 
     const started = legacyValid && typeof legacy.startedAt === 'string' && Number.isFinite(Date.parse(legacy.startedAt))
       ? legacy.startedAt
       : new Date(Number.isFinite(mediaMtime) ? mediaMtime : this.now()).toISOString()
+    const createdAt = legacyValid && typeof legacy.createdAt === 'string' && Number.isFinite(Date.parse(legacy.createdAt))
+      ? legacy.createdAt
+      : started
     const sourceType = legacyValid && ['screen', 'window'].includes(legacy.source?.type) ? legacy.source.type : 'window'
     const width = legacyValid && [1280, 1920].includes(legacy.settings?.width) ? legacy.settings.width : 1280
     const height = width === 1920 ? 1080 : 720
+    const consentAttestation = legacy?.consentAttestation?.kind === 'local_user_assertion'
+      && legacy.consentAttestation?.statementVersion === 1
+      && Number.isFinite(Date.parse(legacy.consentAttestation?.assertedAt))
+      ? { kind: 'local_user_assertion', statementVersion: 1, assertedAt: legacy.consentAttestation.assertedAt }
+      : null
     return {
       schemaVersion: RECORDING_SCHEMA_VERSION,
+      keyVersion: 2,
+      mediaFileName: MEDIA_FILE_NAME,
       id,
       scopeHash: expectedScopeHash,
       runId: legacyValid && typeof legacy.runId === 'string' && legacy.runId.trim() ? legacy.runId.trim().slice(0, 180) : 'legacy-unknown',
       status,
+      createdAt,
       startedAt: started,
       endedAt,
       recoveredAt,
+      retentionPolicy: { mode: 'legacy-protected' },
+      legacyProtection: { protected: true, protectedAt: new Date(this.now()).toISOString(), sourceSchemaVersion: LEGACY_RECORDING_SCHEMA_VERSION },
+      ...(legacyRaw && !legacyValid && legacyRaw.length <= LEGACY_PROVENANCE_MAX_BYTES
+        ? { legacyManifestBase64: legacyRaw.toString('base64') } : {}),
       source: {
         id: legacyValid && typeof legacy.source?.id === 'string' ? legacy.source.id.slice(0, 512) : 'legacy-unknown',
         type: sourceType,
@@ -756,47 +1365,83 @@ class RecordingStore {
       container: 'webm',
       byteLength: plainBytes(sizes),
       chunkSizes: sizes,
+      chunkDigests: [],
       failureCode,
-      // The legacy consent checkbox was not persisted. Never infer an attestation
-      // for a recording created before the explicit local-user receipt existed.
-      consentAttestation: null,
+      consentAttestation,
     }
   }
 
-  async verifyEncryptedMedia(directory, manifest) {
-    const sourcePath = await exists(path.join(directory, MEDIA_FILE_NAME))
-      ? path.join(directory, MEDIA_FILE_NAME)
-      : path.join(directory, PART_FILE_NAME)
+  async verifyEncryptedMedia(directory, manifest, { sourcePath, key } = {}) {
+    const activeKey = key || await this.keyForManifest(manifest)
+    const candidate = sourcePath || await this.resolveMediaPath(directory, manifest)
     let handle
     try {
-      handle = await fsp.open(sourcePath, 'r')
+      handle = await fsp.open(candidate, 'r')
       const stat = await handle.stat()
-      if (!stat.isFile() || stat.size < encryptedBytes(manifest.chunkSizes)) throw fail('recording_media_integrity_error')
+      const expectedSize = encryptedBytes(manifest.chunkSizes)
+      if (!stat.isFile() || stat.size < expectedSize) throw fail('recording_media_integrity_error')
       let offset = 0
       for (let index = 0; index < manifest.chunkSizes.length; index += 1) {
         const size = manifest.chunkSizes[index]
-        await this.decryptChunkAt(handle, manifest.scopeHash, manifest.id, index, size, offset)
+        await this.decryptChunkAt(handle, manifest.scopeHash, manifest.id, index, size, offset, activeKey)
         offset += size + CHUNK_RECORD_OVERHEAD
       }
+      if (manifest.status !== 'recording' && stat.size !== expectedSize) throw fail('recording_media_integrity_error')
     } catch (error) {
       if (error?.code === 'recording_media_integrity_error') throw error
       throw fail('recording_media_integrity_error')
     } finally { try { await handle?.close() } catch {} }
   }
 
+  async resolveMediaPath(directory, manifest, { allowPart = true } = {}) {
+    const finalPath = path.join(directory, this.mediaName(manifest))
+    const partPath = path.join(directory, this.partName(manifest))
+    if (await exists(finalPath)) return finalPath
+    if (allowPart && await exists(partPath)) return partPath
+    throw fail('recording_media_unavailable')
+  }
+
   async removeLegacyFiles(directory) {
-    let names = [LEGACY_MANIFEST_FILE_NAME, LEGACY_MEDIA_FILE_NAME, LEGACY_PART_FILE_NAME]
-    try {
-      const entries = await fsp.readdir(directory)
-      names = [...new Set([...names, ...entries.filter(name => /^manifest\..+\.tmp$/.test(name))])]
-    } catch { throw fail('recording_legacy_cleanup_failed') }
-    for (const name of names) {
-      try { await fsp.rm(path.join(directory, name), { force: true }) }
-      catch { throw fail('recording_legacy_cleanup_failed') }
+    await this.removeNamesSafely(directory, [LEGACY_MANIFEST_FILE_NAME, LEGACY_MEDIA_FILE_NAME, LEGACY_PART_FILE_NAME])
+    await this.removeOrphanManifestTemps(directory)
+  }
+
+  async removeSharedKeyMedia(directory) {
+    await this.removeNamesSafely(directory, [SHARED_MEDIA_FILE_NAME, SHARED_PART_FILE_NAME, 'manifest.shared-key-v1.bak'])
+  }
+
+  async removeNamesSafely(directory, names) {
+    let entries
+    try { entries = await fsp.readdir(directory) }
+    catch { throw fail('recording_legacy_cleanup_failed') }
+    const selected = [...new Set(names)].filter(name => entries.includes(name))
+    for (const name of selected) {
+      try { await fsp.rm(path.join(directory, name), { force: false }) }
+      catch (error) { if (error?.code !== 'ENOENT') throw fail('recording_legacy_cleanup_failed') }
     }
     await syncDirectory(directory)
   }
 
+  async removeOrphanManifestTemps(directory) {
+    let entries
+    try { entries = await fsp.readdir(directory) }
+    catch { throw fail('recording_legacy_cleanup_failed') }
+    for (const name of entries.filter(entry => /^manifest\..+\.tmp$/.test(entry))) {
+      try { await fsp.rm(path.join(directory, name), { force: false }) }
+      catch (error) { if (error?.code !== 'ENOENT') throw fail('recording_legacy_cleanup_failed') }
+    }
+    await syncDirectory(directory)
+  }
+
+  async removeOrphanMigrationFiles(directory, manifest) {
+    if (manifest.schemaVersion !== RECORDING_SCHEMA_VERSION) return
+    let entries
+    try { entries = await fsp.readdir(directory) }
+    catch { throw fail('recording_legacy_cleanup_failed') }
+    const active = new Set([MANIFEST_FILE_NAME, manifest.mediaFileName, this.partName(manifest)])
+    const orphaned = entries.filter(name => name.startsWith('capture.webm.k2.') && name.endsWith('.tmp') && !active.has(name))
+    await this.removeNamesSafely(directory, orphaned)
+  }
   async recover(itemDirectory, expectedScopeHash, expectedId) {
     const directory = typeof itemDirectory === 'string' ? itemDirectory : itemDirectory.directory
     const id = expectedId || path.basename(directory).toLowerCase()
@@ -806,9 +1451,14 @@ class RecordingStore {
     catch { return }
     if (manifest.status !== 'recording') return
 
-    const finalPath = path.join(directory, MEDIA_FILE_NAME)
-    const partPath = path.join(directory, PART_FILE_NAME)
-    const mediaPath = await exists(finalPath) ? finalPath : partPath
+    const finalPath = path.join(directory, this.mediaName(manifest))
+    const partPath = path.join(directory, this.partName(manifest))
+    const hasFinal = await exists(finalPath)
+    const hasPart = await exists(partPath)
+    if (hasFinal && hasPart) return
+    const mediaPath = hasFinal ? finalPath : partPath
+    let key
+    try { key = await this.keyForManifest(manifest) } catch { return }
     let handle
     let fileSize = 0
     try {
@@ -818,15 +1468,20 @@ class RecordingStore {
       if (error?.code !== 'ENOENT') return
     }
     const retainedSizes = []
+    const retainedDigests = []
     let retainedEncryptedBytes = 0
     for (let index = 0; index < manifest.chunkSizes.length; index += 1) {
       const size = manifest.chunkSizes[index]
       const recordBytes = size + CHUNK_RECORD_OVERHEAD
       if (!handle || retainedEncryptedBytes + recordBytes > fileSize) break
-      try { await this.decryptChunkAt(handle, manifest.scopeHash, manifest.id, index, size, retainedEncryptedBytes) }
-      catch { break }
-      retainedSizes.push(size)
-      retainedEncryptedBytes += recordBytes
+      try {
+        const bytes = await this.decryptChunkAt(handle, manifest.scopeHash, manifest.id, index, size, retainedEncryptedBytes, key)
+        const digest = crypto.createHash('sha256').update(bytes).digest('hex')
+        if (manifest.chunkDigests?.[index] && manifest.chunkDigests[index] !== digest) break
+        retainedSizes.push(size)
+        retainedDigests.push(digest)
+        retainedEncryptedBytes += recordBytes
+      } catch { break }
     }
     try {
       if (handle) {
@@ -835,13 +1490,13 @@ class RecordingStore {
       }
       await handle?.close()
       handle = null
-      if (mediaPath === partPath && await exists(partPath)) {
+      if (mediaPath === partPath && hasPart) {
         await fsp.rename(partPath, finalPath)
         await syncDirectory(directory)
       }
     } catch (error) {
       try { await handle?.close() } catch {}
-      if (error?.code !== 'ENOENT') return
+      if (error?.code !== 'ENOENT') throw error
     }
     const retainedBytes = plainBytes(retainedSizes)
     const recovered = {
@@ -851,9 +1506,10 @@ class RecordingStore {
       recoveredAt: isoNow(),
       byteLength: retainedBytes,
       chunkSizes: retainedSizes,
+      chunkDigests: retainedDigests,
       failureCode: retainedBytes > 0 ? 'app_closed' : 'no_media_recovered',
     }
-    await this.atomicManifest(directory, recovered).catch(() => {})
+    await this.atomicManifest(directory, recovered)
   }
 
   toSummary(manifest) {
@@ -863,9 +1519,14 @@ class RecordingStore {
       id: manifest.id,
       runId: manifest.runId,
       status: manifest.status,
+      createdAt: manifest.createdAt || manifest.startedAt,
       startedAt: manifest.startedAt,
       endedAt: manifest.endedAt,
       recoveredAt: manifest.recoveredAt,
+      retentionPolicy: manifest.retentionPolicy ? { ...manifest.retentionPolicy } : null,
+      retentionExpiresAt: manifest.retentionPolicy?.mode === 'days'
+        ? new Date(Date.parse(manifest.retentionPolicy.anchorAt) + manifest.retentionPolicy.days * 24 * 60 * 60 * 1000).toISOString()
+        : null,
       durationMs: Number.isFinite(started) && Number.isFinite(ended) ? Math.max(0, ended - started) : null,
       source: { type: manifest.source?.type, name: manifest.source?.name },
       settings: { ...manifest.settings },
@@ -880,80 +1541,102 @@ class RecordingStore {
   }
 
   async sourceFile({ scope, id } = {}) {
-    const { manifest, directory } = await this.readManifest(scope, id)
-    if (manifest.byteLength <= 0) throw fail('recording_media_unavailable')
-    const sourcePath = await exists(path.join(directory, MEDIA_FILE_NAME))
-      ? path.join(directory, MEDIA_FILE_NAME)
-      : path.join(directory, PART_FILE_NAME)
-    let stat
-    try { stat = await fsp.stat(sourcePath) } catch { throw fail('recording_media_unavailable') }
-    if (!stat.isFile() || stat.size < encryptedBytes(manifest.chunkSizes)) throw fail('recording_media_integrity_error')
-    return {
-      byteLength: manifest.byteLength,
-      status: manifest.status,
-      id: manifest.id,
-      scopeHash: manifest.scopeHash,
-      chunkCount: manifest.chunkSizes.length,
-    }
+    await this.initialize()
+    const normalizedScope = validateScope(scope)
+    const normalizedId = validateId(id)
+    const expectedScopeHash = scopeHash(normalizedScope)
+    return this.withScopeHashLock(expectedScopeHash, async () => {
+      const directory = this.recordingDirectory(normalizedScope, normalizedId)
+      const manifest = await this.readManifestFromDirectory(directory, expectedScopeHash, normalizedId)
+      if (manifest.byteLength <= 0) throw fail('recording_media_unavailable')
+      const sourcePath = await this.resolveMediaPath(directory, manifest)
+      let stat
+      try { stat = await fsp.stat(sourcePath) } catch { throw fail('recording_media_unavailable') }
+      const expectedBytes = encryptedBytes(manifest.chunkSizes)
+      if (!stat.isFile() || stat.size < expectedBytes
+        || (manifest.status !== 'recording' && stat.size !== expectedBytes)) throw fail('recording_media_integrity_error')
+      return {
+        byteLength: manifest.byteLength,
+        status: manifest.status,
+        id: manifest.id,
+        scopeHash: manifest.scopeHash,
+        chunkCount: manifest.chunkSizes.length,
+      }
+    })
   }
 
   async createReadStream({ scope, id, start = 0, end = null } = {}) {
-    const { manifest, directory } = await this.readManifest(scope, id)
-    if (manifest.status === 'recording') throw fail('recording_active')
-    if (manifest.byteLength <= 0) throw fail('recording_media_unavailable')
-    const finalPath = path.join(directory, MEDIA_FILE_NAME)
-    const partPath = path.join(directory, PART_FILE_NAME)
-    const mediaPath = await exists(finalPath) ? finalPath : partPath
-    const rangeStart = Number(start)
-    const rangeEnd = end == null ? manifest.byteLength - 1 : Number(end)
-    if (!Number.isSafeInteger(rangeStart) || !Number.isSafeInteger(rangeEnd)
-      || rangeStart < 0 || rangeEnd < rangeStart || rangeEnd >= manifest.byteLength) throw fail('recording_media_range_invalid')
-    const store = this
-    return Readable.from((async function * readDecryptedRange() {
-      let handle
-      try {
-        handle = await fsp.open(mediaPath, 'r')
-        const stat = await handle.stat()
-        if (!stat.isFile() || stat.size < encryptedBytes(manifest.chunkSizes)) throw fail('recording_media_integrity_error')
-        let plainOffset = 0
-        let encryptedOffset = 0
-        for (let index = 0; index < manifest.chunkSizes.length; index += 1) {
-          const size = manifest.chunkSizes[index]
-          const chunkStart = plainOffset
-          const chunkEnd = chunkStart + size - 1
-          if (size > 0 && rangeEnd >= chunkStart && rangeStart <= chunkEnd) {
-            const bytes = await store.decryptChunkAt(handle, manifest.scopeHash, manifest.id, index, size, encryptedOffset)
-            const from = Math.max(0, rangeStart - chunkStart)
-            const through = Math.min(size - 1, rangeEnd - chunkStart)
-            yield bytes.subarray(from, through + 1)
+    await this.initialize()
+    const normalizedScope = validateScope(scope)
+    const normalizedId = validateId(id)
+    const expectedScopeHash = scopeHash(normalizedScope)
+    return this.withScopeHashLock(expectedScopeHash, async () => {
+      const directory = this.recordingDirectory(normalizedScope, normalizedId)
+      const manifest = await this.readManifestFromDirectory(directory, expectedScopeHash, normalizedId)
+      if (manifest.status === 'recording') throw fail('recording_active')
+      if (manifest.byteLength <= 0) throw fail('recording_media_unavailable')
+      const mediaPath = await this.resolveMediaPath(directory, manifest, { allowPart: false })
+      const rangeStart = Number(start)
+      const rangeEnd = end == null ? manifest.byteLength - 1 : Number(end)
+      if (!Number.isSafeInteger(rangeStart) || !Number.isSafeInteger(rangeEnd)
+        || rangeStart < 0 || rangeEnd < rangeStart || rangeEnd >= manifest.byteLength) throw fail('recording_media_range_invalid')
+      const key = await this.keyForManifest(manifest)
+      const store = this
+      const stream = Readable.from((async function * readDecryptedRange() {
+        let handle
+        try {
+          handle = await fsp.open(mediaPath, 'r')
+          const stat = await handle.stat()
+          const expectedBytes = encryptedBytes(manifest.chunkSizes)
+          if (!stat.isFile() || stat.size !== expectedBytes) throw fail('recording_media_integrity_error')
+          let plainOffset = 0
+          let encryptedOffset = 0
+          for (let index = 0; index < manifest.chunkSizes.length; index += 1) {
+            const size = manifest.chunkSizes[index]
+            const chunkStart = plainOffset
+            const chunkEnd = chunkStart + size - 1
+            if (size > 0 && rangeEnd >= chunkStart && rangeStart <= chunkEnd) {
+              const bytes = await store.decryptChunkAt(handle, manifest.scopeHash, manifest.id, index, size, encryptedOffset, key)
+              const digest = crypto.createHash('sha256').update(bytes).digest('hex')
+              if (manifest.chunkDigests?.[index] && manifest.chunkDigests[index] !== digest) {
+                throw fail('recording_media_integrity_error')
+              }
+              const from = Math.max(0, rangeStart - chunkStart)
+              const through = Math.min(size - 1, rangeEnd - chunkStart)
+              yield bytes.subarray(from, through + 1)
+            }
+            plainOffset += size
+            encryptedOffset += size + CHUNK_RECORD_OVERHEAD
           }
-          plainOffset += size
-          encryptedOffset += size + CHUNK_RECORD_OVERHEAD
-        }
-      } finally { try { await handle?.close() } catch {} }
-    })())
+        } finally { try { await handle?.close() } catch {} }
+      })())
+      return this.registerStreamLease(expectedScopeHash, normalizedId, stream)
+    })
   }
 
   async cleanupExpiredInternal({ force = false } = {}) {
     const currentTime = Number(this.now())
     if (!force && currentTime - this.lastRetentionSweepAt < RETENTION_SWEEP_INTERVAL_MS) return 0
-    this.lastRetentionSweepAt = currentTime
+    const items = await this.recordingDirectories()
     let removed = 0
-    for (const item of await this.recordingDirectories()) {
+    for (const item of items) {
       const expired = await this.withScopeHashLock(item.scopeHash, async () => {
         let manifest
         try { manifest = await this.readManifestFromDirectory(item.directory, item.scopeHash, item.id) } catch { return false }
-        if (manifest.status === 'recording') return false
-        const startedAt = Date.parse(manifest.startedAt)
-        if (!Number.isFinite(startedAt) || currentTime - startedAt < RETENTION_MS) return false
+        if (manifest.status === 'recording' || manifest.retentionPolicy?.mode !== 'days') return false
+        const anchor = Date.parse(manifest.retentionPolicy.anchorAt)
+        const days = Number(manifest.retentionPolicy.days)
+        if (!Number.isFinite(anchor) || !RETENTION_CHOICES_DAYS.includes(days)) return false
+        const expiresAt = anchor + days * 24 * 60 * 60 * 1000
+        if (currentTime < expiresAt) return false
         try {
-          await fsp.rm(item.directory, { recursive: true, force: false })
-          await syncDirectory(path.dirname(item.directory))
+          await this.removeRecordingDirectory(item)
           return true
         } catch { return false }
       })
       if (expired) removed += 1
     }
+    this.lastRetentionSweepAt = currentTime
     return removed
   }
 
@@ -986,36 +1669,56 @@ class RecordingStore {
     await this.initialize()
     const normalizedScope = validateScope(scope)
     const normalizedId = validateId(id)
-    return this.withScopeLock(normalizedScope, async () => {
+    const expectedScopeHash = scopeHash(normalizedScope)
+    return this.withScopeHashLock(expectedScopeHash, async () => {
       const directory = this.recordingDirectory(normalizedScope, normalizedId)
-      const manifest = await this.readManifestFromDirectory(directory, scopeHash(normalizedScope), normalizedId)
+      const manifest = await this.readManifestFromDirectory(directory, expectedScopeHash, normalizedId)
       if (manifest.status === 'recording') throw fail('recording_active')
-      await fsp.rm(directory, { recursive: true, force: false })
-      await syncDirectory(path.dirname(directory))
+      await this.removeRecordingDirectory({ scopeHash: expectedScopeHash, id: normalizedId, directory })
       try { await fsp.rmdir(path.dirname(directory)) } catch {}
       return { deleted: true, id: manifest.id }
     })
   }
 
-  async deleteAll({ scope } = {}) {
+  async deleteAll({ scope, deleteKey = false } = {}) {
     const normalizedScope = validateScope(scope)
     if (this.initializing) await this.initializing.catch(() => {})
-    return this.withScopeLock(normalizedScope, async () => {
+    const expectedScopeHash = scopeHash(normalizedScope)
+    return this.withScopeHashLock(expectedScopeHash, async () => {
       const directory = this.scopeDirectory(normalizedScope)
-      let count = 0
       let entries = []
-      try { entries = await fsp.readdir(directory, { withFileTypes: true }) }
-      catch (error) { if (error?.code !== 'ENOENT') throw fail('recordings_delete_all_failed') }
-      count = entries.filter(entry => entry.isDirectory() && VALID_ID.test(entry.name)).length
       try {
-        await fsp.rm(directory, { recursive: true, force: true })
-        await syncDirectory(this.directory)
-        // If decryption had failed and this removed the last encrypted data,
-        // discard an unusable wrapped key so the next initialization can create
-        // a fresh key without risking other account recordings.
-        if (!this.key && !(await this.hasEncryptedData())) {
-          await fsp.rm(this.keyFilePath, { force: true })
-          await syncDirectory(this.directory)
+        const stat = await fsp.lstat(directory)
+        if (!stat.isDirectory() || stat.isSymbolicLink()) throw fail('recordings_delete_all_failed')
+        entries = await fsp.readdir(directory, { withFileTypes: true })
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw fail('recordings_delete_all_failed')
+      }
+      const recordings = entries.filter(entry => entry.isDirectory() && VALID_ID.test(entry.name))
+      let count = 0
+      try {
+        for (const entry of recordings) {
+          await this.removeRecordingDirectory({
+            scopeHash: expectedScopeHash,
+            id: entry.name.toLowerCase(),
+            directory: path.join(directory, entry.name),
+          })
+          count += 1
+        }
+        if (deleteKey) {
+          // Account deletion owns this hashed scope directory. Remove any stale or
+          // malformed scoped leftovers before destroying the only key that could
+          // recover their contents; fs.rm unlinks nested symlinks rather than
+          // following them outside the recording store.
+          await fsp.rm(directory, { recursive: true, force: true })
+          await syncDirectory(path.dirname(directory))
+          await fsp.rm(this.accountKeyPath(expectedScopeHash), { force: true })
+          await syncDirectory(this.accountKeyDirectoryPath)
+          this.accountKeys.delete(expectedScopeHash)
+          await this.removeLegacyKeyIfMigrated()
+        } else {
+          try { await fsp.rmdir(directory); await syncDirectory(path.dirname(directory)) }
+          catch (error) { if (error?.code !== 'ENOENT' && error?.code !== 'ENOTEMPTY') throw error }
         }
       } catch { throw fail('recordings_delete_all_failed') }
       return { deleted: true, count }

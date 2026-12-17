@@ -105,7 +105,9 @@ describe('desktop persistence selection', () => {
     const source=main.slice(start,main.indexOf("ipcMain.handle('auth-get-token'",start))
     const mainFrame={},webContents={mainFrame}
     const scope={ mainWindow:{webContents},process:{env:{}},Buffer,
-      sessionStoreBridge:{ request: payload => payload },ipcMain:{handle(_name,fn){this.handler=fn}} }
+      sessionStoreBridge:{ request: payload => payload },
+      getRecordingAuthorizer: () => ({ authorize: async requested => requested === 'guest' ? { isCurrent: async () => true } : null }),
+      ipcMain:{handle(_name,fn){this.handler=fn}} }
     vm.runInNewContext(source,scope)
     const event={sender:webContents,senderFrame:mainFrame}
     expect(await scope.ipcMain.handler(event,{op:'status'})).toEqual({enabled:true})

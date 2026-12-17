@@ -10,6 +10,7 @@ const EXPORT_RESERVE_BYTES = 256 * MiB
 const STDERR_TAIL_BYTES = 16 * 1024
 const EXPORT_TIMEOUT_MS = 4 * 60 * 60 * 1000
 const fail = code => Object.assign(new Error(code), { code })
+const checkAbort = signal => { if (signal?.aborted) throw fail('recording_operation_cancelled') }
 
 function buildMp4Args({ sourcePath, sourceInput, temporaryPath } = {}) {
   return [
@@ -77,7 +78,12 @@ async function exportRecordingToMp4({
   randomUUID = crypto.randomUUID,
   onProgress = () => {},
   timeoutMs = EXPORT_TIMEOUT_MS,
+  signal = null,
+  assertAuthorized = async () => {},
 } = {}) {
+  checkAbort(signal)
+  await assertAuthorized()
+  checkAbort(signal)
   const usesStream = sourceStream != null
   if (usesStream && typeof sourceStream?.pipe !== 'function') throw fail('recording_media_unavailable')
   if (!usesStream && (typeof sourcePath !== 'string' || !path.isAbsolute(sourcePath))) throw fail('recording_media_unavailable')
@@ -107,6 +113,9 @@ async function exportRecordingToMp4({
   const requiredFree = Math.ceil(sourceSize * 1.5) + EXPORT_RESERVE_BYTES
   let free
   try { free = Number(await getFreeBytes(directory)) } catch { throw fail('disk_space_unavailable') }
+  checkAbort(signal)
+  await assertAuthorized()
+  checkAbort(signal)
   if (!Number.isFinite(free) || free < requiredFree) throw fail('insufficient_disk_space')
 
   const temporaryPath = path.join(directory, `.${path.basename(destination, '.mp4')}.${randomUUID()}.partial.mp4`)
@@ -121,14 +130,48 @@ async function exportRecordingToMp4({
   }
 
   let timeout
+  let forceKillTimer
   let progressBuffer = ''
   let spawnError = null
   let sourcePump = null
   let sourcePumpError = null
+  let resolveRunning
+  let rejectRunning
+  let childClosed = false
+  let abortRequested = false
+  let resolveChildClosed
+  const childClosedPromise = new Promise(resolve => { resolveChildClosed = resolve })
+  const requestChildTermination = () => {
+    if (!child || childClosed) return
+    try { child.kill('SIGTERM') } catch {}
+    if (!forceKillTimer) {
+      forceKillTimer = setTimeout(() => {
+        if (!childClosed) { try { child.kill('SIGKILL') } catch {} }
+      }, 1000)
+      forceKillTimer.unref?.()
+    }
+  }
+  const onAbort = () => {
+    abortRequested = true
+    try { sourceStream?.destroy?.(fail('recording_operation_cancelled')) } catch {}
+    requestChildTermination()
+    rejectRunning?.(fail('recording_operation_cancelled'))
+  }
+  child.once('close', (code, childSignal) => {
+    childClosed = true
+    clearTimeout(forceKillTimer)
+    resolveChildClosed()
+    if (abortRequested) rejectRunning?.(fail('recording_operation_cancelled'))
+    else if (code === 0 && !childSignal) resolveRunning?.()
+    else rejectRunning?.(fail('mp4_export_failed'))
+  })
+  signal?.addEventListener?.('abort', onAbort, { once: true })
   try {
     await new Promise((resolve, reject) => {
+      resolveRunning = resolve
+      rejectRunning = reject
       timeout = setTimeout(() => {
-        try { child.kill('SIGTERM') } catch {}
+        requestChildTermination()
         reject(fail('mp4_export_timeout'))
       }, timeoutMs)
       timeout.unref?.()
@@ -150,10 +193,7 @@ async function exportRecordingToMp4({
         spawnError = error
         reject(fail('ffmpeg_unavailable'))
       })
-      child.once('close', (code, signal) => {
-        if (code === 0 && !signal) resolve()
-        else reject(fail('mp4_export_failed'))
-      })
+      if (signal?.aborted) onAbort()
       if (usesStream) {
         if (!child.stdin || typeof child.stdin.write !== 'function') {
           reject(fail('ffmpeg_unavailable'))
@@ -161,12 +201,19 @@ async function exportRecordingToMp4({
         }
         sourcePump = pipeline(sourceStream, child.stdin).catch(error => {
           sourcePumpError = error
-          try { child.kill('SIGTERM') } catch {}
+          if (!abortRequested) {
+            requestChildTermination()
+            rejectRunning?.(fail('mp4_export_failed'))
+          }
         })
       }
     })
     if (sourcePump) await sourcePump
+    if (abortRequested) throw fail('recording_operation_cancelled')
     if (sourcePumpError) throw fail('mp4_export_failed')
+    checkAbort(signal)
+    await assertAuthorized()
+    checkAbort(signal)
 
     let outputStat
     try { outputStat = await fsp.stat(temporaryPath) } catch { throw fail('mp4_export_invalid') }
@@ -178,6 +225,9 @@ async function exportRecordingToMp4({
       if (bytesRead !== header.length || header.toString('ascii', 4, 8) !== 'ftyp') throw fail('mp4_export_invalid')
       await file.sync()
     } finally { await file.close() }
+    checkAbort(signal)
+    await assertAuthorized()
+    checkAbort(signal)
     await fsp.rename(temporaryPath, destination)
     try {
       const final = await fsp.open(destination, 'r')
@@ -186,14 +236,25 @@ async function exportRecordingToMp4({
     try { onProgress(1) } catch {}
     return { exported: true, fileName: path.basename(destination), byteLength: outputStat.size }
   } catch (error) {
-    try { child?.kill?.('SIGTERM') } catch {}
-    try { sourceStream?.destroy?.() } catch {}
+    requestChildTermination()
+    try { sourceStream?.destroy?.(error) } catch {}
     try { child?.stdin?.destroy?.() } catch {}
+    if (sourcePump) { try { await sourcePump } catch {} }
+    if (!childClosed) {
+      await Promise.race([childClosedPromise, new Promise(resolve => setTimeout(resolve, 1500))])
+      if (!childClosed) {
+        try { child?.kill?.('SIGKILL') } catch {}
+        await Promise.race([childClosedPromise, new Promise(resolve => setTimeout(resolve, 1000))])
+      }
+    }
     try { await fsp.rm(temporaryPath, { force: true }) } catch {}
+    if (abortRequested) throw fail('recording_operation_cancelled')
     if (error?.code) throw error
     throw fail(spawnError ? 'ffmpeg_unavailable' : 'mp4_export_failed')
   } finally {
+    signal?.removeEventListener?.('abort', onAbort)
     clearTimeout(timeout)
+    clearTimeout(forceKillTimer)
     // Do not expose FFmpeg stderr: it can include local paths and media metadata.
     stderrTail = Buffer.alloc(0)
   }

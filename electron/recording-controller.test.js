@@ -27,6 +27,7 @@ function setup(platform = 'win32', now = Date.now) {
     issuePlaybackUrl: async ({ id }) => `mockmate-recording://local/${id}/source?cap=opaque`,
     exportRecording: async ({ id }) => ({ exported: true, id }),
     now,
+    drainTimeoutMs: 10,
   })
   return { controller, event, frame, webContents, setBackgroundThrottling, store, enumerateSources, screenSource, windowSource }
 }
@@ -92,6 +93,28 @@ describe('Windows local recording controller', () => {
     expect(h.setBackgroundThrottling).toHaveBeenCalledExactlyOnceWith(false)
     expect(await h.controller.handle(h.event, { op: 'append-chunk', scope: 'guest', id: 'wrong', index: 0, data: new ArrayBuffer(1) }))
       .toMatchObject({ ok: false, code: 'recording_not_active' })
+  })
+
+  it('revalidates trusted account authorization after asynchronous source enumeration before granting capture', async () => {
+    const h = setup()
+    let current = true
+    const authorization = { isCurrent: vi.fn(async () => current) }
+    await h.controller.handle(h.event, {
+      op: 'prepare', scope: 'account-a', runId: startRun, sourceId: 'screen:1:0',
+      consent: true, consentStatementVersion: 1,
+    }, authorization)
+    let finishEnumeration
+    h.enumerateSources.mockImplementationOnce(() => new Promise(resolve => { finishEnumeration = resolve }))
+    const callback = vi.fn()
+    const granting = h.controller.handleDisplayMediaRequest({ frame: h.frame, videoRequested: true, audioRequested: true }, callback)
+    await vi.waitFor(() => expect(finishEnumeration).toBeTypeOf('function'))
+    current = false
+    finishEnumeration([h.screenSource])
+    await granting
+
+    expect(callback).toHaveBeenCalledExactlyOnceWith(null)
+    expect(h.controller.granted).toBeNull()
+    expect(authorization.isCurrent).toHaveBeenCalledTimes(5)
   })
 
   it('expires a consent-bound capture grant after the bounded start window', async () => {
@@ -187,6 +210,84 @@ describe('Windows local recording controller', () => {
     expect(await h.controller.handle(h.event, { op: 'delete-all', scope: 'guest' }))
       .toEqual({ ok: true, value: { deleted: true, count: 2 } })
     expect(h.store.deleteAll).toHaveBeenCalledExactlyOnceWith({ scope: 'guest' })
+  })
+
+  it('aborts an in-flight export and waits for its lease before deleting the recording', async () => {
+    const h = setup()
+    let aborted = false
+    h.controller.exportRecording = vi.fn(({ signal }) => new Promise(resolve => {
+      signal.addEventListener('abort', () => {
+        aborted = true
+        resolve({ cancelled: true })
+      }, { once: true })
+    }))
+    const exporting = h.controller.handle(h.event, { op: 'export-mp4', scope: 'guest', id: 'recording-race' })
+    await vi.waitFor(() => expect(h.controller.exportOperations.size).toBe(1))
+
+    const deleted = await h.controller.handle(h.event, { op: 'delete', scope: 'guest', id: 'recording-race' })
+    await expect(exporting).resolves.toMatchObject({ ok: false, code: 'recording_operation_cancelled' })
+    expect(aborted).toBe(true)
+    expect(deleted).toEqual({ ok: true, value: { deleted: true, id: 'recording-race' } })
+    expect(h.store.delete).toHaveBeenCalledExactlyOnceWith({ scope: 'guest', id: 'recording-race' })
+    expect(h.controller.exportOperations.size).toBe(0)
+  })
+
+  it('drains an active recording and deletes its account key before account deletion continues', async () => {
+    const h = setup()
+    await h.controller.handle(h.event, {
+      op: 'prepare', scope: 'account-a', runId: startRun, sourceId: 'screen:1:0',
+      consent: true, consentStatementVersion: 1,
+    })
+    await h.controller.handleDisplayMediaRequest({ frame: h.frame, videoRequested: true, audioRequested: true }, () => {})
+    const started = await h.controller.handle(h.event, {
+      op: 'start', scope: 'account-a', runId: startRun, sourceId: 'screen:1:0', quality: '720p',
+      consent: true, consentStatementVersion: 1,
+    })
+
+    const result = await h.controller.handle(h.event, { op: 'account-delete-begin', scope: 'account-a' })
+    expect(result).toEqual({ ok: true, value: { deleted: true, count: 2 } })
+    expect(h.store.stop).toHaveBeenCalledExactlyOnceWith({ scope: 'account-a', id: started.value.id, failureCode: 'account_deleted' })
+    expect(h.store.deleteAll).toHaveBeenCalledExactlyOnceWith({ scope: 'account-a', deleteKey: true })
+    expect(h.controller.suspendedScopes.has('account-a')).toBe(true)
+    expect(h.controller.accountDeletionScopes.has('account-a')).toBe(true)
+    expect(await h.controller.handle(h.event, { op: 'list', scope: 'account-a' }))
+      .toMatchObject({ ok: false, code: 'recording_scope_suspended' })
+  })
+
+  it('waits for in-flight scoped mutations before account deletion and refuses cancellation mid-purge', async () => {
+    const h = setup()
+    h.controller.drainTimeoutMs = 1_000
+    const finishRetentionWrite = Promise.withResolvers()
+    const retentionWriteStarted = Promise.withResolvers()
+    h.store.setRetentionPolicy = vi.fn(() => {
+      retentionWriteStarted.resolve()
+      return finishRetentionWrite.promise
+    })
+    const savingRetention = h.controller.handle(h.event, {
+      op: 'set-retention', scope: 'account-a', policy: { mode: 'keep-until-deleted' },
+    })
+    await retentionWriteStarted.promise
+
+    const finishDelete = Promise.withResolvers()
+    const deleteStarted = Promise.withResolvers()
+    h.store.deleteAll.mockImplementationOnce(args => {
+      deleteStarted.resolve(args)
+      return finishDelete.promise
+    })
+    const deleting = h.controller.handle(h.event, { op: 'account-delete-begin', scope: 'account-a' })
+    await vi.waitFor(() => expect(h.controller.accountDeletionScopes.has('account-a')).toBe(true))
+    expect(h.store.deleteAll).not.toHaveBeenCalled()
+
+    finishRetentionWrite.resolve({ mode: 'keep-until-deleted', days: null })
+    await expect(savingRetention).resolves.toMatchObject({ ok: true })
+    await expect(deleteStarted.promise).resolves.toEqual({ scope: 'account-a', deleteKey: true })
+    await expect(h.controller.handle(h.event, { op: 'account-delete-cancel', scope: 'account-a' }))
+      .resolves.toMatchObject({ ok: false, code: 'recording_scope_deleting' })
+    expect(h.controller.accountDeletionScopes.has('account-a')).toBe(true)
+
+    finishDelete.resolve({ deleted: true, count: 0 })
+    await expect(deleting).resolves.toEqual({ ok: true, value: { deleted: true, count: 0 } })
+    expect(h.controller.accountDeletionInProgress.has('account-a')).toBe(false)
   })
 
   it('cancels preparation that is still waiting for secure-store initialization before bulk deletion', async () => {

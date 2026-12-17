@@ -255,37 +255,52 @@ export async function deleteAccount() {
   const assertCurrent = () => {
     if (!isCurrent()) throw new ApiError('This request belongs to a previous session.', 401)
   }
-  assertCurrent()
-  // The connector vault is available only to accounts signed by the device-local service.
-  // For those accounts, delete the vault entry while its owner can still be authenticated.
-  if (usesDeviceLocalAccounts && typeof window !== 'undefined' && window.electronAPI?.connectors?.request) {
-    const result = await window.electronAPI.connectors.request({ op: 'purge' })
-    if (!result?.ok) throw new Error('Could not securely remove connected-account credentials. Account deletion was stopped: ' + (result?.error || 'vault unavailable'))
+  let localRecordingDeletionStarted = false
+  let remoteAccountDeleted = false
+  try {
     assertCurrent()
-  }
-  if (typeof window !== 'undefined' && typeof window.electronAPI?.recordings?.request === 'function') {
-    const result = await window.electronAPI.recordings.request({ op: 'delete-all', scope })
-    if (!result?.ok) {
-      const message = result?.code === 'recording_active'
-        ? 'Stop the active local recording before deleting this account.'
-        : 'Could not remove this account’s local recordings. Account deletion was stopped; retry after resolving the local storage issue.'
-      throw new Error(message)
+    // The connector vault is available only to accounts signed by the device-local service.
+    // For those accounts, delete the vault entry while its owner can still be authenticated.
+    if (usesDeviceLocalAccounts && typeof window !== 'undefined' && window.electronAPI?.connectors?.request) {
+      const result = await window.electronAPI.connectors.request({ op: 'purge' })
+      if (!result?.ok) throw new Error('Could not securely remove connected-account credentials. Account deletion was stopped: ' + (result?.error || 'vault unavailable'))
+      assertCurrent()
     }
+    if (typeof window !== 'undefined' && typeof window.electronAPI?.recordings?.request === 'function') {
+      const result = await window.electronAPI.recordings.request({ op: 'account-delete-begin', scope })
+      if (!result?.ok) {
+        const message = result?.code === 'recording_active'
+          ? 'Stop the active local recording before deleting this account.'
+          : 'Could not safely remove this account’s local recordings. Account deletion was stopped; retry after resolving the local storage issue.'
+        throw new Error(message)
+      }
+      localRecordingDeletionStarted = true
+      assertCurrent()
+    }
+    const hasSqlite = await sqliteEnabled()
     assertCurrent()
+    if (hasSqlite) await sqliteRequest('purge', {}, scope)
+    assertCurrent()
+    await request('/me', { method: 'DELETE', auth: true, timeoutMs: 30000, credential })
+    remoteAccountDeleted = true
+    // The account was deleted even if the user has since signed into another one.
+    purgeScopedStorage(scope)
+    if (isCurrent() && await clearToken(credential.revision)
+      && credentialRevision === credential.revision + 1 && scope === activeAccountScope()) {
+      clearActiveAccountScope()
+      try { onUnauthorized() } catch {}
+    }
+    return true
+  } catch (error) {
+    // If server/account cleanup did not complete and this credential still owns the
+    // namespace, release the local deletion hold. Never send a stale account-scoped
+    // cancel after another account has become active.
+    if (localRecordingDeletionStarted && !remoteAccountDeleted && isCurrent()
+      && typeof window !== 'undefined' && typeof window.electronAPI?.recordings?.request === 'function') {
+      try { await window.electronAPI.recordings.request({ op: 'account-delete-cancel', scope }) } catch {}
+    }
+    throw error
   }
-  const hasSqlite = await sqliteEnabled()
-  assertCurrent()
-  if (hasSqlite) await sqliteRequest('purge', {}, scope)
-  assertCurrent()
-  await request('/me', { method: 'DELETE', auth: true, timeoutMs: 30000, credential })
-  // The account was deleted even if the user has since signed into another one.
-  purgeScopedStorage(scope)
-  if (isCurrent() && await clearToken(credential.revision)
-    && credentialRevision === credential.revision + 1 && scope === activeAccountScope()) {
-    clearActiveAccountScope()
-    try { onUnauthorized() } catch {}
-  }
-  return true
 }
 export async function refreshSession() {
   const credential = await getRequestCredential()

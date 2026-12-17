@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { PassThrough } from 'node:stream'
 import { createRequire } from 'node:module'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import fs from 'node:fs'
@@ -86,6 +87,48 @@ describe('opaque local media protocol', () => {
     const request = new Request(`mockmate-recording://local/${recordingId}/source?cap=${token}`)
     const response = await handler(request)
     expect(response.status).toBe(404)
+  })
+
+  it('does not create a media stream when the authorization lease expires during manifest access', async () => {
+    const deferred = Promise.withResolvers()
+    let current = true
+    const createReadStream = vi.fn()
+    const store = {
+      sourceFile: () => deferred.promise,
+      createReadStream,
+    }
+    const capabilities = new Map([[token, { scope: 'guest', id: recordingId, expiresAt: 10_000, streams: new Set() }]])
+    const authorizeScope = vi.fn(async () => ({ isCurrent: async () => current }))
+    const handler = createRecordingProtocolHandler({ store, capabilities, authorizeScope, now: () => 100 })
+    const request = new Request(`mockmate-recording://local/${recordingId}/source?cap=${token}`)
+    const pending = handler(request)
+    await vi.waitFor(() => expect(authorizeScope).toHaveBeenCalledTimes(1))
+    current = false
+    deferred.resolve({ byteLength: 10, status: 'complete', id: recordingId })
+
+    const response = await pending
+    expect(response.status).toBe(404)
+    expect(authorizeScope).toHaveBeenCalledTimes(2)
+    expect(createReadStream).not.toHaveBeenCalled()
+  })
+
+  it('tracks active byte streams so account or recording revocation can terminate playback', async () => {
+    const source = new PassThrough()
+    const capability = { scope: 'guest', id: recordingId, expiresAt: 10_000, streams: new Set() }
+    const capabilities = new Map([[token, capability]])
+    const store = {
+      sourceFile: async () => ({ byteLength: 10, status: 'complete', id: recordingId }),
+      createReadStream: async () => source,
+    }
+    const handler = createRecordingProtocolHandler({ store, capabilities, authorizeScope: async () => ({ isCurrent: async () => true }), now: () => 100 })
+    const response = await handler(new Request(`mockmate-recording://local/${recordingId}/source?cap=${token}`))
+    expect(response.status).toBe(200)
+    expect(capability.streams.has(source)).toBe(true)
+
+    const closed = new Promise(resolve => source.once('close', resolve))
+    for (const stream of capability.streams) stream.destroy(Object.assign(new Error('revoked'), { code: 'recording_capability_revoked' }))
+    await closed
+    expect(capability.streams.size).toBe(0)
   })
 
   it('parses open-ended and bounded byte ranges safely', () => {

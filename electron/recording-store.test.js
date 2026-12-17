@@ -44,7 +44,7 @@ async function readRecording(store, scope, id, range = {}) {
 }
 
 function encryptedMediaPath(store, scope, id, partial = true) {
-  return path.join(store.recordingDirectory(scope, id), partial ? 'capture.webm.enc.part' : 'capture.webm.enc')
+  return path.join(store.recordingDirectory(scope, id), partial ? 'capture.webm.k2.enc.part' : 'capture.webm.k2.enc')
 }
 
 describe('encrypted local desktop recording store', () => {
@@ -59,7 +59,10 @@ describe('encrypted local desktop recording store', () => {
 
     const { manifest } = await store.readManifest('guest', created.id)
     expect(manifest).toMatchObject({
-      schemaVersion: 2,
+      schemaVersion: 3,
+      keyVersion: 2,
+      mediaFileName: 'capture.webm.k2.enc',
+      chunkDigests: [],
       runId: 'live-run-1',
       source: { id: 'screen:1:0', type: 'screen', name: 'Synthetic display' },
       settings: { width: 1280, height: 720, fps: 30 },
@@ -99,7 +102,11 @@ describe('encrypted local desktop recording store', () => {
     const store = createStore({ maxChunkBytes: 3 })
     const created = await store.start(source)
     await store.appendChunk({ scope: 'guest', id: created.id, index: 0, data: Buffer.from('abc') })
+    await expect(store.appendChunk({ scope: 'guest', id: created.id, index: 0, data: Buffer.from('abc') }))
+      .resolves.toMatchObject({ accepted: false, duplicate: true, chunkCount: 1, byteLength: 3 })
     await expect(store.appendChunk({ scope: 'guest', id: created.id, index: 0, data: Buffer.from('x') }))
+      .rejects.toMatchObject({ code: 'recording_chunk_conflict' })
+    await expect(store.appendChunk({ scope: 'guest', id: created.id, index: 2, data: Buffer.from('x') }))
       .rejects.toMatchObject({ code: 'recording_chunk_out_of_order' })
     await expect(store.appendChunk({ scope: 'guest', id: created.id, index: 1, data: Buffer.from('toolong') }))
       .rejects.toMatchObject({ code: 'recording_chunk_too_large' })
@@ -199,12 +206,65 @@ describe('encrypted local desktop recording store', () => {
     const store = createStore()
     await store.initialize()
     const { manifest } = await store.readManifest('guest', id)
-    expect(manifest).toMatchObject({ schemaVersion: 2, status: 'complete', consentAttestation: null })
+    expect(manifest).toMatchObject({
+      schemaVersion: 3, status: 'complete', consentAttestation: null,
+      createdAt: '2026-12-10T10:00:00.000Z', retentionPolicy: { mode: 'legacy-protected' },
+      legacyProtection: { protected: true }, chunkDigests: [expect.any(String)],
+    })
     expect(await readRecording(store, 'guest', id)).toEqual(media)
     expect(fs.existsSync(path.join(recordDirectory, 'manifest.json'))).toBe(false)
     expect(fs.existsSync(path.join(recordDirectory, 'capture.webm'))).toBe(false)
     expect(fs.existsSync(path.join(recordDirectory, 'manifest.enc'))).toBe(true)
-    expect(readFileSync(path.join(recordDirectory, 'capture.webm.enc')).includes(media)).toBe(false)
+    expect(readFileSync(path.join(recordDirectory, 'capture.webm.k2.enc')).includes(media)).toBe(false)
+
+    await store.setRetentionPolicy({ scope: 'guest', policy: { mode: 'days', days: 7 } })
+    const adoption = await store.adoptLegacyRetention('guest')
+    expect(adoption).toMatchObject({ adopted: 1, policy: { mode: 'days', days: 7 } })
+    const adopted = (await store.readManifest('guest', id)).manifest
+    expect(adopted).toMatchObject({
+      createdAt: '2026-12-10T10:00:00.000Z',
+      retentionPolicy: {
+        mode: 'days', days: 7, anchorAt: '2026-12-10T10:00:00.000Z', source: 'explicit-legacy-adoption',
+      },
+      legacyProtection: { protected: false, adoptedAt: expect.any(String) },
+    })
+    expect(adopted.startedAt).toBe('2026-12-10T10:00:00.000Z')
+    expect(await readRecording(store, 'guest', id)).toEqual(media)
+  })
+
+  it('keeps existing retention unchanged when the account policy changes and scopes the policy per account', async () => {
+    let now = Date.parse('2026-12-17T12:00:00.000Z')
+    const store = createStore({ now: () => now })
+    const finish = async runId => {
+      const created = await store.start({ ...source, runId })
+      await store.appendChunk({ scope: 'guest', id: created.id, index: 0, data: Buffer.from(runId) })
+      await store.stop({ scope: 'guest', id: created.id })
+      return created
+    }
+
+    expect(await store.getRetentionPolicy('guest')).toEqual({ mode: 'days', days: 30 })
+    const defaultRecord = await finish('default-30-day')
+    await store.setRetentionPolicy({ scope: 'guest', policy: { mode: 'days', days: 90 } })
+    const longerRecord = await finish('longer-90-day')
+    expect(await store.getRetentionPolicy('account-b')).toEqual({ mode: 'days', days: 30 })
+    await store.setRetentionPolicy({ scope: 'guest', policy: { mode: 'keep-until-deleted' } })
+    const retainedRecord = await finish('keep-forever')
+
+    const first = (await store.readManifest('guest', defaultRecord.id)).manifest
+    const second = (await store.readManifest('guest', longerRecord.id)).manifest
+    const third = (await store.readManifest('guest', retainedRecord.id)).manifest
+    expect(first.retentionPolicy).toMatchObject({ mode: 'days', days: 30, source: 'account-setting' })
+    expect(second.retentionPolicy).toMatchObject({ mode: 'days', days: 90, source: 'account-setting' })
+    expect(third.retentionPolicy).toMatchObject({ mode: 'keep-until-deleted', source: 'account-setting' })
+    expect(first.createdAt).toBe(new Date(now).toISOString())
+    expect(second.createdAt).toBe(first.createdAt)
+    expect(third.createdAt).toBe(first.createdAt)
+
+    now += RETENTION_MS + 1
+    expect(await store.cleanupExpired()).toBe(1)
+    expect(fs.existsSync(store.recordingDirectory('guest', defaultRecord.id))).toBe(false)
+    expect((await store.readManifest('guest', longerRecord.id)).manifest.retentionPolicy.days).toBe(90)
+    expect((await store.readManifest('guest', retainedRecord.id)).manifest.retentionPolicy.mode).toBe('keep-until-deleted')
   })
 
   it('fails closed when secure storage is unavailable or has no recognized OS backend but still permits deletion', async () => {
@@ -266,20 +326,18 @@ describe('encrypted local desktop recording store', () => {
     expect(fs.existsSync(path.join(recordDirectory, 'manifest.json'))).toBe(true)
   })
 
-  it('removes an unusable wrapped key when bulk cleanup has no recording directory', async () => {
+  it('removes an obsolete shared-key file only after confirming no legacy encrypted recording depends on it', async () => {
     const store = createStore()
-    writeFileSync(store.keyFilePath, Buffer.from('unusable wrapped key'))
-    await expect(store.initialize()).rejects.toMatchObject({ code: 'recording_encryption_key_unavailable' })
-    await expect(store.deleteAll({ scope: 'guest' })).resolves.toEqual({ deleted: true, count: 0 })
+    writeFileSync(store.keyFilePath, Buffer.from('obsolete key with no recordings'))
+    await expect(store.initialize()).resolves.toBeUndefined()
     expect(fs.existsSync(store.keyFilePath)).toBe(false)
-    await expect(createStore().initialize()).resolves.toBeUndefined()
   })
 
   it('does not silently create a replacement key when encrypted recordings exist without their key', async () => {
     let store = createStore()
     const created = await store.start(source)
     await store.appendChunk({ scope: 'guest', id: created.id, index: 0, data: Buffer.from('private') })
-    rmSync(store.keyFilePath)
+    rmSync(store.accountKeyPath(scopeHash('guest')))
     store = createStore()
     await expect(store.initialize()).rejects.toMatchObject({ code: 'recording_encryption_key_missing' })
     await expect(store.list('guest')).rejects.toMatchObject({ code: 'recording_encryption_key_missing' })
@@ -298,6 +356,45 @@ describe('encrypted local desktop recording store', () => {
     await expect(store.appendChunk({ scope: 'guest', id: created.id, index: 0, data: Buffer.from('next') }))
       .rejects.toMatchObject({ code: 'insufficient_disk_space' })
     expect((await store.list('guest'))[0].byteLength).toBe(0)
+  })
+
+  it('removes an account key and encrypted retention policy only after all scoped media is deleted', async () => {
+    const store = createStore()
+    const scope = 'account-to-delete'
+    const created = await store.start({ ...source, scope })
+    await store.appendChunk({ scope, id: created.id, index: 0, data: Buffer.from('private-media') })
+    await store.stop({ scope, id: created.id })
+    await store.setRetentionPolicy({ scope, policy: { mode: 'keep-until-deleted' } })
+    const keyPath = store.accountKeyPath(scopeHash(scope))
+    const policyPath = path.join(store.scopeDirectory(scope), 'retention-policy.enc')
+    const orphanDirectory = path.join(store.scopeDirectory(scope), 'unrecognized-recovery-leftover')
+    fs.mkdirSync(orphanDirectory)
+    writeFileSync(path.join(orphanDirectory, 'encrypted-fragment'), Buffer.from('orphaned-ciphertext'))
+    expect(fs.existsSync(keyPath)).toBe(true)
+    expect(fs.existsSync(policyPath)).toBe(true)
+
+    await expect(store.deleteAll({ scope, deleteKey: true })).resolves.toEqual({ deleted: true, count: 1 })
+    expect(fs.existsSync(store.scopeDirectory(scope))).toBe(false)
+    expect(fs.existsSync(keyPath)).toBe(false)
+    expect(fs.existsSync(policyPath)).toBe(false)
+    expect(fs.existsSync(orphanDirectory)).toBe(false)
+    expect(store.accountKeys.has(scopeHash(scope))).toBe(false)
+  })
+
+  it('retains the account key when scoped media removal fails before account deletion completes', async () => {
+    const store = createStore({ beforeRecordingRemove: vi.fn(() => { throw new Error('synthetic removal failure') }) })
+    const scope = 'account-removal-failure'
+    const created = await store.start({ ...source, scope })
+    await store.appendChunk({ scope, id: created.id, index: 0, data: Buffer.from('private-media') })
+    await store.stop({ scope, id: created.id })
+    const keyPath = store.accountKeyPath(scopeHash(scope))
+    const manifestPath = store.manifestPath(scope, created.id)
+
+    await expect(store.deleteAll({ scope, deleteKey: true }))
+      .rejects.toMatchObject({ code: 'recordings_delete_all_failed' })
+    expect(fs.existsSync(keyPath)).toBe(true)
+    expect(fs.existsSync(manifestPath)).toBe(true)
+    expect((await store.readManifest(scope, created.id)).manifest.status).toBe('complete')
   })
 
   it('isolates recordings by scope and refuses traversal-shaped ids/scopes', async () => {

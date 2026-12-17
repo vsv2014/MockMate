@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 import jwt from 'jsonwebtoken'
+import crypto from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 
 const main = readFileSync(new URL('./main.cjs', import.meta.url), 'utf8')
@@ -40,7 +41,31 @@ function harness(platform = 'win32') {
     globalShortcut: { unregister: vi.fn() },
     ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
     diag: vi.fn(), suppressBlurHide: vi.fn(), lastChosenDisplayId: null,
-    URL, console, Buffer, jwt,
+    URL, console, Buffer, jwt, crypto,
+    process: { platform, pid: 1234 },
+    recordingAuthRevision: 0,
+    currentRecordingScope: 'first-account',
+    recordingAuthTransition: null,
+    recordingAuthMutation: Promise.resolve(),
+    recordingController: null,
+    recordingPlaybackCapabilities: new Map(),
+    serializeRecordingAuthMutation: operation => Promise.resolve().then(operation),
+    activeRecordingScopes: () => new Set([scope.currentRecordingScope].filter(Boolean)),
+    drainRecordingScopesForAuthChange: async scopes => new Set(scopes),
+    revokeRecordingCapabilities: vi.fn(),
+    validIdentity: identity => Boolean(identity && /^[a-zA-Z0-9._-]{1,160}$/.test(identity.scope)),
+    verifyLocallySignedRecordingToken: token => {
+      try { const decoded = jwt.verify(token, localSecret, { algorithms: ['HS256'] }); return { scope: decoded.sub, kind: 'local' } }
+      catch { return null }
+    },
+    readAuthTokenSnapshot: () => ({ token: storedToken == null ? null : Buffer.from(storedToken).toString('utf8') }),
+    getRecordingAuthorizer: () => ({
+      resolveToken: async token => scope.verifyLocallySignedRecordingToken(token),
+      resolveSnapshot: async snapshot => snapshot?.token == null
+        ? { scope: 'guest', kind: 'guest' }
+        : scope.verifyLocallySignedRecordingToken(snapshot.token),
+      clearCache: vi.fn(),
+    }),
     AUTH_TOKEN_FILE: () => '/mock/auth-token.bin',
     path: { dirname: () => '/mock' },
     safeStorage: { isEncryptionAvailable: () => false },
@@ -48,7 +73,11 @@ function harness(platform = 'win32') {
     fs: {
       readFileSync: () => storedToken,
       mkdirSync: vi.fn(),
-      writeFileSync: (_, token) => { storedToken = token },
+      openSync: vi.fn(() => 7),
+      fsyncSync: vi.fn(),
+      closeSync: vi.fn(),
+      renameSync: vi.fn(),
+      writeFileSync: (_, token) => { storedToken = Buffer.from(token) },
       rmSync: () => { storedToken = null },
     },
   }
@@ -57,7 +86,7 @@ function harness(platform = 'win32') {
     : main.indexOf('async function captureScreen')
   const section = main.slice(sectionStart, main.indexOf('async function listScreenDisplays'))
   const ipc = main.split('\n').filter(line => /^ipcMain\.handle\('(capture-screen|screen-capture-session)'/.test(line)).join('\n')
-  const authStart = main.includes('function readAuthToken') ? main.indexOf('function readAuthToken') : main.indexOf("ipcMain.handle('auth-get-token'")
+  const authStart = main.includes('function readAuthToken() {') ? main.indexOf('function readAuthToken() {') : main.indexOf("ipcMain.handle('auth-get-token'")
   const auth = main.slice(authStart, main.indexOf('// Secure connected-account gateway'))
   vm.runInNewContext(section + '\n' + ipc + '\n' + auth, scope)
 
@@ -82,12 +111,12 @@ function harness(platform = 'win32') {
 }
 
 describe('explicit Live screen capture', () => {
-  it('reports credential removal failure if the native token remains readable', () => {
+  it('reports credential removal failure if the native token remains readable', async () => {
     const h = harness()
     const before = h.getToken()
     h.scope.fs.rmSync = vi.fn(() => { throw Object.assign(new Error('Synthetic storage failure'), { code: 'EACCES' }) })
 
-    expect(h.clearToken()).toMatchObject({ ok: false })
+    await expect(h.clearToken()).resolves.toMatchObject({ ok: false })
     expect(h.getToken()).toBe(before)
   })
 
@@ -173,7 +202,18 @@ describe('explicit Live screen capture', () => {
     const h = harness()
     h.start()
     const renewed = jwt.sign({ sub: 'first-account', tv: 0, renewed: true }, localSecret)
-    expect(h.replaceToken(renewed)).toEqual({ ok: true })
+    const result = await h.replaceToken(renewed)
+    expect(result).toEqual({ ok: true })
+    expect(await h.invoke()).toEqual({ ok: true })
+  })
+
+  it('rejects an unverified replacement and preserves the current account token', async () => {
+    const h = harness()
+    h.start()
+    const previous = h.getToken()
+    const result = await h.replaceToken(signedToken('first-account', 0, 'other-key'))
+    expect(result).toMatchObject({ ok: false, code: 'auth_identity_unverified' })
+    expect(h.getToken()).toBe(previous)
     expect(await h.invoke()).toEqual({ ok: true })
   })
 
@@ -181,14 +221,13 @@ describe('explicit Live screen capture', () => {
     ['sign-out', h => h.clearToken()],
     ['account replacement', h => h.replaceToken(signedToken('second-account'))],
     ['account-version replacement', h => h.replaceToken(signedToken('first-account', 1))],
-    ['unverified replacement', h => h.replaceToken(signedToken('first-account', 0, 'other-key'))],
   ])('revokes native acquisition and discards pending captures after %s', async (_, changeAccount) => {
     const h = harness()
     h.start()
     let finish
     h.getSources.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
     const request = h.invoke()
-    expect(changeAccount(h)).toEqual({ ok: true })
+    await expect(changeAccount(h)).resolves.toEqual({ ok: true })
     finish(h.sources)
     expect(await request).toEqual({ ok: false, error: 'capture_cancelled' })
     expect(await h.invoke()).toEqual({ ok: false, error: 'live_session_required' })

@@ -53,6 +53,17 @@ function readableError(code) {
     recording_encryption_key_missing: 'The encryption key for saved recordings is missing. Existing files were left unchanged; bulk deletion is still available.',
     recording_encryption_key_unavailable: 'MockMate could not unlock saved recordings. Existing files were left unchanged; bulk deletion is still available.',
     recording_secure_storage_unavailable: 'OS secure storage is unavailable, so new recordings cannot start.',
+    recording_retention_policy_invalid: 'That retention choice is not available. Existing recordings were not changed.',
+    recording_retention_unavailable: 'The account retention preference could not be read. Existing recordings were left unchanged.',
+    recording_retention_invalid: 'The saved retention preference could not be read. Existing recordings were left unchanged.',
+    recording_scope_not_authorized: 'This account is no longer authorized for the local recording library. Sign in again and retry.',
+    scope_not_authorized: 'This account is no longer authorized for the local recording library. Sign in again and retry.',
+    recording_scope_suspended: 'This account’s local recording operations are paused while its session changes.',
+    recording_scope_draining: 'Local recording operations are stopping for an account change. Retry after switching is complete.',
+    recording_scope_deleting: 'Local recording operations are paused during account deletion.',
+    recording_operation_cancelled: 'The local recording operation was stopped because the account changed.',
+    recording_operation_busy: 'A local recording operation did not stop in time. No source files were removed; retry after closing playback or export.',
+    recording_media_integrity_error: 'The encrypted recording failed an integrity check. The source was retained for recovery.',
     ffmpeg_unavailable: 'MP4 export is unavailable because the bundled encoder is missing.',
     insufficient_disk_space: 'There is not enough free disk space for an MP4 export.',
     disk_space_unavailable: 'Free disk space could not be checked.',
@@ -70,6 +81,7 @@ export function LocalRecordingsLibrary({ runId = null, sessions = [], recordings
   const visiblePlayback = playbackScope === scope ? localPlayback : {}
   const [busyId, setBusyId] = useState('')
   const [bulkBusy, setBulkBusy] = useState(false)
+  const [retentionBusy, setRetentionBusy] = useState(false)
   const [actionError, setActionError] = useState('')
   const [notice, setNotice] = useState('')
   const [exportProgress, setExportProgress] = useState(null)
@@ -90,6 +102,7 @@ export function LocalRecordingsLibrary({ runId = null, sessions = [], recordings
     setExportProgress(null)
     setBusyId('')
     setBulkBusy(false)
+    setRetentionBusy(false)
   }, [scope])
 
   useEffect(() => {
@@ -189,11 +202,67 @@ export function LocalRecordingsLibrary({ runId = null, sessions = [], recordings
     }
   }
 
+  async function changeRetention(value) {
+    if (!bridge || retentionBusy) return
+    const policy = value === 'keep-until-deleted'
+      ? { mode: 'keep-until-deleted' }
+      : { mode: 'days', days: Number(value) }
+    if (policy.mode === 'days' && ![7, 30, 90].includes(policy.days)) return
+    setRetentionBusy(true)
+    setActionError('')
+    setNotice('')
+    try {
+      const result = await bridge.request({ op: 'set-retention', scope, policy })
+      if (scope !== activeAccountScope()) return
+      if (!result?.ok) throw new Error(result?.code || 'recording_retention_unavailable')
+      setNotice('Retention saved for new recordings only. Existing recordings keep their current retention policy.')
+      await state.refresh?.()
+    } catch (error) {
+      if (scope === activeAccountScope()) setActionError(readableError(error?.message || error?.code))
+    } finally {
+      if (scope === activeAccountScope()) setRetentionBusy(false)
+    }
+  }
+
+  async function adoptLegacyRecordings(count, policy) {
+    if (!bridge || retentionBusy || count <= 0 || !policy) return
+    const policyText = policy.mode === 'keep-until-deleted' ? 'keep until manually deleted' : `${policy.days} days from each recording’s original creation date`
+    const confirmed = window.confirm(
+      `Adopt the current account retention preference (${policyText}) for ${count} legacy recording${count === 1 ? '' : 's'}? Older recordings may become eligible for automatic deletion on the next cleanup. This cannot be undone. MP4 exports saved elsewhere are not managed by MockMate.`
+    )
+    if (!confirmed) return
+    setRetentionBusy(true)
+    setActionError('')
+    setNotice('')
+    try {
+      const result = await bridge.request({ op: 'adopt-legacy-retention', scope })
+      if (scope !== activeAccountScope()) return
+      if (!result?.ok) throw new Error(result?.code || 'recording_retention_unavailable')
+      const adopted = Number(result.value?.adopted) || 0
+      setNotice(`Retention adopted for ${adopted} legacy recording${adopted === 1 ? '' : 's'}. Some may become eligible for deletion on the next cleanup.`)
+      await state.refresh?.()
+    } catch (error) {
+      if (scope === activeAccountScope()) setActionError(readableError(error?.message || error?.code))
+    } finally {
+      if (scope === activeAccountScope()) setRetentionBusy(false)
+    }
+  }
+
   if (!bridge) return null
 
-  const allCount = Array.isArray(state.records) ? state.records.length : 0
-  const hasActiveRecording = (Array.isArray(state.records) ? state.records : []).some(record => record.status === 'recording')
-  const retentionDays = Number(state.status?.retentionDays) || 30
+  const allRecords = Array.isArray(state.records) ? state.records : []
+  const allCount = allRecords.length
+  const hasActiveRecording = allRecords.some(record => record.status === 'recording')
+  const legacyProtectedCount = allRecords.filter(record => record.retentionPolicy?.mode === 'legacy-protected').length
+  const retentionPolicy = state.status?.retentionPolicy || (
+    Number.isInteger(Number(state.status?.retentionDays)) && Number(state.status?.retentionDays) > 0
+      ? { mode: 'days', days: Number(state.status.retentionDays) }
+      : null
+  )
+  const retentionValue = retentionPolicy?.mode === 'keep-until-deleted'
+    ? 'keep-until-deleted'
+    : retentionPolicy?.mode === 'days' ? String(retentionPolicy.days) : '30'
+  const retentionEnabled = state.status?.encryptionAtRest === true && !state.status?.retentionError && !!retentionPolicy
   const heading = runId
     ? 'Local recording for this session'
     : `Local recordings on this device${state.loading ? ' · checking' : state.error ? ' · needs attention' : ` (${allCount})`}`
@@ -201,13 +270,43 @@ export function LocalRecordingsLibrary({ runId = null, sessions = [], recordings
     <>
       {state.status?.encryptionAtRest === true ? (
         <div role="note" style={{ color: T.text3, fontSize: 12, padding: '5px 0 8px' }}>
-          App-managed media and manifests are encrypted on this device and automatically deleted after {retentionDays} days when the encrypted store is readable. If its OS-wrapped key is unavailable, files are left untouched; use bulk deletion to remove them. MP4 exports saved elsewhere are outside this cleanup.
+          App-managed media and manifests are encrypted on this device. New recordings {retentionPolicy?.mode === 'days'
+            ? `are automatically deleted after ${retentionPolicy.days} days from creation when the encrypted store is readable.`
+            : retentionPolicy?.mode === 'keep-until-deleted'
+              ? 'are kept until you delete them.'
+              : 'use the account retention preference, which is currently unavailable.'}
+          {' '}Changing this preference affects new recordings only. Existing recordings keep their current policy. Legacy recordings are protected from automatic expiry until you explicitly adopt a policy. If the OS-wrapped key is unavailable, files are left untouched; use bulk deletion to remove them. MP4 exports saved elsewhere are outside this cleanup.
         </div>
       ) : state.status && (
         <div role="note" style={{ color: T.warn, fontSize: 12, padding: '5px 0 8px' }}>
           Encryption status cannot be confirmed; new recordings are blocked. Bulk deletion remains available. Exports saved elsewhere are not managed here.
         </div>
       )}
+      {state.status?.retentionError && <div role="alert" style={{ color: T.warn, fontSize: 12, padding: '4px 0 8px' }}>
+        The account retention preference could not be read, so it cannot be changed or adopted yet. Existing recordings were left unchanged.
+      </div>}
+      {!runId && state.status?.encryptionAtRest === true && <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', padding: '4px 0 8px' }}>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 8, color: T.text2, fontSize: 13 }}>
+          New recording retention
+          <select aria-label="New recording retention" value={retentionValue}
+            disabled={retentionBusy || !retentionEnabled} onChange={event => void changeRetention(event.currentTarget.value)}
+            style={{ ...buttonStyle, opacity: retentionEnabled ? 1 : 0.6 }}>
+            <option value="7">7 days</option>
+            <option value="30">30 days (default)</option>
+            <option value="90">90 days</option>
+            <option value="keep-until-deleted">Keep until I delete them</option>
+          </select>
+        </label>
+        {retentionBusy && <span role="status" style={{ color: T.text3, fontSize: 12 }}>Saving retention…</span>}
+      </div>}
+      {!runId && legacyProtectedCount > 0 && <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', padding: '4px 0 8px' }}>
+        <button type="button" disabled={retentionBusy || !retentionEnabled}
+          onClick={() => void adoptLegacyRecordings(legacyProtectedCount, retentionPolicy)}
+          style={{ ...buttonStyle, opacity: retentionEnabled ? 1 : 0.55 }}>
+          {retentionBusy ? 'Updating retention…' : `Adopt retention for ${legacyProtectedCount} legacy recording${legacyProtectedCount === 1 ? '' : 's'}`}
+        </button>
+        <span style={{ color: T.text3, fontSize: 12 }}>Adoption uses each recording’s original creation date; older recordings may become eligible for deletion on the next cleanup.</span>
+      </div>}
       {state.loading && <div role="status" style={{ color: T.text2, padding: '10px 0' }}>Loading local recordings…</div>}
       {state.error && <div role="alert" style={{ color: '#fca5a5', padding: '8px 0' }}>{state.error} <button type="button" onClick={() => state.refresh?.()} style={buttonStyle}>Retry</button></div>}
       {state.status?.supported === false && state.status?.platform !== 'win32' && <div role="status" style={{ color: T.warn, padding: '8px 0' }}>New recording and system-audio capture are Windows-first; macOS/Linux capture is not enabled.</div>}
@@ -242,6 +341,15 @@ export function LocalRecordingsLibrary({ runId = null, sessions = [], recordings
                 </div>
                 {sessionLabel && <div style={{ color: T.text3, fontSize: 12, marginTop: 3 }}>Session: {sessionLabel}</div>}
                 {record.audio?.webcam && <div style={{ color: T.text3, fontSize: 12, marginTop: 3 }}>Webcam picture-in-picture included</div>}
+                {record.retentionPolicy?.mode === 'legacy-protected' && <div style={{ color: T.text3, fontSize: 12, marginTop: 3 }}>
+                  Legacy recording · protected from automatic expiry until you explicitly adopt a retention policy.
+                </div>}
+                {record.retentionPolicy?.mode === 'keep-until-deleted' && <div style={{ color: T.text3, fontSize: 12, marginTop: 3 }}>
+                  Retention: keep until manually deleted.
+                </div>}
+                {record.retentionPolicy?.mode === 'days' && <div style={{ color: T.text3, fontSize: 12, marginTop: 3 }}>
+                  Retention: {record.retentionPolicy.days} days{record.retentionExpiresAt ? ` · eligible for cleanup after ${formatDate(record.retentionExpiresAt)}` : ''}.
+                </div>}
                 {record.consentAttestation && <div style={{ color: T.text3, fontSize: 12, marginTop: 3 }}>
                   Local-user assertion saved {formatDate(record.consentAttestation.assertedAt)} · not verified proof of participant consent
                 </div>}

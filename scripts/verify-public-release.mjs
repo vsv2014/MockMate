@@ -31,15 +31,24 @@ verify(landing.includes('NEW IN SOURCE · NOT IN THE PUBLISHED INSTALLER') && p.
 const localRecording = p.sourceFeatures.localRecording
 verify(localRecording?.availability === 'source-only' && localRecording?.platform === 'Windows-first'
   && localRecording?.participantNoticeRequired === true && localRecording?.sendsParticipantNotification === false
-  && localRecording?.releaseValidation === 'pending', 'local recording release metadata must stay source-only with pending gates')
+  && localRecording?.recordingMediaUpload === false && localRecording?.recordingMediaEncryptedAtRest === true
+  && localRecording?.recordingManifestEncryptedAtRest === true && localRecording?.recordingRetentionEncryptedAtRest === true
+  && localRecording?.recordingScopeKeyWrappedByOS === true
+  && JSON.stringify(localRecording?.recordingRetentionChoicesDays) === JSON.stringify([7, 30, 90])
+  && localRecording?.recordingKeepUntilDeleted === true && localRecording?.legacyRetentionRequiresExplicitAdoption === true
+  && localRecording?.releaseValidation === 'pending', 'local recording release metadata must describe encrypted source-only behavior with pending gates')
 verify(landing.includes('Local session recording') && landing.includes('does not send a recording notification to participants')
   && dashboard.includes('does not send a recording notification to participants')
   && readme.includes('does not send a recording notification to participants') && readme.includes('not included in the published preview'),
 'local recording availability or participant notice disclosure missing')
-verify(landing.includes('no media-upload path') && landing.includes('does not encrypt recording files at rest')
-  && dashboard.includes('no media-upload path') && dashboard.includes('does not encrypt recording files at rest')
-  && readme.includes('no media-upload path') && readme.includes('does not encrypt recording files at rest'),
-'local recording storage and at-rest encryption disclosures must be explicit')
+for (const [name, content] of [['landing', landing], ['dashboard', dashboard], ['README', readme]]) {
+  const disclosure = content.toLowerCase()
+  verify(disclosure.includes('no media-upload path')
+    && disclosure.includes('app-managed media, manifests, and retention preferences are encrypted at rest')
+    && disclosure.includes('per-account keys wrapped by os secure storage')
+    && disclosure.includes('not verified participant-consent proof'),
+  name + ' local recording storage and consent disclosures must match the source policy')
+}
 verify(landing.includes('No current public macOS or Linux installer') && dashboard.includes('no current public installer'), 'platform availability missing')
 verify(landing.includes('src="/media/mockmate-video-captions.vtt"') && read('public/media/mockmate-video-captions.vtt').startsWith('WEBVTT'), 'native caption format missing')
 for (const id of ['nav-signin','nav-user','au-overlay','li-submit','su-submit','menu-account','theme-toggle']) verify(landing.includes('id="' + id + '"'), 'landing auth or theme control missing: ' + id)

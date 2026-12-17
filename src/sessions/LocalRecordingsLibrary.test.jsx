@@ -48,7 +48,7 @@ describe('local recording history library', () => {
     expect(markup).not.toContain('/home/')
   })
 
-  it('shows the 30-day encrypted-storage policy, local-user attestation disclaimer, and bulk delete action', () => {
+  it('shows the account retention controls, legacy-protection disclosure, local-user assertion disclaimer, and bulk delete action', () => {
     vi.stubGlobal('window', { electronAPI: { recordings: { request: vi.fn(), onExportProgress: vi.fn(() => () => {}) } } })
     const markup = renderToStaticMarkup(React.createElement(LocalRecordingsLibrary, {
       recordingsState: {
@@ -57,14 +57,19 @@ describe('local recording history library', () => {
           durationMs: 1000, byteLength: 256, source: { name: 'Display' }, settings: { width: 1280, height: 720 },
           audio: { microphone: true, system: true, webcam: false }, container: 'webm', canPlay: true,
           consentAttestation: { kind: 'local_user_assertion', statementVersion: 1, assertedAt: '2026-12-17T10:00:00.000Z' },
+          retentionPolicy: { mode: 'legacy-protected' },
         }],
-        status: { supported: true, encryptionAtRest: true, retentionDays: 30, mp4Export: false },
+        status: { supported: true, encryptionAtRest: true, retentionPolicy: { mode: 'days', days: 30 }, retentionDays: 30, mp4Export: false },
         loading: false, error: '', refresh: vi.fn(),
       },
     }))
 
     expect(markup).toContain('encrypted on this device')
     expect(markup).toContain('automatically deleted after 30 days')
+    expect(markup).toContain('New recording retention')
+    expect(markup).toContain('Existing recordings keep their current policy')
+    expect(markup).toContain('protected from automatic expiry until you explicitly adopt')
+    expect(markup).toContain('Adopt retention for 1 legacy recording')
     expect(markup).toContain('Local-user assertion saved')
     expect(markup).toContain('not verified proof of participant consent')
     expect(markup).toContain('Delete all local recordings')

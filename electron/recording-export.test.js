@@ -87,6 +87,51 @@ describe('local MP4 export', () => {
     expect(readdirSync(directory)).not.toContain('decrypted-webm-stream')
   })
 
+  it('aborts a running FFmpeg export, closes its source stream, and removes the partial destination', async () => {
+    const started = Promise.withResolvers()
+    const sourceStream = new PassThrough()
+    const spawnProcess = vi.fn((_binary, args) => {
+      const child = new EventEmitter()
+      child.stdout = new PassThrough()
+      child.stderr = new PassThrough()
+      child.stdin = new PassThrough()
+      child.kill = vi.fn(() => {
+        queueMicrotask(() => child.emit('close', null, 'SIGTERM'))
+        return true
+      })
+      started.resolve({ child, temporary: args.at(-1) })
+      return child
+    })
+    const abort = new AbortController()
+    const operation = exportRecordingToMp4({
+      sourceStream, sourceByteLength: 32, destination: outputPath, ffmpegPath: '/trusted/ffmpeg',
+      getFreeBytes: async () => 2 * 1024 ** 3, spawnProcess, signal: abort.signal,
+    })
+    const { child, temporary } = await started.promise
+    abort.abort()
+    await expect(operation).rejects.toMatchObject({ code: 'recording_operation_cancelled' })
+    expect(child.kill).toHaveBeenCalledWith('SIGTERM')
+    expect(sourceStream.destroyed).toBe(true)
+    expect(readdirSync(directory)).not.toContain(path.basename(temporary))
+    expect(readdirSync(directory)).not.toContain('export.mp4')
+  })
+
+  it('does not publish a validated temporary file if authorization is revoked before atomic rename', async () => {
+    const spawnProcess = fakeSpawn()
+    let checks = 0
+    await expect(exportRecordingToMp4({
+      sourcePath, destination: outputPath, ffmpegPath: '/trusted/ffmpeg',
+      getFreeBytes: async () => 2 * 1024 ** 3,
+      spawnProcess,
+      assertAuthorized: async () => {
+        checks += 1
+        if (checks === 4) throw Object.assign(new Error('scope_not_authorized'), { code: 'scope_not_authorized' })
+      },
+    })).rejects.toMatchObject({ code: 'scope_not_authorized' })
+    expect(readdirSync(directory).some(name => name.endsWith('.partial.mp4'))).toBe(false)
+    expect(readdirSync(directory)).not.toContain('export.mp4')
+  })
+
   it('does not spawn FFmpeg when the destination disk lacks the conservative export reserve', async () => {
     const spawnProcess = fakeSpawn()
     await expect(exportRecordingToMp4({
