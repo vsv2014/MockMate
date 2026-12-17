@@ -1,4 +1,3 @@
-const fs = require('node:fs')
 const { Readable } = require('node:stream')
 
 const notFound = () => new Response('Not found', { status: 404, headers: { 'Cache-Control': 'no-store' } })
@@ -24,8 +23,10 @@ function parseRange(header, byteLength) {
   return { start, end, status: 206 }
 }
 
-function createRecordingProtocolHandler({ store, capabilities, now = Date.now } = {}) {
-  if (!store || !(capabilities instanceof Map)) throw new Error('recording_protocol_configuration_invalid')
+function createRecordingProtocolHandler({ store, capabilities, authorizeScope = () => true, now = Date.now } = {}) {
+  if (!store || !(capabilities instanceof Map) || typeof authorizeScope !== 'function') {
+    throw new Error('recording_protocol_configuration_invalid')
+  }
   return async function handleRecordingRequest(request) {
     try {
       if (!['GET', 'HEAD'].includes(request.method)) return new Response('Method not allowed', { status: 405 })
@@ -35,7 +36,8 @@ function createRecordingProtocolHandler({ store, capabilities, now = Date.now } 
       const token = url.searchParams.get('cap')
       const capability = token ? capabilities.get(token) : null
       if (url.hostname !== 'local' || parts.length !== 2 || parts[1] !== 'source'
-        || !capability || capability.id !== id || capability.expiresAt <= now()) return notFound()
+        || !capability || capability.id !== id || capability.expiresAt <= now()
+        || !authorizeScope(capability.scope)) return notFound()
 
       const media = await store.sourceFile({ scope: capability.scope, id })
       if (media.status === 'recording' || media.byteLength <= 0) return notFound()
@@ -63,7 +65,9 @@ function createRecordingProtocolHandler({ store, capabilities, now = Date.now } 
         ...(range.status === 206 ? { 'Content-Range': `bytes ${range.start}-${range.end}/${media.byteLength}` } : {}),
       }
       if (request.method === 'HEAD') return new Response(null, { status: range.status, headers })
-      const stream = fs.createReadStream(media.path, { start: range.start, end: range.end })
+      const stream = await store.createReadStream({
+        scope: capability.scope, id, start: range.start, end: range.end,
+      })
       return new Response(Readable.toWeb(stream), { status: range.status, headers })
     } catch {
       return notFound()

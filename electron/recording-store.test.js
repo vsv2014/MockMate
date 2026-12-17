@@ -1,19 +1,34 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRequire } from 'node:module'
-import { mkdtempSync, rmSync, writeFileSync, statSync, openSync, ftruncateSync, closeSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync, statSync, openSync, ftruncateSync, closeSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import fs from 'node:fs'
 
 const require = createRequire(import.meta.url)
-const { RecordingStore, MIN_START_FREE_BYTES, DISK_RESERVE_BYTES } = require('./recording-store.cjs')
+const { RecordingStore, MIN_START_FREE_BYTES, DISK_RESERVE_BYTES, RETENTION_MS, scopeHash } = require('./recording-store.cjs')
 
 let directory
 const source = {
   scope: 'guest', runId: 'live-run-1', sourceId: 'screen:1:0',
   sourceName: 'Synthetic display', sourceType: 'screen',
+  consentAttestation: {
+    kind: 'local_user_assertion', statementVersion: 1, assertedAt: '2026-12-17T10:00:00.000Z',
+  },
+}
+const safeStorage = {
+  isEncryptionAvailable: () => true,
+  getSelectedStorageBackend: () => 'gnome_libsecret',
+  encryptString: value => Buffer.concat([Buffer.from('test-keyring:'), Buffer.from(value)]),
+  decryptString: wrapped => {
+    const bytes = Buffer.from(wrapped)
+    const prefix = Buffer.from('test-keyring:')
+    if (!bytes.subarray(0, prefix.length).equals(prefix)) throw new Error('test_keyring_invalid')
+    return bytes.subarray(prefix.length).toString()
+  },
 }
 const createStore = overrides => new RecordingStore(directory, {
+  safeStorage,
   getFreeBytes: async () => 8 * 1024 ** 3,
   ...overrides,
 })
@@ -21,46 +36,61 @@ const createStore = overrides => new RecordingStore(directory, {
 beforeEach(() => { directory = mkdtempSync(path.join(tmpdir(), 'mockmate-recordings-')) })
 afterEach(() => rmSync(directory, { recursive: true, force: true }))
 
-describe('local desktop recording store', () => {
-  it('shares one recovery scan across concurrent initialization requests', async () => {
-    const store = createStore()
-    const first = store.initialize()
-    const initialization = store.initializing
-    const second = store.initialize()
-    expect(initialization).toBeTruthy()
-    expect(store.initializing).toBe(initialization)
-    await Promise.all([first, second])
-    expect(store.initialized).toBe(true)
-  })
+async function readRecording(store, scope, id, range = {}) {
+  const stream = await store.createReadStream({ scope, id, ...range })
+  const chunks = []
+  for await (const chunk of stream) chunks.push(Buffer.from(chunk))
+  return Buffer.concat(chunks)
+}
 
-  it('creates an account-scoped local manifest and commits ordered media chunks to disk', async () => {
+function encryptedMediaPath(store, scope, id, partial = true) {
+  return path.join(store.recordingDirectory(scope, id), partial ? 'capture.webm.enc.part' : 'capture.webm.enc')
+}
+
+describe('encrypted local desktop recording store', () => {
+  it('encrypts the manifest and ordered media chunks and decrypts them only through the store', async () => {
     const store = createStore()
-    const created = await store.start({ ...source, webcam: false })
-    const manifest = JSON.parse(fs.readFileSync(store.manifestPath('guest', created.id), 'utf8'))
+    const created = await store.start(source)
+    const manifestFile = readFileSync(store.manifestPath('guest', created.id))
+    expect(manifestFile.subarray(0, 8).toString()).toBe('MMRMAN1!')
+    expect(manifestFile.toString('utf8')).not.toContain('live-run-1')
+    expect(manifestFile.toString('utf8')).not.toContain('Synthetic display')
+    expect(fs.existsSync(path.join(store.recordingDirectory('guest', created.id), 'manifest.json'))).toBe(false)
+
+    const { manifest } = await store.readManifest('guest', created.id)
     expect(manifest).toMatchObject({
+      schemaVersion: 2,
       runId: 'live-run-1',
       source: { id: 'screen:1:0', type: 'screen', name: 'Synthetic display' },
       settings: { width: 1280, height: 720, fps: 30 },
       audio: { microphone: true, system: true, webcam: false },
+      consentAttestation: {
+        kind: 'local_user_assertion', statementVersion: 1, assertedAt: source.consentAttestation.assertedAt,
+      },
     })
-    expect(manifest).not.toHaveProperty('consent')
     expect(manifest).not.toHaveProperty('participants')
     expect(manifest).not.toHaveProperty('participantConsent')
     expect(created).toMatchObject({
       status: 'recording', runId: 'live-run-1', container: 'webm',
       settings: { width: 1280, height: 720, fps: 30 },
       audio: { microphone: true, system: true, webcam: false },
+      consentAttestation: { kind: 'local_user_assertion', statementVersion: 1 },
       canPlay: false, byteLength: 0,
     })
 
     await store.appendChunk({ scope: 'guest', id: created.id, index: 0, data: Uint8Array.from([1, 2, 3]) })
     await store.appendChunk({ scope: 'guest', id: created.id, index: 1, data: new Uint8Array([4, 5]) })
     const media = await store.sourceFile({ scope: 'guest', id: created.id })
-    expect(media.byteLength).toBe(5)
-    expect(media.status).toBe('recording')
-    expect(statSync(media.path).size).toBe(5)
+    expect(media).toMatchObject({ byteLength: 5, status: 'recording' })
+    expect(media).not.toHaveProperty('path')
+    expect(statSync(encryptedMediaPath(store, 'guest', created.id)).size).toBeGreaterThan(5)
+    expect(readFileSync(encryptedMediaPath(store, 'guest', created.id)).includes(Buffer.from([1, 2, 3, 4, 5]))).toBe(false)
+    await expect(readRecording(store, 'guest', created.id, { start: 1, end: 3 }))
+      .rejects.toMatchObject({ code: 'recording_active' })
+    await store.stop({ scope: 'guest', id: created.id })
+    expect(await readRecording(store, 'guest', created.id, { start: 1, end: 3 })).toEqual(Buffer.from([2, 3, 4]))
     expect(await store.list('guest')).toMatchObject([
-      { id: created.id, status: 'recording', chunkCount: 2, byteLength: 5, canPlay: true },
+      { id: created.id, status: 'complete', chunkCount: 2, byteLength: 5, canPlay: true },
     ])
     await expect(store.list('another-account')).resolves.toEqual([])
   })
@@ -77,10 +107,11 @@ describe('local desktop recording store', () => {
     expect(ended.status).toBe('complete')
     await expect(store.appendChunk({ scope: 'guest', id: created.id, index: 1, data: Buffer.from('x') }))
       .rejects.toMatchObject({ code: 'recording_not_active' })
-    expect((await store.sourceFile({ scope: 'guest', id: created.id })).byteLength).toBe(3)
+    expect(await readRecording(store, 'guest', created.id)).toEqual(Buffer.from('abc'))
+    expect(fs.existsSync(encryptedMediaPath(store, 'guest', created.id, false))).toBe(true)
   })
 
-  it('keeps stop retryable when publishing the final media filename fails', async () => {
+  it('keeps stop retryable when publishing the final encrypted media filename fails', async () => {
     const store = createStore()
     const created = await store.start(source)
     await store.appendChunk({ scope: 'guest', id: created.id, index: 0, data: Buffer.from('recoverable-media') })
@@ -89,12 +120,13 @@ describe('local desktop recording store', () => {
     try {
       await expect(store.stop({ scope: 'guest', id: created.id })).rejects.toMatchObject({ code: 'recording_finalize_failed' })
       expect((await store.list('guest'))[0]).toMatchObject({ status: 'recording', canPlay: true })
+      expect((await store.sourceFile({ scope: 'guest', id: created.id })).byteLength).toBe(Buffer.byteLength('recoverable-media'))
     } finally { rename.mockRestore() }
     await expect(store.stop({ scope: 'guest', id: created.id })).resolves.toMatchObject({ status: 'complete', canPlay: true })
-    expect(path.basename((await store.sourceFile({ scope: 'guest', id: created.id })).path)).toBe('capture.webm')
+    expect(await readRecording(store, 'guest', created.id)).toEqual(Buffer.from('recoverable-media'))
   })
 
-  it('keeps manifest publication retryable after the media file has been renamed', async () => {
+  it('keeps manifest publication retryable after the encrypted media file has been renamed', async () => {
     const store = createStore()
     const created = await store.start(source)
     await store.appendChunk({ scope: 'guest', id: created.id, index: 0, data: Buffer.from('manifest-retry') })
@@ -103,47 +135,152 @@ describe('local desktop recording store', () => {
     try {
       await expect(store.stop({ scope: 'guest', id: created.id })).rejects.toMatchObject({ code: 'recording_finalize_failed' })
       expect((await store.list('guest'))[0]).toMatchObject({ status: 'recording', canPlay: true })
-      expect(path.basename((await store.sourceFile({ scope: 'guest', id: created.id })).path)).toBe('capture.webm')
+      expect(fs.existsSync(encryptedMediaPath(store, 'guest', created.id, false))).toBe(true)
     } finally { publish.mockRestore() }
     await expect(store.stop({ scope: 'guest', id: created.id })).resolves.toMatchObject({ status: 'complete', canPlay: true })
   })
 
-  it('marks a live session interrupted on reopen and keeps only complete committed chunks', async () => {
+  it('recovers a live recording after reopen and keeps only authenticated committed chunks', async () => {
     let store = createStore()
     const created = await store.start(source)
     await store.appendChunk({ scope: 'guest', id: created.id, index: 0, data: Buffer.from('first-chunk') })
     await store.appendChunk({ scope: 'guest', id: created.id, index: 1, data: Buffer.from('second') })
 
-    // Simulate a crash after a partial next write but before its manifest commit.
-    const media = await store.sourceFile({ scope: 'guest', id: created.id })
-    writeFileSync(media.path, Buffer.from('uncommitted'), { flag: 'a' })
+    // Simulate a crash after an uncommitted encrypted tail was appended.
+    writeFileSync(encryptedMediaPath(store, 'guest', created.id), Buffer.from('uncommitted'), { flag: 'a' })
     store = createStore()
     await store.initialize()
 
     const [recovered] = await store.list('guest')
     expect(recovered).toMatchObject({ status: 'interrupted', failureCode: 'app_closed', chunkCount: 2, canPlay: true })
-    expect(statSync((await store.sourceFile({ scope: 'guest', id: created.id })).path).size)
-      .toBe(Buffer.byteLength('first-chunksecond'))
+    expect(await readRecording(store, 'guest', created.id)).toEqual(Buffer.from('first-chunksecond'))
     expect(await store.stop({ scope: 'guest', id: created.id })).toMatchObject({ status: 'interrupted' })
   })
 
-  it('drops a damaged final chunk and preserves only the preceding fully committed prefix', async () => {
+  it('drops a damaged authenticated chunk and preserves only the preceding committed prefix', async () => {
     let store = createStore()
     const created = await store.start(source)
     await store.appendChunk({ scope: 'guest', id: created.id, index: 0, data: Buffer.from('whole') })
     await store.appendChunk({ scope: 'guest', id: created.id, index: 1, data: Buffer.from('damaged-tail') })
-    const media = await store.sourceFile({ scope: 'guest', id: created.id })
-    const fd = openSync(media.path, 'r+')
-    try { ftruncateSync(fd, Buffer.byteLength('whole') + 3) } finally { closeSync(fd) }
+    const fd = openSync(encryptedMediaPath(store, 'guest', created.id), 'r+')
+    try { ftruncateSync(fd, statSync(encryptedMediaPath(store, 'guest', created.id)).size - 5) } finally { closeSync(fd) }
 
     store = createStore()
     await store.initialize()
     const [recovered] = await store.list('guest')
     expect(recovered).toMatchObject({ status: 'interrupted', chunkCount: 1, byteLength: 5 })
-    expect(statSync((await store.sourceFile({ scope: 'guest', id: created.id })).path).size).toBe(5)
+    expect(await readRecording(store, 'guest', created.id)).toEqual(Buffer.from('whole'))
   })
 
-  it('checks free space before start and before each durable chunk write', async () => {
+  it('migrates v1 plaintext media and manifest before exposing local recording storage', async () => {
+    const id = 'b30c1c4f-925e-4fc2-938a-03bb4ca12420'
+    const recordDirectory = path.join(directory, scopeHash('guest'), id)
+    fs.mkdirSync(recordDirectory, { recursive: true })
+    const media = Buffer.from('legacy-webm-media')
+    writeFileSync(path.join(recordDirectory, 'capture.webm'), media)
+    writeFileSync(path.join(recordDirectory, 'manifest.json'), JSON.stringify({
+      schemaVersion: 1,
+      id,
+      scopeHash: scopeHash('guest'),
+      runId: 'legacy-run',
+      status: 'complete',
+      startedAt: '2026-12-10T10:00:00.000Z',
+      endedAt: '2026-12-10T10:00:05.000Z',
+      recoveredAt: null,
+      source: { id: 'screen:1:0', type: 'screen', name: 'Legacy display' },
+      settings: { width: 1280, height: 720, fps: 30 },
+      audio: { microphone: true, system: true, webcam: false },
+      container: 'webm',
+      byteLength: media.length,
+      chunkSizes: [media.length],
+      failureCode: null,
+    }))
+
+    const store = createStore()
+    await store.initialize()
+    const { manifest } = await store.readManifest('guest', id)
+    expect(manifest).toMatchObject({ schemaVersion: 2, status: 'complete', consentAttestation: null })
+    expect(await readRecording(store, 'guest', id)).toEqual(media)
+    expect(fs.existsSync(path.join(recordDirectory, 'manifest.json'))).toBe(false)
+    expect(fs.existsSync(path.join(recordDirectory, 'capture.webm'))).toBe(false)
+    expect(fs.existsSync(path.join(recordDirectory, 'manifest.enc'))).toBe(true)
+    expect(readFileSync(path.join(recordDirectory, 'capture.webm.enc')).includes(media)).toBe(false)
+  })
+
+  it('fails closed when secure storage is unavailable or has no recognized OS backend but still permits deletion', async () => {
+    for (const insecureStorage of [
+      { ...safeStorage, getSelectedStorageBackend: () => 'basic_text' },
+      { ...safeStorage, getSelectedStorageBackend: () => 'unknown' },
+      { isEncryptionAvailable: () => true, encryptString: safeStorage.encryptString, decryptString: safeStorage.decryptString },
+    ]) {
+      const store = createStore({ safeStorage: insecureStorage })
+      await expect(store.start(source)).rejects.toMatchObject({ code: 'recording_secure_storage_unavailable' })
+      expect(await store.securityStatus()).toEqual({ available: false, code: 'recording_secure_storage_unavailable' })
+      await expect(store.deleteAll({ scope: 'guest' })).resolves.toEqual({ deleted: true, count: 0 })
+    }
+  })
+
+  it('fails closed instead of treating an inaccessible legacy manifest as absent', async () => {
+    const id = 'b30c1c4f-925e-4fc2-938a-03bb4ca12420'
+    const recordDirectory = path.join(directory, scopeHash('guest'), id)
+    const manifestPath = path.join(recordDirectory, 'manifest.json')
+    fs.mkdirSync(recordDirectory, { recursive: true })
+    writeFileSync(path.join(recordDirectory, 'capture.webm'), Buffer.from('legacy'))
+    writeFileSync(manifestPath, '{}')
+    const originalAccess = fs.promises.access.bind(fs.promises)
+    const access = vi.spyOn(fs.promises, 'access').mockImplementation((filename, ...args) => {
+      if (String(filename) === manifestPath) return Promise.reject(Object.assign(new Error('denied'), { code: 'EACCES' }))
+      return originalAccess(filename, ...args)
+    })
+    try {
+      await expect(createStore().initialize()).rejects.toMatchObject({ code: 'EACCES' })
+    } finally { access.mockRestore() }
+    expect(readFileSync(path.join(recordDirectory, 'capture.webm'))).toEqual(Buffer.from('legacy'))
+  })
+
+  it('keeps legacy plaintext intact if encrypted output fails post-migration verification', async () => {
+    const id = 'b30c1c4f-925e-4fc2-938a-03bb4ca12420'
+    const recordDirectory = path.join(directory, scopeHash('guest'), id)
+    const media = Buffer.from('verify-before-cleanup')
+    fs.mkdirSync(recordDirectory, { recursive: true })
+    writeFileSync(path.join(recordDirectory, 'capture.webm'), media)
+    writeFileSync(path.join(recordDirectory, 'manifest.json'), JSON.stringify({
+      schemaVersion: 1, id, scopeHash: scopeHash('guest'), runId: 'legacy-run', status: 'complete',
+      startedAt: '2026-12-10T10:00:00.000Z', endedAt: '2026-12-10T10:00:05.000Z', recoveredAt: null,
+      source: { id: 'screen:1:0', type: 'screen', name: 'Legacy display' },
+      settings: { width: 1280, height: 720, fps: 30 }, audio: { microphone: true, system: true, webcam: false },
+      container: 'webm', byteLength: media.length, chunkSizes: [media.length], failureCode: null,
+    }))
+    const store = createStore()
+    vi.spyOn(store, 'verifyEncryptedMedia').mockRejectedValueOnce(Object.assign(new Error('integrity'), { code: 'recording_media_integrity_error' }))
+
+    await expect(store.initialize()).rejects.toMatchObject({ code: 'recording_media_integrity_error' })
+    expect(readFileSync(path.join(recordDirectory, 'capture.webm'))).toEqual(media)
+    expect(fs.existsSync(path.join(recordDirectory, 'manifest.json'))).toBe(true)
+  })
+
+  it('removes an unusable wrapped key when bulk cleanup has no recording directory', async () => {
+    const store = createStore()
+    writeFileSync(store.keyFilePath, Buffer.from('unusable wrapped key'))
+    await expect(store.initialize()).rejects.toMatchObject({ code: 'recording_encryption_key_unavailable' })
+    await expect(store.deleteAll({ scope: 'guest' })).resolves.toEqual({ deleted: true, count: 0 })
+    expect(fs.existsSync(store.keyFilePath)).toBe(false)
+    await expect(createStore().initialize()).resolves.toBeUndefined()
+  })
+
+  it('does not silently create a replacement key when encrypted recordings exist without their key', async () => {
+    let store = createStore()
+    const created = await store.start(source)
+    await store.appendChunk({ scope: 'guest', id: created.id, index: 0, data: Buffer.from('private') })
+    rmSync(store.keyFilePath)
+    store = createStore()
+    await expect(store.initialize()).rejects.toMatchObject({ code: 'recording_encryption_key_missing' })
+    await expect(store.list('guest')).rejects.toMatchObject({ code: 'recording_encryption_key_missing' })
+    await expect(store.deleteAll({ scope: 'guest' })).resolves.toEqual({ deleted: true, count: 1 })
+    expect(fs.existsSync(store.scopeDirectory('guest'))).toBe(false)
+  })
+
+  it('checks free space before start and before each encrypted durable chunk write', async () => {
     const getFreeBytes = vi.fn().mockResolvedValueOnce(MIN_START_FREE_BYTES - 1).mockResolvedValue(8 * 1024 ** 3)
     const store = createStore({ getFreeBytes })
     await expect(store.start(source)).rejects.toMatchObject({ code: 'insufficient_disk_space' })
@@ -156,7 +293,7 @@ describe('local desktop recording store', () => {
     expect((await store.list('guest'))[0].byteLength).toBe(0)
   })
 
-  it('isolates recording metadata by scope and refuses traversal-shaped ids/scopes', async () => {
+  it('isolates recordings by scope and refuses traversal-shaped ids/scopes', async () => {
     const store = createStore()
     const created = await store.start(source)
     expect(await store.list('other')).toEqual([])
@@ -170,7 +307,35 @@ describe('local desktop recording store', () => {
     await expect(store.sourceFile({ scope: 'guest', id: created.id })).rejects.toMatchObject({ code: 'recording_not_found' })
   })
 
-  it('will not delete an active recording and records a deliberate interrupted stop', async () => {
+  it('deletes only the requested account scope in bulk', async () => {
+    const store = createStore()
+    const guest = await store.start(source)
+    const other = await store.start({ ...source, scope: 'account-2' })
+    await store.stop({ scope: 'guest', id: guest.id, failureCode: 'app_closed' })
+    await store.stop({ scope: 'account-2', id: other.id, failureCode: 'app_closed' })
+    await expect(store.deleteAll({ scope: 'guest' })).resolves.toEqual({ deleted: true, count: 1 })
+    await expect(store.list('account-2')).resolves.toHaveLength(1)
+    expect(fs.existsSync(store.scopeDirectory('guest'))).toBe(false)
+  })
+
+  it('expires completed recordings after 30 days but does not expire an active capture', async () => {
+    let now = Date.parse('2026-12-17T12:00:00.000Z') - RETENTION_MS - 1
+    const store = createStore({ now: () => now })
+    const expired = await store.start(source)
+    await store.appendChunk({ scope: 'guest', id: expired.id, index: 0, data: Buffer.from('expired') })
+    await store.stop({ scope: 'guest', id: expired.id })
+
+    now += RETENTION_MS + 2
+    const fresh = await store.start({ ...source, runId: 'fresh-run' })
+    await store.appendChunk({ scope: 'guest', id: fresh.id, index: 0, data: Buffer.from('fresh') })
+    expect(await store.cleanupExpired()).toBe(1)
+    expect(await store.list('guest')).toMatchObject([
+      { id: fresh.id, status: 'recording', canPlay: true },
+    ])
+    expect(fs.existsSync(store.recordingDirectory('guest', expired.id))).toBe(false)
+  })
+
+  it('persists an interrupted stop without falsely setting a completion timestamp', async () => {
     const store = createStore()
     const created = await store.start(source)
     await expect(store.delete({ scope: 'guest', id: created.id })).rejects.toMatchObject({ code: 'recording_active' })
@@ -179,5 +344,6 @@ describe('local desktop recording store', () => {
     await store.appendChunk({ scope: 'guest', id: created.id, index: 0, data: Buffer.from('partial-video') })
     const stopped = await store.stop({ scope: 'guest', id: created.id, failureCode: 'disk_full' })
     expect(stopped).toMatchObject({ status: 'interrupted', failureCode: 'disk_full', canPlay: true, endedAt: null })
+    expect(await readRecording(store, 'guest', created.id)).toEqual(Buffer.from('partial-video'))
   })
 })

@@ -3,6 +3,7 @@ const fsp = fs.promises
 const path = require('node:path')
 const crypto = require('node:crypto')
 const { spawn, spawnSync } = require('node:child_process')
+const { pipeline } = require('node:stream/promises')
 
 const MiB = 1024 * 1024
 const EXPORT_RESERVE_BYTES = 256 * MiB
@@ -10,13 +11,13 @@ const STDERR_TAIL_BYTES = 16 * 1024
 const EXPORT_TIMEOUT_MS = 4 * 60 * 60 * 1000
 const fail = code => Object.assign(new Error(code), { code })
 
-function buildMp4Args({ sourcePath, temporaryPath } = {}) {
+function buildMp4Args({ sourcePath, sourceInput, temporaryPath } = {}) {
   return [
     '-hide_banner',
     '-nostdin',
     '-loglevel', 'error',
     '-fflags', '+discardcorrupt',
-    '-i', sourcePath,
+    '-i', sourceInput || sourcePath,
     '-map', '0:v:0',
     '-map', '0:a:0',
     '-c:v', 'libx264',
@@ -63,6 +64,8 @@ function parseFfmpegProgress(line, durationMs) {
 
 async function exportRecordingToMp4({
   sourcePath,
+  sourceStream = null,
+  sourceByteLength = null,
   destination,
   ffmpegPath,
   durationMs = null,
@@ -75,14 +78,23 @@ async function exportRecordingToMp4({
   onProgress = () => {},
   timeoutMs = EXPORT_TIMEOUT_MS,
 } = {}) {
-  if (typeof sourcePath !== 'string' || !path.isAbsolute(sourcePath)) throw fail('recording_media_unavailable')
+  const usesStream = sourceStream != null
+  if (usesStream && typeof sourceStream?.pipe !== 'function') throw fail('recording_media_unavailable')
+  if (!usesStream && (typeof sourcePath !== 'string' || !path.isAbsolute(sourcePath))) throw fail('recording_media_unavailable')
   if (typeof destination !== 'string' || !path.isAbsolute(destination) || path.extname(destination).toLowerCase() !== '.mp4') {
     throw fail('recording_export_path_invalid')
   }
   if (typeof ffmpegPath !== 'string' || !ffmpegPath || !path.isAbsolute(ffmpegPath)) throw fail('ffmpeg_unavailable')
-  let sourceStat
-  try { sourceStat = await fsp.stat(sourcePath) } catch { throw fail('recording_media_unavailable') }
-  if (!sourceStat.isFile() || sourceStat.size <= 0) throw fail('recording_media_unavailable')
+  let sourceSize = 0
+  if (usesStream) {
+    sourceSize = Number(sourceByteLength)
+    if (!Number.isSafeInteger(sourceSize) || sourceSize <= 0) throw fail('recording_media_unavailable')
+  } else {
+    let sourceStat
+    try { sourceStat = await fsp.stat(sourcePath) } catch { throw fail('recording_media_unavailable') }
+    if (!sourceStat.isFile() || sourceStat.size <= 0) throw fail('recording_media_unavailable')
+    sourceSize = sourceStat.size
+  }
 
   const directory = path.dirname(destination)
   try {
@@ -92,24 +104,27 @@ async function exportRecordingToMp4({
     if (error?.code === 'recording_export_path_invalid') throw error
     throw fail('recording_export_path_invalid')
   }
-  const requiredFree = Math.ceil(sourceStat.size * 1.5) + EXPORT_RESERVE_BYTES
+  const requiredFree = Math.ceil(sourceSize * 1.5) + EXPORT_RESERVE_BYTES
   let free
   try { free = Number(await getFreeBytes(directory)) } catch { throw fail('disk_space_unavailable') }
   if (!Number.isFinite(free) || free < requiredFree) throw fail('insufficient_disk_space')
 
   const temporaryPath = path.join(directory, `.${path.basename(destination, '.mp4')}.${randomUUID()}.partial.mp4`)
-  const args = buildMp4Args({ sourcePath, temporaryPath })
+  const args = buildMp4Args({ sourcePath, sourceInput: usesStream ? 'pipe:0' : undefined, temporaryPath })
   let child
   let stderrTail = Buffer.alloc(0)
   try {
-    child = spawnProcess(ffmpegPath, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    child = spawnProcess(ffmpegPath, args, { windowsHide: true, stdio: [usesStream ? 'pipe' : 'ignore', 'pipe', 'pipe'] })
   } catch {
+    try { sourceStream?.destroy?.() } catch {}
     throw fail('ffmpeg_unavailable')
   }
 
   let timeout
   let progressBuffer = ''
   let spawnError = null
+  let sourcePump = null
+  let sourcePumpError = null
   try {
     await new Promise((resolve, reject) => {
       timeout = setTimeout(() => {
@@ -139,7 +154,19 @@ async function exportRecordingToMp4({
         if (code === 0 && !signal) resolve()
         else reject(fail('mp4_export_failed'))
       })
+      if (usesStream) {
+        if (!child.stdin || typeof child.stdin.write !== 'function') {
+          reject(fail('ffmpeg_unavailable'))
+          return
+        }
+        sourcePump = pipeline(sourceStream, child.stdin).catch(error => {
+          sourcePumpError = error
+          try { child.kill('SIGTERM') } catch {}
+        })
+      }
     })
+    if (sourcePump) await sourcePump
+    if (sourcePumpError) throw fail('mp4_export_failed')
 
     let outputStat
     try { outputStat = await fsp.stat(temporaryPath) } catch { throw fail('mp4_export_invalid') }
@@ -160,6 +187,8 @@ async function exportRecordingToMp4({
     return { exported: true, fileName: path.basename(destination), byteLength: outputStat.size }
   } catch (error) {
     try { child?.kill?.('SIGTERM') } catch {}
+    try { sourceStream?.destroy?.() } catch {}
+    try { child?.stdin?.destroy?.() } catch {}
     try { await fsp.rm(temporaryPath, { force: true }) } catch {}
     if (error?.code) throw error
     throw fail(spawnError ? 'ffmpeg_unavailable' : 'mp4_export_failed')

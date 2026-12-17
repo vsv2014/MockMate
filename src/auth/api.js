@@ -263,6 +263,16 @@ export async function deleteAccount() {
     if (!result?.ok) throw new Error('Could not securely remove connected-account credentials. Account deletion was stopped: ' + (result?.error || 'vault unavailable'))
     assertCurrent()
   }
+  if (typeof window !== 'undefined' && typeof window.electronAPI?.recordings?.request === 'function') {
+    const result = await window.electronAPI.recordings.request({ op: 'delete-all', scope })
+    if (!result?.ok) {
+      const message = result?.code === 'recording_active'
+        ? 'Stop the active local recording before deleting this account.'
+        : 'Could not remove this account’s local recordings. Account deletion was stopped; retry after resolving the local storage issue.'
+      throw new Error(message)
+    }
+    assertCurrent()
+  }
   const hasSqlite = await sqliteEnabled()
   assertCurrent()
   if (hasSqlite) await sqliteRequest('purge', {}, scope)

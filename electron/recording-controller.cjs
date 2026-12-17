@@ -35,7 +35,11 @@ class RecordingController {
     this.prepared = null
     this.granted = null
     this.prepareSequence = 0
+    this.preparingScope = null
+    this.grantingScope = null
+    this.grantingSequence = null
     this.starting = false
+    this.startingScope = null
     this.startingPromise = null
     this.active = null
   }
@@ -60,6 +64,10 @@ class RecordingController {
     if (this.platform !== 'win32') throw fail('recording_windows_p0_only')
   }
 
+  async ensureStoreReady() {
+    if (typeof this.store?.initialize === 'function') await this.store.initialize()
+  }
+
   async handle(event, payload = {}) {
     if (!this.isTrustedEvent(event)) return { ok: false, code: 'untrusted_sender' }
     const op = payload?.op
@@ -68,17 +76,27 @@ class RecordingController {
       validateScope(scope)
       let value
       if (op === 'status') {
+        let security = { available: true, code: null }
+        if (typeof this.store?.securityStatus === 'function') security = await this.store.securityStatus()
+        else if (typeof this.store?.initialize === 'function') {
+          try { await this.store.initialize() } catch (error) { security = { available: false, code: error?.code || 'recording_secure_storage_unavailable' } }
+        }
+        const platformSupported = this.platform === 'win32'
         value = {
-          supported: this.platform === 'win32',
+          supported: platformSupported && security.available === true,
           platform: this.platform,
-          video: this.platform === 'win32',
-          microphone: this.platform === 'win32',
-          systemAudio: this.platform === 'win32',
-          mp4Export: this.platform === 'win32' && this.mp4ExportSupported,
-          reason: this.platform === 'win32' ? null : 'Windows is the first supported recorder target.',
+          video: platformSupported && security.available === true,
+          microphone: platformSupported && security.available === true,
+          systemAudio: platformSupported && security.available === true,
+          mp4Export: platformSupported && security.available === true && this.mp4ExportSupported,
+          encryptionAtRest: security.available === true,
+          securityCode: security.code || null,
+          retentionDays: 30,
+          reason: !platformSupported ? 'Windows is the first supported recorder target.' : security.code || null,
         }
       } else if (op === 'list-sources') {
         this.ensureSupported()
+        await this.ensureStoreReady()
         const sources = await this.enumerateSources()
         value = sources.map(source => ({
           id: safeText(source.id, 512),
@@ -91,38 +109,53 @@ class RecordingController {
         this.ensureSupported()
         const runId = safeText(payload.runId)
         const sourceId = safeText(payload.sourceId, 512)
-        if (payload.consent !== true) throw fail('recording_consent_required')
+        if (payload.consent !== true || payload.consentStatementVersion !== 1) throw fail('recording_consent_required')
         if (!runId || !sourceId) throw fail('recording_source_invalid')
         if (this.active || this.starting) throw fail('recording_already_active')
         const sequence = ++this.prepareSequence
+        this.preparingScope = scope
+        this.grantingScope = null
+        this.grantingSequence = null
         this.prepared = null
         this.granted = null
-        const sources = await this.enumerateSources()
-        if (sequence !== this.prepareSequence) throw fail('recording_prepare_superseded')
-        const source = sources.find(item => item.id === sourceId)
-        if (!source) throw fail('recording_source_not_found')
-        this.prepared = {
-          scope,
-          runId,
-          sourceId,
-          sourceName: safeText(source.name, 160),
-          sourceType: String(source.id).startsWith('screen:') ? 'screen' : 'window',
-          source,
-          consent: true,
-          frame: this.trustedWindow.webContents.mainFrame,
-          expiresAt: this.now() + PREPARE_TTL_MS,
+        try {
+          await this.ensureStoreReady()
+          if (sequence !== this.prepareSequence) throw fail('recording_prepare_superseded')
+          const sources = await this.enumerateSources()
+          if (sequence !== this.prepareSequence) throw fail('recording_prepare_superseded')
+          const source = sources.find(item => item.id === sourceId)
+          if (!source) throw fail('recording_source_not_found')
+          this.prepared = {
+            scope,
+            runId,
+            sourceId,
+            sourceName: safeText(source.name, 160),
+            sourceType: String(source.id).startsWith('screen:') ? 'screen' : 'window',
+            source,
+            consent: true,
+            consentStatementVersion: 1,
+            frame: this.trustedWindow.webContents.mainFrame,
+            expiresAt: this.now() + PREPARE_TTL_MS,
+          }
+          this.granted = null
+          value = { prepared: true }
+        } finally {
+          if (this.prepareSequence === sequence) this.preparingScope = null
         }
-        this.granted = null
-        value = { prepared: true }
       } else if (op === 'cancel-prepare') {
         this.prepareSequence += 1
+        this.preparingScope = null
+        this.grantingScope = null
+        this.grantingSequence = null
         this.prepared = null
         this.granted = null
         value = { cancelled: true }
       } else if (op === 'start') {
         this.ensureSupported()
         const grant = this.granted
-        if (!grant || grant.consent !== true || payload.consent !== true || grant.expiresAt < this.now()
+        if (!grant || grant.consent !== true || payload.consent !== true
+          || grant.consentStatementVersion !== 1 || payload.consentStatementVersion !== 1
+          || grant.expiresAt < this.now()
           || grant.frame !== this.trustedWindow.webContents.mainFrame
           || grant.scope !== scope || grant.runId !== payload.runId || grant.sourceId !== payload.sourceId) {
           throw fail('recording_capture_not_authorized')
@@ -131,6 +164,7 @@ class RecordingController {
         const width = payload.quality === '1080p' ? 1920 : 1280
         const height = payload.quality === '1080p' ? 1080 : 720
         this.starting = true
+        this.startingScope = scope
         this.granted = null
         this.startingPromise = this.store.start({
           scope,
@@ -142,6 +176,11 @@ class RecordingController {
           height,
           fps: 30,
           webcam: payload.webcam === true,
+          consentAttestation: {
+            kind: 'local_user_assertion',
+            statementVersion: grant.consentStatementVersion,
+            assertedAt: new Date(this.now()).toISOString(),
+          },
         })
         try {
           const summary = await this.startingPromise
@@ -150,6 +189,7 @@ class RecordingController {
           value = summary
         } finally {
           this.starting = false
+          this.startingScope = null
           this.startingPromise = null
         }
       } else if (op === 'append-chunk') {
@@ -179,6 +219,19 @@ class RecordingController {
         value = await this.exportRecording({ scope, id: media.id, media })
       } else if (op === 'delete') {
         value = await this.store.delete({ scope, id: payload.id })
+      } else if (op === 'delete-all') {
+        if ((this.active && this.active.scope === scope)
+          || (this.starting && this.startingScope === scope)) throw fail('recording_active')
+        if (this.preparingScope === scope || this.grantingScope === scope
+          || this.prepared?.scope === scope || this.granted?.scope === scope) {
+          this.prepareSequence += 1
+          this.preparingScope = null
+          this.grantingScope = null
+          this.grantingSequence = null
+          this.prepared = null
+          this.granted = null
+        }
+        value = await this.store.deleteAll({ scope })
       } else {
         throw fail('unsupported_operation')
       }
@@ -205,6 +258,8 @@ class RecordingController {
     const sequence = this.prepareSequence
     this.prepared = null
     this.granted = null
+    this.grantingScope = prepared.scope
+    this.grantingSequence = sequence
     try {
       // Re-enumerate immediately before granting capture so a stale window id
       // cannot silently switch the requested source.
@@ -219,6 +274,7 @@ class RecordingController {
         sourceName: prepared.sourceName || safeText(source.name, 160),
         sourceType: prepared.sourceType,
         consent: true,
+        consentStatementVersion: prepared.consentStatementVersion,
         frame: request.frame,
         expiresAt: this.now() + CAPTURE_GRANT_TTL_MS,
       }
@@ -226,11 +282,19 @@ class RecordingController {
     } catch {
       this.granted = null
       reject()
+    } finally {
+      if (this.grantingSequence === sequence) {
+        this.grantingScope = null
+        this.grantingSequence = null
+      }
     }
   }
 
   async close() {
     this.prepareSequence += 1
+    this.preparingScope = null
+    this.grantingScope = null
+    this.grantingSequence = null
     this.prepared = null
     this.granted = null
     const starting = this.startingPromise

@@ -46,6 +46,7 @@ let recordingController = null
 let recordingFfmpegPath = null
 let recordingMp4ExportSupported = false
 let recordingProtocolRegistered = false
+let recordingRetentionTimer = null
 const recordingPlaybackCapabilities = new Map()
 
 // The media URL is an opaque, short-lived capability served only through the
@@ -1031,6 +1032,8 @@ app.on('before-quit', e => {
 
 app.on('will-quit', () => {
   diag('app', 'will_quit')
+  clearInterval(recordingRetentionTimer)
+  recordingRetentionTimer = null
   try { diagnostics?.flush() } catch {}
   globalShortcut.unregisterAll()
   try { apiServer?.kill('SIGKILL') } catch {}
@@ -1074,7 +1077,7 @@ ipcMain.handle('get-meeting-context', () => meetingContext)
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit() })
 
 function ensureRecordingStore() {
-  if (!recordingStore) recordingStore = new RecordingStore(path.join(app.getPath('userData'), 'recordings'))
+  if (!recordingStore) recordingStore = new RecordingStore(path.join(app.getPath('userData'), 'recordings'), { safeStorage })
   return recordingStore
 }
 
@@ -1110,6 +1113,7 @@ function registerRecordingProtocol() {
   protocol.handle('mockmate-recording', createRecordingProtocolHandler({
     store: ensureRecordingStore(),
     capabilities: recordingPlaybackCapabilities,
+    authorizeScope: authorizedRecordingScope,
   }))
 }
 
@@ -1129,8 +1133,10 @@ async function exportRecordingFromDialog({ scope, id, media }) {
   const ended = Date.parse(manifest.endedAt)
   const started = Date.parse(manifest.startedAt)
   const durationMs = Number.isFinite(ended) && Number.isFinite(started) ? Math.max(0, ended - started) : null
+  const sourceStream = await ensureRecordingStore().createReadStream({ scope, id })
   const result = await exportRecordingToMp4({
-    sourcePath: media.path,
+    sourceStream,
+    sourceByteLength: media.byteLength,
     destination: selected.filePath,
     ffmpegPath: recordingFfmpegPath,
     durationMs,
@@ -1144,6 +1150,19 @@ async function exportRecordingFromDialog({ scope, id, media }) {
 function initializeDesktopRecorder() {
   if (recordingController) return recordingController
   const store = ensureRecordingStore()
+  void store.initialize().catch(error => {
+    diag('recording', 'store_initialization_failed', { code: error?.code || 'unknown' }, 'warn')
+  })
+  if (!recordingRetentionTimer) {
+    recordingRetentionTimer = setInterval(() => {
+      void store.cleanupExpired().then(removed => {
+        if (removed > 0) diag('recording', 'retention_cleanup', { removed })
+      }).catch(error => {
+        diag('recording', 'retention_cleanup_failed', { code: error?.code || 'unknown' }, 'warn')
+      })
+    }, 6 * 60 * 60 * 1000)
+    recordingRetentionTimer.unref?.()
+  }
   recordingFfmpegPath = resolveBundledFfmpegPath()
   recordingMp4ExportSupported = process.platform === 'win32'
     && Boolean(recordingFfmpegPath && probeFfmpegEncoders(recordingFfmpegPath))
@@ -1213,8 +1232,18 @@ ipcMain.handle('recordings', async (event, payload = {}) => {
   }
   const scope = String(payload.scope || '')
   if (!authorizedRecordingScope(scope)) return { ok: false, code: 'scope_not_authorized' }
-  try { return await initializeDesktopRecorder().handle(event, { ...payload, scope }) }
-  catch (error) { return { ok: false, code: error?.code || 'recording_operation_failed' } }
+  try {
+    const result = await initializeDesktopRecorder().handle(event, { ...payload, scope })
+    if (result?.ok && (payload.op === 'delete-all' || payload.op === 'delete')) {
+      for (const [token, capability] of recordingPlaybackCapabilities) {
+        if (capability.scope === scope && (payload.op === 'delete-all' || capability.id === payload.id)) {
+          recordingPlaybackCapabilities.delete(token)
+        }
+      }
+    }
+    return result
+  } catch (error) { return { ok: false, code: error?.code || 'recording_operation_failed' }
+  }
 })
 
 // ── Duo co-pilot window (Phase 3) ───────────────────────────────────────────

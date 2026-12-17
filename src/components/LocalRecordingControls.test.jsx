@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   RECORDING_ACTIVE_DISCLOSURE,
+  RECORDING_CONSENT_ATTESTATION_NOTICE,
   RECORDING_CONSENT_CONFIRMATION,
   RECORDING_PARTICIPANT_NOTICE,
   RECORDING_STORAGE_DISCLOSURE,
@@ -13,9 +14,13 @@ describe('local recording participant disclosure', () => {
     expect(RECORDING_PARTICIPANT_NOTICE).toMatch(/platform or OS indicators may vary/i)
   })
 
-  it('requires the operator to attest everyone agreed before enabling recording', () => {
-    expect(RECORDING_CONSENT_CONFIRMATION).toMatch(/Everyone on the call has been told and has agreed/i)
+  it('requires the local user to affirm consent and says the saved attestation is not proof', () => {
+    expect(RECORDING_CONSENT_CONFIRMATION).toMatch(/As the local user/i)
+    expect(RECORDING_CONSENT_CONFIRMATION).toMatch(/everyone on the call has been told and has agreed/i)
     expect(RECORDING_CONSENT_CONFIRMATION).toMatch(/applicable law allow/i)
+    expect(RECORDING_CONSENT_ATTESTATION_NOTICE).toMatch(/saved with the recording as your assertion only/i)
+    expect(RECORDING_CONSENT_ATTESTATION_NOTICE).toMatch(/not proof/i)
+    expect(RECORDING_CONSENT_ATTESTATION_NOTICE).toMatch(/does not verify participant agreement/i)
   })
 
   it('keeps the local-only disclosure visible while recording is active', () => {
@@ -25,9 +30,11 @@ describe('local recording participant disclosure', () => {
     expect(RECORDING_ACTIVE_DISCLOSURE).toMatch(/withdraws consent/i)
   })
 
-  it('discloses local-only storage, lack of app-level at-rest encryption, and export deletion boundary', () => {
+  it('discloses encrypted local storage, the 30-day default, and the export deletion boundary', () => {
     expect(RECORDING_STORAGE_DISCLOSURE).toMatch(/no media upload path/i)
-    expect(RECORDING_STORAGE_DISCLOSURE).toMatch(/does not encrypt these files at rest/i)
-    expect(RECORDING_STORAGE_DISCLOSURE).toMatch(/not deleted when you delete the source recording/i)
+    expect(RECORDING_STORAGE_DISCLOSURE).toMatch(/encrypted at rest with AES-256-GCM/i)
+    expect(RECORDING_STORAGE_DISCLOSURE).toMatch(/OS secure storage/i)
+    expect(RECORDING_STORAGE_DISCLOSURE).toMatch(/automatically deleted after 30 days/i)
+    expect(RECORDING_STORAGE_DISCLOSURE).toMatch(/MP4 exports saved elsewhere are not deleted/i)
   })
 })

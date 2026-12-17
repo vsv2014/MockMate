@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createRequire } from 'node:module'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -18,13 +19,16 @@ beforeEach(() => {
 })
 afterEach(() => rmSync(directory, { recursive: true, force: true }))
 
-function createHandler({ status = 'complete', expiresAt = 10_000 } = {}) {
-  const store = { sourceFile: async ({ scope, id }) => {
-    if (scope !== 'guest' || id !== recordingId) throw new Error('not_found')
-    return { path: file, byteLength: 10, status, id }
-  } }
+function createHandler({ status = 'complete', expiresAt = 10_000, authorizeScope = () => true } = {}) {
+  const store = {
+    sourceFile: async ({ scope, id }) => {
+      if (scope !== 'guest' || id !== recordingId) throw new Error('not_found')
+      return { byteLength: 10, status, id }
+    },
+    createReadStream: async ({ start, end }) => fs.createReadStream(file, { start, end }),
+  }
   return createRecordingProtocolHandler({
-    store, now: () => 100,
+    store, now: () => 100, authorizeScope,
     capabilities: new Map([[token, { scope: 'guest', id: recordingId, expiresAt }]]),
   })
 }
@@ -75,6 +79,13 @@ describe('opaque local media protocol', () => {
     const invalidRange = await handler(new Request(url, { headers: { Range: 'bytes=2-4,6-8' } }))
     expect(invalidRange.status).toBe(416)
     expect(invalidRange.headers.get('Content-Range')).toBe('bytes */10')
+  })
+
+  it('rechecks account-scope authorization before serving a previously issued capability', async () => {
+    const handler = createHandler({ authorizeScope: scope => scope === 'another-account' })
+    const request = new Request(`mockmate-recording://local/${recordingId}/source?cap=${token}`)
+    const response = await handler(request)
+    expect(response.status).toBe(404)
   })
 
   it('parses open-ended and bounded byte ranges safely', () => {

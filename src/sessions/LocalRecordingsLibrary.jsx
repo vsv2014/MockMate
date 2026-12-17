@@ -47,6 +47,12 @@ function readableError(code) {
     recording_active: 'Stop the active recording before playback, export, or deletion.',
     recording_media_unavailable: 'The local media file is not available.',
     recording_export_unavailable: 'MP4 export is unavailable because the bundled encoder is missing.',
+    recording_legacy_cleanup_failed: 'An older plaintext recording could not be safely migrated. New recordings are blocked until local storage can be resolved.',
+    recordings_delete_all_failed: 'MockMate could not remove local recordings. Retry after resolving the local storage issue.',
+    recording_secure_storage_unavailable: 'OS secure storage is unavailable, so new recordings cannot start.',
+    recording_encryption_key_missing: 'The encryption key for saved recordings is missing. Existing files were left unchanged; bulk deletion is still available.',
+    recording_encryption_key_unavailable: 'MockMate could not unlock saved recordings. Existing files were left unchanged; bulk deletion is still available.',
+    recording_secure_storage_unavailable: 'OS secure storage is unavailable, so new recordings cannot start.',
     ffmpeg_unavailable: 'MP4 export is unavailable because the bundled encoder is missing.',
     insufficient_disk_space: 'There is not enough free disk space for an MP4 export.',
     disk_space_unavailable: 'Free disk space could not be checked.',
@@ -63,6 +69,7 @@ export function LocalRecordingsLibrary({ runId = null, sessions = [], recordings
   const [playbackScope, setPlaybackScope] = useState(scope)
   const visiblePlayback = playbackScope === scope ? localPlayback : {}
   const [busyId, setBusyId] = useState('')
+  const [bulkBusy, setBulkBusy] = useState(false)
   const [actionError, setActionError] = useState('')
   const [notice, setNotice] = useState('')
   const [exportProgress, setExportProgress] = useState(null)
@@ -82,6 +89,7 @@ export function LocalRecordingsLibrary({ runId = null, sessions = [], recordings
     setNotice('')
     setExportProgress(null)
     setBusyId('')
+    setBulkBusy(false)
   }, [scope])
 
   useEffect(() => {
@@ -142,27 +150,74 @@ export function LocalRecordingsLibrary({ runId = null, sessions = [], recordings
 
   async function deleteRecording(record) {
     const confirmed = window.confirm(
-      `Permanently delete this local ${record.container?.toUpperCase() || 'video'} recording? This does not delete the transcript session.`
+      `Permanently delete this local ${record.container?.toUpperCase() || 'video'} recording? This does not delete the transcript session or MP4 exports saved elsewhere.`
     )
     if (!confirmed) return
     const result = await requestAction(record, 'delete')
     if (!result?.deleted) return
     stopPlayback(record.id)
-    setNotice('Local recording deleted. The transcript session was not changed.')
+    setNotice('Local recording deleted. The transcript session and exported copies saved elsewhere were not changed.')
     await state.refresh?.()
+  }
+
+  async function deleteAllRecordings() {
+    if (!bridge || bulkBusy) return
+    const active = (Array.isArray(state.records) ? state.records : []).some(record => record.status === 'recording')
+    if (active) {
+      setActionError('Stop the active recording before deleting local recordings.')
+      return
+    }
+    const confirmed = window.confirm(
+      'Permanently delete all app-managed local recordings for this account from this device? This does not delete transcript sessions or MP4 exports saved elsewhere.'
+    )
+    if (!confirmed) return
+    setBulkBusy(true)
+    setActionError('')
+    setNotice('')
+    try {
+      const result = await bridge.request({ op: 'delete-all', scope })
+      if (scope !== activeAccountScope()) return
+      if (!result?.ok) throw new Error(result?.code || 'recordings_delete_all_failed')
+      setLocalPlayback({})
+      const count = Number(result.value?.count) || 0
+      setNotice(`Deleted ${count} app-managed local recording${count === 1 ? '' : 's'}. Transcript sessions and MP4 exports saved elsewhere were not changed.`)
+      await state.refresh?.()
+    } catch (error) {
+      if (scope === activeAccountScope()) setActionError(readableError(error?.message || error?.code))
+    } finally {
+      if (scope === activeAccountScope()) setBulkBusy(false)
+    }
   }
 
   if (!bridge) return null
 
   const allCount = Array.isArray(state.records) ? state.records.length : 0
+  const hasActiveRecording = (Array.isArray(state.records) ? state.records : []).some(record => record.status === 'recording')
+  const retentionDays = Number(state.status?.retentionDays) || 30
   const heading = runId
     ? 'Local recording for this session'
     : `Local recordings on this device${state.loading ? ' · checking' : state.error ? ' · needs attention' : ` (${allCount})`}`
   const content = (
     <>
+      {state.status?.encryptionAtRest === true ? (
+        <div role="note" style={{ color: T.text3, fontSize: 12, padding: '5px 0 8px' }}>
+          App-managed media and manifests are encrypted on this device and automatically deleted after {retentionDays} days when the encrypted store is readable. If its OS-wrapped key is unavailable, files are left untouched; use bulk deletion to remove them. MP4 exports saved elsewhere are outside this cleanup.
+        </div>
+      ) : state.status && (
+        <div role="note" style={{ color: T.warn, fontSize: 12, padding: '5px 0 8px' }}>
+          Encryption status cannot be confirmed; new recordings are blocked. Bulk deletion remains available. Exports saved elsewhere are not managed here.
+        </div>
+      )}
       {state.loading && <div role="status" style={{ color: T.text2, padding: '10px 0' }}>Loading local recordings…</div>}
       {state.error && <div role="alert" style={{ color: '#fca5a5', padding: '8px 0' }}>{state.error} <button type="button" onClick={() => state.refresh?.()} style={buttonStyle}>Retry</button></div>}
-      {state.status?.supported === false && <div role="status" style={{ color: T.warn, padding: '8px 0' }}>New recording and system-audio capture are Windows-first; macOS/Linux capture is not enabled.</div>}
+      {state.status?.supported === false && state.status?.platform !== 'win32' && <div role="status" style={{ color: T.warn, padding: '8px 0' }}>New recording and system-audio capture are Windows-first; macOS/Linux capture is not enabled.</div>}
+      {!runId && <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', padding: '4px 0 8px' }}>
+        <button type="button" disabled={bulkBusy || hasActiveRecording} onClick={() => void deleteAllRecordings()}
+          style={{ ...buttonStyle, color: '#fecaca', borderColor: 'rgba(248,113,113,.45)', opacity: bulkBusy || hasActiveRecording ? 0.55 : 1 }}>
+          {bulkBusy ? 'Deleting local recordings…' : 'Delete all local recordings'}
+        </button>
+        {hasActiveRecording && <span style={{ color: T.warn, fontSize: 12 }}>Stop the active recording first.</span>}
+      </div>}
       {!state.loading && !records.length && (
         <div style={{ color: T.text3, padding: '9px 0' }}>
           {runId ? 'No local media recording is attached to this session.' : 'No saved local recordings yet.'}
@@ -187,6 +242,9 @@ export function LocalRecordingsLibrary({ runId = null, sessions = [], recordings
                 </div>
                 {sessionLabel && <div style={{ color: T.text3, fontSize: 12, marginTop: 3 }}>Session: {sessionLabel}</div>}
                 {record.audio?.webcam && <div style={{ color: T.text3, fontSize: 12, marginTop: 3 }}>Webcam picture-in-picture included</div>}
+                {record.consentAttestation && <div style={{ color: T.text3, fontSize: 12, marginTop: 3 }}>
+                  Local-user assertion saved {formatDate(record.consentAttestation.assertedAt)} · not verified proof of participant consent
+                </div>}
                 {record.failureCode && <div style={{ color: T.warn, fontSize: 12, marginTop: 3 }}>Recording note: {record.failureCode.replaceAll('_', ' ')}</div>}
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -246,6 +304,7 @@ function useLocalRecordingIndex(bridge, scope) {
 
   const refresh = useCallback(async () => {
     if (!bridge) return
+    let latestStatus = null
     setSnapshot(current => ({
       scope,
       records: current.scope === scope ? current.records : [],
@@ -257,6 +316,7 @@ function useLocalRecordingIndex(bridge, scope) {
       const statusResult = await bridge.request({ op: 'status', scope })
       if (scope !== activeAccountScope()) return
       if (!statusResult?.ok) throw new Error(statusResult?.code || 'recording_operation_failed')
+      latestStatus = statusResult.value || null
       const result = await bridge.request({ op: 'list', scope })
       if (scope !== activeAccountScope()) return
       if (!result?.ok) throw new Error(result?.code || 'recording_operation_failed')
@@ -266,7 +326,7 @@ function useLocalRecordingIndex(bridge, scope) {
         setSnapshot(current => ({
           scope,
           records: current.scope === scope ? current.records : [],
-          status: current.scope === scope ? current.status : null,
+          status: latestStatus || (current.scope === scope ? current.status : null),
           loading: false,
           error: readableError(requestError?.message || requestError?.code),
         }))

@@ -18,8 +18,9 @@ function setup(platform = 'win32', now = Date.now) {
     appendChunk: vi.fn(async args => ({ accepted: true, index: args.index })),
     stop: vi.fn(async args => ({ id: args.id, status: 'complete' })),
     list: vi.fn(async () => []),
-    sourceFile: vi.fn(async args => ({ path: '/local/capture.webm', byteLength: 10, status: 'complete', id: args.id })),
+    sourceFile: vi.fn(async args => ({ byteLength: 10, status: 'complete', id: args.id })),
     delete: vi.fn(async args => ({ deleted: true, id: args.id })),
+    deleteAll: vi.fn(async () => ({ deleted: true, count: 2 })),
   }
   const controller = new RecordingController({
     platform, store, getMainWindow: () => window, enumerateSources,
@@ -39,7 +40,7 @@ describe('Windows local recording controller', () => {
       .toEqual({ ok: false, code: 'untrusted_sender' })
     expect(await h.controller.handle(h.event, { op: 'prepare', scope: 'guest', runId: startRun, sourceId: 'screen:1:0' }))
       .toEqual({ ok: false, code: 'recording_consent_required' })
-    expect(await h.controller.handle(h.event, { op: 'prepare', scope: 'guest', runId: startRun, sourceId: 'screen:1:0', consent: true }))
+    expect(await h.controller.handle(h.event, { op: 'prepare', scope: 'guest', runId: startRun, sourceId: 'screen:1:0', consent: true, consentStatementVersion: 1 }))
       .toEqual({ ok: true, value: { prepared: true } })
 
     const callback = vi.fn()
@@ -62,7 +63,7 @@ describe('Windows local recording controller', () => {
 
   it('requires a fresh source grant tied to this run, account scope, and trusted main frame', async () => {
     const h = setup()
-    const prepared = await h.controller.handle(h.event, { op: 'prepare', scope: 'guest', runId: startRun, sourceId: 'screen:1:0', consent: true })
+    const prepared = await h.controller.handle(h.event, { op: 'prepare', scope: 'guest', runId: startRun, sourceId: 'screen:1:0', consent: true, consentStatementVersion: 1 })
     expect(prepared).toEqual({ ok: true, value: { prepared: true } })
     expect(h.enumerateSources).toHaveBeenCalledTimes(1)
 
@@ -74,16 +75,19 @@ describe('Windows local recording controller', () => {
     expect(h.enumerateSources).toHaveBeenCalledTimes(2)
 
     expect(await h.controller.handle(h.event, {
-      op: 'start', scope: 'guest', runId: 'different-run', sourceId: 'screen:1:0', quality: '720p', consent: true,
+      op: 'start', scope: 'guest', runId: 'different-run', sourceId: 'screen:1:0', quality: '720p', consent: true, consentStatementVersion: 1,
     })).toMatchObject({ ok: false, code: 'recording_capture_not_authorized' })
     expect(h.store.start).not.toHaveBeenCalled()
 
     expect(await h.controller.handle(h.event, {
-      op: 'start', scope: 'guest', runId: startRun, sourceId: 'screen:1:0', quality: '1080p', webcam: true, consent: true,
+      op: 'start', scope: 'guest', runId: startRun, sourceId: 'screen:1:0', quality: '1080p', webcam: true, consent: true, consentStatementVersion: 1,
     })).toMatchObject({ ok: true, value: { status: 'recording' } })
     expect(h.store.start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       scope: 'guest', runId: startRun, sourceId: 'screen:1:0', sourceType: 'screen',
       width: 1920, height: 1080, fps: 30, webcam: true,
+      consentAttestation: expect.objectContaining({
+        kind: 'local_user_assertion', statementVersion: 1, assertedAt: expect.any(String),
+      }),
     }))
     expect(h.setBackgroundThrottling).toHaveBeenCalledExactlyOnceWith(false)
     expect(await h.controller.handle(h.event, { op: 'append-chunk', scope: 'guest', id: 'wrong', index: 0, data: new ArrayBuffer(1) }))
@@ -93,25 +97,25 @@ describe('Windows local recording controller', () => {
   it('expires a consent-bound capture grant after the bounded start window', async () => {
     let now = 25_000
     const h = setup('win32', () => now)
-    await h.controller.handle(h.event, { op: 'prepare', scope: 'guest', runId: startRun, sourceId: 'screen:1:0', consent: true })
+    await h.controller.handle(h.event, { op: 'prepare', scope: 'guest', runId: startRun, sourceId: 'screen:1:0', consent: true, consentStatementVersion: 1 })
     await h.controller.handleDisplayMediaRequest({ frame: h.frame, videoRequested: true, audioRequested: true }, () => {})
     expect(h.controller.granted.expiresAt).toBe(now + 10 * 60_000)
 
     now += 10 * 60_000 + 1
     expect(await h.controller.handle(h.event, {
-      op: 'start', scope: 'guest', runId: startRun, sourceId: 'screen:1:0', quality: '720p', consent: true,
+      op: 'start', scope: 'guest', runId: startRun, sourceId: 'screen:1:0', quality: '720p', consent: true, consentStatementVersion: 1,
     })).toMatchObject({ ok: false, code: 'recording_capture_not_authorized' })
     expect(h.store.start).not.toHaveBeenCalled()
   })
 
   it('uses a single loopback capture, serializes active writes through the store, and restores throttling at stop', async () => {
     const h = setup()
-    await h.controller.handle(h.event, { op: 'prepare', scope: 'guest', runId: startRun, sourceId: 'window:22:1', consent: true })
+    await h.controller.handle(h.event, { op: 'prepare', scope: 'guest', runId: startRun, sourceId: 'window:22:1', consent: true, consentStatementVersion: 1 })
     await new Promise(resolve => h.controller.handleDisplayMediaRequest({
       frame: h.frame, videoRequested: true, audioRequested: true,
     }, () => resolve()))
     const started = await h.controller.handle(h.event, {
-      op: 'start', scope: 'guest', runId: startRun, sourceId: 'window:22:1', quality: '720p', webcam: false, consent: true,
+      op: 'start', scope: 'guest', runId: startRun, sourceId: 'window:22:1', quality: '720p', webcam: false, consent: true, consentStatementVersion: 1,
     })
     const id = started.value.id
     expect(await h.controller.handle(h.event, {
@@ -128,10 +132,10 @@ describe('Windows local recording controller', () => {
 
   it('keeps a failed finalization retryable and restores renderer throttling', async () => {
     const h = setup()
-    await h.controller.handle(h.event, { op: 'prepare', scope: 'guest', runId: startRun, sourceId: 'screen:1:0', consent: true })
+    await h.controller.handle(h.event, { op: 'prepare', scope: 'guest', runId: startRun, sourceId: 'screen:1:0', consent: true, consentStatementVersion: 1 })
     await h.controller.handleDisplayMediaRequest({ frame: h.frame, videoRequested: true, audioRequested: true }, () => {})
     const started = await h.controller.handle(h.event, {
-      op: 'start', scope: 'guest', runId: startRun, sourceId: 'screen:1:0', quality: '720p', consent: true,
+      op: 'start', scope: 'guest', runId: startRun, sourceId: 'screen:1:0', quality: '720p', consent: true, consentStatementVersion: 1,
     })
     const id = started.value.id
     h.store.stop.mockRejectedValueOnce(Object.assign(new Error('finalize'), { code: 'recording_finalize_failed' }))
@@ -151,10 +155,10 @@ describe('Windows local recording controller', () => {
     const h = setup()
     const { promise, resolve } = Promise.withResolvers()
     h.store.start.mockReturnValueOnce(promise)
-    await h.controller.handle(h.event, { op: 'prepare', scope: 'guest', runId: startRun, sourceId: 'screen:1:0', consent: true })
+    await h.controller.handle(h.event, { op: 'prepare', scope: 'guest', runId: startRun, sourceId: 'screen:1:0', consent: true, consentStatementVersion: 1 })
     await h.controller.handleDisplayMediaRequest({ frame: h.frame, videoRequested: true, audioRequested: true }, () => {})
     const starting = h.controller.handle(h.event, {
-      op: 'start', scope: 'guest', runId: startRun, sourceId: 'screen:1:0', quality: '720p', consent: true,
+      op: 'start', scope: 'guest', runId: startRun, sourceId: 'screen:1:0', quality: '720p', consent: true, consentStatementVersion: 1,
     })
     expect(h.controller.starting).toBe(true)
     const closing = h.controller.close()
@@ -180,5 +184,73 @@ describe('Windows local recording controller', () => {
     expect(await h.controller.handle(h.event, { op: 'delete', scope: 'guest', id: 'recording-1' }))
       .toEqual({ ok: true, value: { deleted: true, id: 'recording-1' } })
     expect(h.store.delete).toHaveBeenCalledExactlyOnceWith({ scope: 'guest', id: 'recording-1' })
+    expect(await h.controller.handle(h.event, { op: 'delete-all', scope: 'guest' }))
+      .toEqual({ ok: true, value: { deleted: true, count: 2 } })
+    expect(h.store.deleteAll).toHaveBeenCalledExactlyOnceWith({ scope: 'guest' })
+  })
+
+  it('cancels preparation that is still waiting for secure-store initialization before bulk deletion', async () => {
+    const h = setup()
+    let finishInitialization
+    h.store.initialize = vi.fn(() => new Promise(resolve => { finishInitialization = resolve }))
+    const preparing = h.controller.handle(h.event, {
+      op: 'prepare', scope: 'guest', runId: startRun, sourceId: 'screen:1:0', consent: true, consentStatementVersion: 1,
+    })
+    expect(h.controller.preparingScope).toBe('guest')
+
+    await expect(h.controller.handle(h.event, { op: 'delete-all', scope: 'guest' }))
+      .resolves.toMatchObject({ ok: true, value: { deleted: true } })
+    finishInitialization()
+    await expect(preparing).resolves.toMatchObject({ ok: false, code: 'recording_prepare_superseded' })
+    expect(h.enumerateSources).not.toHaveBeenCalled()
+    expect(h.store.start).not.toHaveBeenCalled()
+  })
+
+  it('cancels a capture grant that is still being enumerated when bulk deletion starts', async () => {
+    const h = setup()
+    await h.controller.handle(h.event, {
+      op: 'prepare', scope: 'guest', runId: startRun, sourceId: 'screen:1:0', consent: true, consentStatementVersion: 1,
+    })
+    let finishEnumeration
+    h.enumerateSources.mockImplementationOnce(() => new Promise(resolve => { finishEnumeration = resolve }))
+    const callback = vi.fn()
+    const granting = h.controller.handleDisplayMediaRequest({ frame: h.frame, videoRequested: true, audioRequested: true }, callback)
+    expect(h.controller.grantingScope).toBe('guest')
+
+    await expect(h.controller.handle(h.event, { op: 'delete-all', scope: 'guest' }))
+      .resolves.toMatchObject({ ok: true, value: { deleted: true } })
+    finishEnumeration([h.screenSource, h.windowSource])
+    await granting
+    expect(callback).toHaveBeenCalledExactlyOnceWith(null)
+    expect(h.controller.granted).toBeNull()
+    await expect(h.controller.handle(h.event, {
+      op: 'start', scope: 'guest', runId: startRun, sourceId: 'screen:1:0', quality: '720p', consent: true, consentStatementVersion: 1,
+    })).resolves.toMatchObject({ ok: false, code: 'recording_capture_not_authorized' })
+    expect(h.store.start).not.toHaveBeenCalled()
+  })
+
+  it('revokes an unused capture grant when an account-scoped bulk delete runs', async () => {
+    const h = setup()
+    await h.controller.handle(h.event, { op: 'prepare', scope: 'guest', runId: startRun, sourceId: 'screen:1:0', consent: true, consentStatementVersion: 1 })
+    await h.controller.handleDisplayMediaRequest({ frame: h.frame, videoRequested: true, audioRequested: true }, () => {})
+
+    expect(await h.controller.handle(h.event, { op: 'delete-all', scope: 'guest' }))
+      .toMatchObject({ ok: true, value: { deleted: true } })
+    expect(await h.controller.handle(h.event, {
+      op: 'start', scope: 'guest', runId: startRun, sourceId: 'screen:1:0', quality: '720p', consent: true, consentStatementVersion: 1,
+    })).toMatchObject({ ok: false, code: 'recording_capture_not_authorized' })
+    expect(h.store.start).not.toHaveBeenCalled()
+  })
+
+  it('refuses bulk deletion while that account has an active or starting recording', async () => {
+    const h = setup()
+    await h.controller.handle(h.event, { op: 'prepare', scope: 'guest', runId: startRun, sourceId: 'screen:1:0', consent: true, consentStatementVersion: 1 })
+    await h.controller.handleDisplayMediaRequest({ frame: h.frame, videoRequested: true, audioRequested: true }, () => {})
+    await h.controller.handle(h.event, {
+      op: 'start', scope: 'guest', runId: startRun, sourceId: 'screen:1:0', quality: '720p', consent: true, consentStatementVersion: 1,
+    })
+    expect(await h.controller.handle(h.event, { op: 'delete-all', scope: 'guest' }))
+      .toMatchObject({ ok: false, code: 'recording_active' })
+    expect(h.store.deleteAll).not.toHaveBeenCalled()
   })
 })

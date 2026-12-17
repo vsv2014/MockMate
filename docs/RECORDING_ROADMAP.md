@@ -10,7 +10,7 @@ See [current implementation and privacy boundary](LOCAL_SESSION_RECORDING.md), t
 
 - **Local-first during testing.** Recording is captured on the user's Windows device and stays in the app's local data directory. There is no recorder upload or AWS/S3 integration. This keeps interview media out of MockMate's network path; it does not provide backup or cross-device access.
 - **Plan for growth without pre-building a large operations stack.** Keep media out of MongoDB and out of the Express request path. Add cloud backup only if product requirements justify it; make it an explicit, separately consented feature.
-- **Be honest about consent and privacy.** MockMate does not notify call participants, cannot verify their agreement, and does not persist the current consent checkbox as a receipt. Recording media and manifests are not encrypted at rest by MockMate. These are current limits, not implied guarantees.
+- **Be honest about consent and privacy.** MockMate does not notify call participants and cannot verify their agreement. New recordings persist only the local user's assertion and timestamp in the encrypted manifest; this is not proof of participant consent. App-managed media/manifests are encrypted at rest, with a 30-day retention default and scoped cleanup. Device/OS key loss and external exports remain explicit limits.
 - **Ship only from evidence for the exact artifact.** Passing CI is useful, but is not physical Windows capture acceptance, legal review, or approval to publish.
 
 ## Current baseline
@@ -21,9 +21,9 @@ The desktop recorder is **source-only on open PR #188** and is absent from the p
 |---|---|
 | Capture | Windows-first screen/window selection; 720p/30 or 1080p/30; optional webcam picture-in-picture. |
 | Audio | Windows loopback/system audio and microphone are put in the left/right channels of one stereo recording track; they are not separate editable audio files. |
-| Storage and recovery | Ordered WebM chunks and a manifest under Electron `userData/recordings`, account-scope namespacing, free-space checks, interrupted-session recovery, and retryable finalization. The scope hash is namespace separation, not encryption. |
-| History actions | Playback, per-recording deletion of the app-managed source, and optional MP4 export when the packaged FFmpeg build is available. An exported MP4 is user-saved and is not removed when the source is deleted. |
-| Consent and notice | A local-user start gate and an in-app REC indicator. The app does not send participant notifications or retain a consent receipt. |
+| Storage and recovery | Ordered WebM chunks and encrypted manifests under Electron `userData/recordings`; AES-256-GCM media/manifest encryption with an OS-wrapped key, account-scope namespacing, free-space checks, v1 plaintext migration, interrupted-session recovery, and retryable finalization. The scope hash is namespace separation, not encryption. |
+| Retention and history actions | Automatic 30-day retention, playback, per-recording and account-scoped bulk deletion, and optional MP4 export when the packaged FFmpeg build is available. Account deletion also removes that scope's app-managed recordings. An exported MP4 remains outside the managed store. |
+| Consent and notice | A local-user start gate and an in-app REC indicator. New manifests persist the local user's assertion and timestamp, not verified participant consent. The app does not send participant notifications. |
 | Cloud and platforms | No upload, sync, backup, or object-store provider. Full-session capture is not enabled on macOS/Linux. |
 
 At PR head `2a0b531`, the visible Desktop CI Linux/Windows checks, general verify, mobile PR verification, and Vercel checks passed. The Windows CI job built and smoke-tested a packaged validation artifact and verified its bundled FFmpeg; **it did not establish physical capture acceptance or legal distribution approval**. The Mobile beta build job is skipped for pull requests by design. [Exact validation records](evidence/VALIDATION_STATUS.md).
@@ -48,14 +48,14 @@ At PR head `2a0b531`, the visible Desktop CI Linux/Windows checks, general verif
 
 **Goal:** turn the current disclosure of known limitations into an explicit product/security decision and tested behavior.
 
-- [ ] **Choose an at-rest protection policy.** Prefer application-level encryption for source media and manifests, with a documented key-wrapping, recovery, upgrade, backup, and deletion design. If the product instead accepts unencrypted local files, document the threat model and residual risk and keep the disclosure prominent; never imply that the account-scope hash or file permissions are encryption.
-- [ ] **Define retention and storage management.** Add a visible total-storage view and a user-controlled cleanup path (including delete-all); decide whether a retention setting or storage quota is required. Keep the existing free-space guard and test behavior near the reserve threshold.
-- [ ] **Close account/data deletion behavior.** Verify what account removal and app-data cleanup do to recordings. Add an explicit, tested recording cleanup path if those flows are expected to remove local media. Treat MP4s saved outside `userData` separately and do not claim MockMate can delete copies it does not manage.
-- [ ] **Set the consent policy.** Keep a clear pre-start notice and require the local user to affirm that participants were informed and agreed. Decide with appropriate legal/privacy review whether a local attestation receipt is useful. If stored, it records only the user's assertion and notice version/time; it cannot prove other participants consented. Avoid collecting participant identities unless a reviewed requirement needs them.
-- [ ] Decide whether a copyable participant-notice template would help users. Do not promise an automatic Zoom/Meet/Teams notification or infer permission from a platform indicator.
-- [ ] Test privacy-safe diagnostics and support guidance: never log media bytes, transcripts, participant details, source titles, or local file paths.
+- [x] **At-rest policy implemented.** App-managed source media and manifests use AES-256-GCM; the random data key is wrapped with Electron `safeStorage`. Recording/reading fail closed without supported secure storage. Schema-v1 plaintext migration, crash-safe cleanup, and missing-key recovery/deletion behavior are tested. Backups copied without the device/OS key may be unrecoverable.
+- [x] **Retention and cleanup implemented.** Readable app-managed recordings expire 30 days from start; cleanup runs at startup, when history is read/refreshed, and every six hours while open. If the OS-wrapped key is unavailable or a manifest cannot be authenticated, files are left untouched rather than guessing their age; scoped delete-all remains available. The library provides current-scope delete-all and per-recording delete. A configurable retention setting, quota, and visible total-storage meter are not part of this P0 scope.
+- [x] **Account cleanup implemented.** Account deletion purges that account's app-managed recordings before sending the server delete request and stops if a recording is active or local cleanup fails. Exported MP4s outside `userData` remain user-managed.
+- [x] **Consent attestation implemented.** The pre-start notice and gate remain; each new recording stores only the local user's assertion and statement version/timestamp in its encrypted manifest. It is not proof or verification of participant consent, and no participant identities are collected.
+- [ ] A copyable participant-notice template is deferred. Do not promise an automatic Zoom/Meet/Teams notification or infer permission from a platform indicator.
+- [ ] Continue privacy-safe support guidance: never log media bytes, transcripts, participant details, source titles, or local file paths. Review diagnostics before broad release.
 
-**Exit gate:** the product owner and security/privacy reviewer have recorded the encryption, retention, deletion, consent, and support policies; UI, implementation, and release checklist agree with those decisions.
+**Exit gate:** implementation and documentation match the selected P0 local-policy scope. Physical Windows capture acceptance, exact FFmpeg legal/distribution review, and independent security/privacy review remain open release gates; CI does not pass them.
 
 ### M2 — Windows release candidate (blocked until M0 and M1)
 
@@ -96,12 +96,12 @@ Prioritize based on QA and user feedback rather than adding all features pre-lau
 - [ ] macOS/Linux capture only after native capture, system audio, permissions, packaging, and physical-device tests exist for each platform.
 - [ ] Organization/team policies, admin retention, and shared libraries only after the product has an authenticated multi-user requirement and a reviewed authorization model.
 
-## Release decisions to close
+## Release decisions and remaining gates
 
-1. Is broad-release recording local-only, or does it offer opt-in cloud backup?
-2. Is application-level encryption required for local source media and manifest?
-3. What are the retention, delete-all, account-removal, and exported-copy expectations?
-4. Is a local user attestation sufficient, or is another consent workflow required? What must never be claimed as proof?
-5. Who signs off the exact FFmpeg binary, codecs, and redistribution materials?
+1. **Cloud:** deferred. P0 has no upload, sync, backup, or provider choice; any later cloud feature needs separate approval and consent.
+2. **Local encryption:** approved and implemented for app-managed source media/manifests using AES-256-GCM with an OS-wrapped key.
+3. **Retention/deletion:** 30-day default, per-recording and current-scope bulk cleanup, and account-deletion cleanup; exported copies saved elsewhere remain outside MockMate's control.
+4. **Consent:** a persisted local-user assertion is implemented. It is not verified participant consent, proof, or a notification.
+5. **FFmpeg:** exact Windows binary, codec and redistribution/legal review remains open, as does physical Windows capture acceptance.
 
-Until these questions and the gates above are closed, describe recording as **source-only, Windows-first, local storage without MockMate at-rest encryption**, not a generally released or cloud-backed feature.
+Until the Windows acceptance and FFmpeg/legal gates are closed, describe recording as **source-only, Windows-first, local and encrypted at rest by MockMate, with a 30-day retention default**, not as a generally released or cloud-backed feature.

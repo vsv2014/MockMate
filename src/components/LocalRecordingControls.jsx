@@ -10,10 +10,12 @@ const RECORDING_MIME_TYPES = [
   'video/webm',
 ]
 
+export const RECORDING_CONSENT_STATEMENT_VERSION = 1
 export const RECORDING_PARTICIPANT_NOTICE = 'MockMate does not send recording notifications to participants or the meeting service. Its indicator appears in your MockMate app; other platform or OS indicators may vary. Tell everyone before recording, get their agreement, and follow interview rules and applicable law.'
-export const RECORDING_CONSENT_CONFIRMATION = 'Everyone on the call has been told and has agreed to recording; the interview rules and applicable law allow it.'
+export const RECORDING_CONSENT_CONFIRMATION = 'As the local user, I confirm that everyone on the call has been told and has agreed to recording, and the interview rules and applicable law allow it.'
+export const RECORDING_CONSENT_ATTESTATION_NOTICE = 'This confirmation and its timestamp are saved with the recording as your assertion only. MockMate does not verify participant agreement; this is not proof or a verifiable consent receipt.'
 export const RECORDING_ACTIVE_DISCLOSURE = 'The REC indicator appears in your MockMate app. MockMate sends no recording notification to participants or the meeting service; platform/OS indicators may vary. Stop if anyone withdraws consent.'
-export const RECORDING_STORAGE_DISCLOSURE = 'The recorder has no media upload path; recordings stay on this device. MockMate does not encrypt these files at rest. Exported MP4s are saved to a location you choose and are not deleted when you delete the source recording. The consent confirmation is not saved as a verifiable receipt.'
+export const RECORDING_STORAGE_DISCLOSURE = 'The recorder has no media upload path; app-managed recording media and manifests stay on this device and are encrypted at rest with AES-256-GCM. The encryption key is wrapped by OS secure storage; recording is blocked if secure storage is unavailable. When the encrypted store can be read, app-managed recordings are automatically deleted after 30 days. If the key is unavailable, files are left untouched and Delete all local recordings remains available. MP4 exports saved elsewhere are not deleted when you delete a managed source.'
 
 function formatDuration(seconds = 0) {
   const value = Math.max(0, Number(seconds) || 0)
@@ -36,7 +38,11 @@ function humanRecordingError(code) {
     recording_media_integrity_error: 'The local recording file changed unexpectedly. Recording stopped to protect saved data.',
     recording_chunk_too_large: 'A recording chunk exceeded the local write limit. Recording stopped safely.',
     recording_windows_p0_only: 'Local session recording is currently supported on Windows only.',
-    recording_consent_required: 'Confirm everyone was told, all participants agreed, and recording is permitted. MockMate sends no participant notification.',
+    recording_consent_required: 'Confirm as the local user that everyone was told, all participants agreed, and recording is permitted. MockMate sends no participant notification.',
+    recording_secure_storage_unavailable: 'OS secure storage is unavailable. MockMate will not start a recording without encrypted local storage.',
+    recording_encryption_key_missing: 'The encryption key for saved recordings is missing. Existing files were left unchanged; use Delete all local recordings to remove them.',
+    recording_encryption_key_unavailable: 'MockMate could not unlock the key for saved recordings. Existing files were left unchanged; use Delete all local recordings to remove them.',
+    recording_legacy_cleanup_failed: 'An older unencrypted recording could not be safely migrated. No new recording can start until the local storage issue is resolved.',
     ffmpeg_unavailable: 'This build does not include the MP4 export encoder.',
     mp4_export_failed: 'MP4 export failed. Your original local recording was not changed.',
     mp4_export_invalid: 'The encoder did not produce a valid MP4. The source recording remains available.',
@@ -304,6 +310,7 @@ export function LocalRecordingControls({ runId, controlRef, onRecordingState, on
     try {
       const result = await bridge.request({
         op: 'prepare', scope: scopeRef.current, runId, sourceId, consent: true,
+        consentStatementVersion: RECORDING_CONSENT_STATEMENT_VERSION,
       })
       if (sequence !== prepareSequenceRef.current) return false
       if (!result?.ok) {
@@ -442,7 +449,10 @@ export function LocalRecordingControls({ runId, controlRef, onRecordingState, on
   async function startRecording() {
     if (startLockRef.current || ['recording', 'starting', 'stopping'].includes(statusRef.current) || preparingSource || !consent) return
     if (!bridge || !capabilities?.supported) {
-      setError('recording_windows_p0_only')
+      const code = capabilities?.platform && capabilities.platform !== 'win32'
+        ? 'recording_windows_p0_only'
+        : capabilities?.securityCode || 'recording_secure_storage_unavailable'
+      setError(code)
       return
     }
     if (!selectedSourceId || preparedSource !== selectedSourceId) {
@@ -516,6 +526,7 @@ export function LocalRecordingControls({ runId, controlRef, onRecordingState, on
       const started = await bridge.request({
         op: 'start', scope: scopeRef.current, runId, sourceId: selectedSourceId,
         quality, webcam, consent: true,
+        consentStatementVersion: RECORDING_CONSENT_STATEMENT_VERSION,
       })
       if (!started?.ok) throw Object.assign(new Error(started?.code || 'recording_start_failed'), { code: started?.code })
       recordingId = started.value.id
@@ -727,6 +738,9 @@ export function LocalRecordingControls({ runId, controlRef, onRecordingState, on
                     <input type="checkbox" checked={consent} disabled={isStarting} onChange={event => setConsent(event.target.checked)} />
                     <span>{RECORDING_CONSENT_CONFIRMATION}</span>
                   </label>
+                  <p role="note" style={{ margin: '4px 0 8px', color: '#cbd5e1', fontSize: 11 }}>
+                    {RECORDING_CONSENT_ATTESTATION_NOTICE}
+                  </p>
                   <p style={{ margin: '8px 0', color: '#94a3b8', fontSize: 11 }}>
                     Use headphones to reduce microphone echo. The local capture keeps system audio and your microphone in separate stereo channels. Start only after everyone has agreed.
                   </p>
@@ -740,7 +754,11 @@ export function LocalRecordingControls({ runId, controlRef, onRecordingState, on
                     style={{ padding: '6px 8px', border: '1px solid #475569', borderRadius: 6, background: '#111827', color: '#e5e7eb', marginLeft: 8, fontSize: 11, cursor: 'pointer' }}>Retry source setup</button>}
                 </>
               ) : capabilities?.supported === false ? (
-                <div role="status" style={{ color: '#fcd34d' }}>Windows is the first supported P0 platform. macOS/Linux recording is not enabled yet.</div>
+                <div role="status" style={{ color: '#fcd34d' }}>
+                  {capabilities?.platform !== 'win32'
+                    ? 'Windows is the first supported P0 platform. macOS/Linux recording is not enabled yet.'
+                    : humanRecordingError(capabilities?.securityCode || 'recording_secure_storage_unavailable')}
+                </div>
               ) : (
                 <div role="status" style={{ color: '#cbd5e1' }}>Checking local capture support…</div>
               )}

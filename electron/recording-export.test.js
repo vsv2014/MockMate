@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRequire } from 'node:module'
 import { EventEmitter } from 'node:events'
-import { PassThrough } from 'node:stream'
+import { PassThrough, Readable } from 'node:stream'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -56,6 +56,35 @@ describe('local MP4 export', () => {
     expect(options).toMatchObject({ windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
     expect(onProgress.mock.calls).toEqual([[0.5], [1]])
     expect(readdirSync(directory).some(name => name.endsWith('.partial.mp4'))).toBe(false)
+  })
+
+  it('streams decrypted app-managed media into FFmpeg without creating a plaintext source file', async () => {
+    const sourceBytes = Buffer.from('decrypted-webm-stream')
+    const received = []
+    const spawnProcess = vi.fn((_binary, args, options) => {
+      const child = new EventEmitter()
+      child.stdout = new PassThrough()
+      child.stderr = new PassThrough()
+      child.stdin = new PassThrough()
+      child.stdin.on('data', chunk => received.push(Buffer.from(chunk)))
+      child.kill = vi.fn()
+      child.stdin.once('finish', () => {
+        writeFileSync(args.at(-1), Buffer.concat([Buffer.from('0000ftypisom'), Buffer.alloc(32, 7)]))
+        child.stdout.write('out_time_ms=1000000\n')
+        child.emit('close', 0, null)
+      })
+      return child
+    })
+    const result = await exportRecordingToMp4({
+      sourceStream: Readable.from([sourceBytes]), sourceByteLength: sourceBytes.length,
+      destination: outputPath, ffmpegPath: '/trusted/ffmpeg', durationMs: 1000,
+      getFreeBytes: async () => 2 * 1024 ** 3, spawnProcess,
+    })
+    expect(result.exported).toBe(true)
+    expect(received).toEqual([sourceBytes])
+    expect(spawnProcess.mock.calls[0][1]).toContain('pipe:0')
+    expect(spawnProcess.mock.calls[0][2].stdio).toEqual(['pipe', 'pipe', 'pipe'])
+    expect(readdirSync(directory)).not.toContain('decrypted-webm-stream')
   })
 
   it('does not spawn FFmpeg when the destination disk lacks the conservative export reserve', async () => {
