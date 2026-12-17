@@ -63,14 +63,14 @@ function safeFilePart(value, fallback) {
   return value.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, MAX_SOURCE_NAME_CHARS).trim() || fallback
 }
 
-function isSafeStorageAvailable(safeStorage) {
+function isSafeStorageAvailable(safeStorage, platform) {
   try {
     const encryptionAvailable = typeof safeStorage?.isEncryptionAvailable === 'function'
       && safeStorage.isEncryptionAvailable() === true
     // Electron exposes backend selection on Linux; Windows and macOS use their
     // native secure-storage implementations and may not expose this method.
-    const backend = process.platform === 'linux' ? safeStorage?.getSelectedStorageBackend?.() : null
-    const secureBackend = process.platform !== 'linux'
+    const backend = platform === 'linux' ? safeStorage?.getSelectedStorageBackend?.() : null
+    const secureBackend = platform !== 'linux'
       || (typeof backend === 'string' && backend !== 'basic_text' && backend !== 'unknown')
     return encryptionAvailable
       && secureBackend
@@ -156,6 +156,7 @@ async function writeExactly(handle, bytes, position) {
 class RecordingStore {
   constructor(directory, {
     safeStorage,
+    platform = process.platform,
     getFreeBytes = async target => {
       const stats = await fsp.statfs(target)
       return Number(stats.bavail) * Number(stats.bsize)
@@ -169,6 +170,7 @@ class RecordingStore {
     if (typeof directory !== 'string' || !directory) throw fail('recordings_directory_invalid')
     this.directory = path.resolve(directory)
     this.safeStorage = safeStorage
+    this.platform = platform
     this.getFreeBytes = getFreeBytes
     this.now = now
     this.randomUUID = randomUUID
@@ -213,7 +215,7 @@ class RecordingStore {
 
   async loadOrCreateKey() {
     if (this.key) return this.key
-    if (!isSafeStorageAvailable(this.safeStorage)) throw fail('recording_secure_storage_unavailable')
+    if (!isSafeStorageAvailable(this.safeStorage, this.platform)) throw fail('recording_secure_storage_unavailable')
 
     try {
       const wrapped = await fsp.readFile(this.keyFilePath)

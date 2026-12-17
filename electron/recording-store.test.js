@@ -213,11 +213,18 @@ describe('encrypted local desktop recording store', () => {
       { ...safeStorage, getSelectedStorageBackend: () => 'unknown' },
       { isEncryptionAvailable: () => true, encryptString: safeStorage.encryptString, decryptString: safeStorage.decryptString },
     ]) {
-      const store = createStore({ safeStorage: insecureStorage })
+      const store = createStore({ platform: 'linux', safeStorage: insecureStorage })
       await expect(store.start(source)).rejects.toMatchObject({ code: 'recording_secure_storage_unavailable' })
       expect(await store.securityStatus()).toEqual({ available: false, code: 'recording_secure_storage_unavailable' })
       await expect(store.deleteAll({ scope: 'guest' })).resolves.toEqual({ deleted: true, count: 0 })
     }
+    const windowsStorage = {
+      isEncryptionAvailable: () => true,
+      encryptString: safeStorage.encryptString,
+      decryptString: safeStorage.decryptString,
+    }
+    const windowsStore = createStore({ platform: 'win32', safeStorage: windowsStorage })
+    await expect(windowsStore.start(source)).resolves.toMatchObject({ status: 'recording' })
   })
 
   it('fails closed instead of treating an inaccessible legacy manifest as absent', async () => {

@@ -1,14 +1,14 @@
 # Validation status
 
-## December 17, 2026 local P0 privacy implementation (local checks; CI pending)
+## December 17, 2026 local P0 privacy implementation
 
-The local P0 privacy change was validated against PR #188's documentation head `df1fb547410af6f2299270107f017c0836c2f70a`. The results below are local checks only; no CI result is attributed to this privacy patch here.
+The local P0 privacy change was based on PR #188's documentation head `df1fb547410af6f2299270107f017c0836c2f70a`. Commit `2895242545624d6681a027bfabcabfa829def2c5` received CI run [50014770756](https://github.com/vsv2014/MockMate/actions/runs/50014770756) (`verify` passed) and [50014770793](https://github.com/vsv2014/MockMate/actions/runs/50014770793) (`verify-desktop` passed, Windows `windows-tests` failed). The Windows failure was in `electron/recording-store.test.js`: the test treated Electron's Linux-only backend query as applicable on Windows. The platform-specific check and cross-platform test are corrected in the follow-up worktree; CI for that correction is pending. Vercel and Vercel Preview Comments passed for the failed head.
 
 - `npm ci --ignore-scripts --no-audit --no-fund` completed for test tooling. The sandbox uses Node `22.22.3`, while `package.json` requires Node 24; CI/release checks must use the required Node 24 runtime.
-- `npm test`: **192 files passed, 1 skipped; 1,796 tests passed, 6 skipped**. The skipped tests include the opt-in Mongo integration suite.
+- Local `npm test`: **192 files passed, 1 skipped; 1,796 tests passed, 6 skipped**. The skipped tests include the opt-in Mongo integration suite.
 - Targeted privacy tests: **7 files, 71 tests passed**, including migration-verification failure, inaccessible legacy files, unavailable OS storage, deletion races, account cleanup, playback and export.
 - `npm run build`: passed. Vite emitted its existing large-chunk advisory; it is not a build failure.
-- Node syntax checks for the modified Electron modules and `git diff --check` passed on this worktree.
+- Node syntax checks for the modified Electron modules and `git diff --check` passed on the current worktree.
 - Not verified here: real Electron `safeStorage`/Windows DPAPI integration, Windows physical screen/audio capture, packaged encrypted-media playback and real FFmpeg pipe transcode, exact FFmpeg licensing/distribution approval, or participant/legal acceptance. Do not set any release-approval variables.
 
 ## December 17, 2026 source/release reconciliation
