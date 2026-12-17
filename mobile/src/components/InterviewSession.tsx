@@ -3,7 +3,7 @@ import { Alert, AppState, ActivityIndicator, KeyboardAvoidingView, Platform, Pre
 import { RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioPlayer, useAudioPlayerStatus, useAudioRecorder, useAudioRecorderState } from 'expo-audio'
 import { api, type SyncedSession, type TranscriptTurn, type User } from '../api'
 import { LOCAL_RECORDING_LIMITS, type LocalRecording, type LocalRecordingPurpose } from '../domain/localRecordings'
-import { discardTemporaryRecording, localRecordingStore } from '../domain/localRecordings.native'
+import { discardTemporaryRecording, localRecordingStore } from '../domain/localRecordingAdapter'
 import { sttLanguage, type SessionDraft } from '../domain/session'
 import { theme as T } from '../theme'
 

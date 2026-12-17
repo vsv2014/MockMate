@@ -2,7 +2,7 @@
   "expo": {
     "name": "MockMate",
     "slug": "mockmate-mobile",
-    "version": "1.5.0",
+    "version": "1.5.1",
     "orientation": "portrait",
     "scheme": "mockmate",
     "userInterfaceStyle": "dark",
@@ -17,6 +17,9 @@
       "package": "com.mockmate.mobile",
       "permissions": [
         "RECORD_AUDIO"
+      ],
+      "blockedPermissions": [
+        "android.permission.SYSTEM_ALERT_WINDOW"
       ]
     },
     "plugins": [

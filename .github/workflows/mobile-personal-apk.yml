@@ -17,7 +17,7 @@ jobs:
   build:
     if: github.repository == 'vsv2014/MockMate'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
     environment: mobile-beta
     env:
       CI: 'true'
@@ -64,6 +64,17 @@ jobs:
           npm audit --audit-level=low
           npm run typecheck
           npm test
+      - name: Export Android and iOS Metro bundles with source maps
+        run: |
+          EXPO_OFFLINE=1 npx expo export --platform android --source-maps --output-dir "$RUNNER_TEMP/mockmate-android-export"
+          EXPO_OFFLINE=1 npx expo export --platform ios --source-maps --output-dir "$RUNNER_TEMP/mockmate-ios-export"
+          mkdir -p "$GITHUB_WORKSPACE/artifacts/mobile-diagnostics"
+          for platform in android ios; do
+            mapdir="$RUNNER_TEMP/mockmate-$platform-export"
+            mapfile -t maps < <(find "$mapdir" -type f -name '*.map')
+            test "${#maps[@]}" -gt 0
+            for map in "${maps[@]}"; do cp "$map" "$GITHUB_WORKSPACE/artifacts/mobile-diagnostics/$platform-$(basename "$map")"; done
+          done
       - name: Generate native Android project
         run: npx --no-install expo prebuild --platform android --no-install
       - name: Compile standalone release-mode APK
@@ -110,6 +121,34 @@ jobs:
             echo 'Backend: configured and health checked; authenticated end-to-end acceptance still pending.' >> "$dest/BUILD-NOTICE.txt"
           fi
           (cd "$dest" && sha256sum ./*.apk > SHA256SUMS.txt)
+          exact="android/app/build/generated/sourcemaps/react/release/index.android.bundle.map"
+          test -s "$exact"
+          cp "$exact" "$GITHUB_WORKSPACE/artifacts/mobile-diagnostics/android-exact-release.map"
+          if grep -q 'android.permission.SYSTEM_ALERT_WINDOW' "$dest/APK-METADATA.txt"; then
+            echo 'Unexpected overlay permission' >&2; exit 1
+          fi
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Test actual release APK on Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: bash mobile/scripts/android-startup-smoke.sh
+      - name: Retain runtime logs and source maps
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mockmate-mobile-diagnostics-${{ github.sha }}
+          path: artifacts/mobile-diagnostics/
+          if-no-files-found: warn
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: mockmate-android-personal-${{ github.sha }}

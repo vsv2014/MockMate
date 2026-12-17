@@ -3,7 +3,7 @@ import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'rea
 import { setAudioModeAsync, useAudioPlayer, useAudioPlayerStatus } from 'expo-audio'
 import { api } from '../api'
 import { LOCAL_RECORDING_LIMITS, type LocalRecording } from '../domain/localRecordings'
-import { localRecordingStore } from '../domain/localRecordings.native'
+import { localRecordingStore } from '../domain/localRecordingAdapter'
 import { sttLanguage } from '../domain/session'
 import { theme as T } from '../theme'
 
