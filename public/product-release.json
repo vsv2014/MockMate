@@ -25,6 +25,15 @@
       "pr": 185,
       "ci": 49581152280
     },
+    "localRecording": {
+      "availability": "source-only",
+      "platform": "Windows-first",
+      "participantNoticeRequired": true,
+      "sendsParticipantNotification": false,
+      "recordingMediaUpload": false,
+      "recordingMediaEncryptedAtRest": false,
+      "releaseValidation": "pending"
+    },
     "mobile": {
       "availability": "private-beta"
     },

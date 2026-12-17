@@ -67,6 +67,13 @@ jobs:
         with:
           node-version: 24.21.0
           cache: npm
+      - name: Require reviewed FFmpeg license before public distribution
+        env:
+          MOCKMATE_FFMPEG_DISTRIBUTION_APPROVED: ${{ vars.MOCKMATE_FFMPEG_DISTRIBUTION_APPROVED }}
+          MOCKMATE_FFMPEG_LICENSE_REVIEW_REFERENCE: ${{ vars.MOCKMATE_FFMPEG_LICENSE_REVIEW_REFERENCE }}
+          MOCKMATE_LOCAL_RECORDING_WINDOWS_ACCEPTED: ${{ vars.MOCKMATE_LOCAL_RECORDING_WINDOWS_ACCEPTED }}
+          MOCKMATE_LOCAL_RECORDING_VALIDATION_REFERENCE: ${{ vars.MOCKMATE_LOCAL_RECORDING_VALIDATION_REFERENCE }}
+        run: node scripts/require-ffmpeg-release-approval.mjs
       - run: npm run verify:platform
       - run: npm run verify:react19
       - run: npm run verify:vitest5
@@ -74,6 +81,8 @@ jobs:
       - run: npm run verify:auth-config
       - run: npm run verify:express5
       - run: npm ci
+      - name: Verify installed Windows FFmpeg version, codecs, license sidecar and digest
+        run: node scripts/verify-recording-ffmpeg.mjs
       - run: npm --prefix backend ci
       - name: Keep production dependency advisory gate
         shell: bash
@@ -105,6 +114,8 @@ jobs:
         run: |
           set -euo pipefail
           npx electron-builder --win --publish never
+      - name: Verify FFmpeg inside packaged Windows app
+        run: node scripts/verify-recording-ffmpeg.mjs release/win-unpacked/resources/app.asar.unpacked/node_modules/ffmpeg-static/ffmpeg.exe
       - name: Real packaged runtime / React renderer smoke
         shell: pwsh
         run: ./scripts/windows-packaged-smoke.ps1
@@ -144,6 +155,8 @@ jobs:
           No latest.yml or update blockmaps are attached to the GitHub pre-release.
           Do not enter any secrets into GitHub Actions; configure your API keys inside the preview app.
           Physical Windows Live/Solo, device/share-preview and upgrade acceptance are not certified.
+          MockMate sends no recording notification to participants; platform or OS indicators may vary. Do not record unless everyone has been told and agreed.
+          The local recorder has no media-upload path; MockMate does not encrypt recordings at rest. Exported MP4 files are not removed when the app-managed source is deleted.
           '@ | Set-Content staged/PERSONAL-PREVIEW-NOTICE.txt -Encoding utf8
           if (@(Get-ChildItem staged -Include '*.yml','*.yaml','*.blockmap' -Recurse).Count -gt 0) {
             throw 'Updater metadata must never be staged for unsigned preview publication.'

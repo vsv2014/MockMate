@@ -6,6 +6,7 @@ import { downloadTextFile } from '../lib/clipboard'
 import { canRetrySavedEvaluation } from '../lib/evaluationRecovery'
 import SoloFeedback from '../SoloFeedback'
 import { SessionsTable } from './SessionsTable'
+import { LocalRecordingsLibrary } from './LocalRecordingsLibrary.jsx'
 
 export default function HistoryScreen({ history, shellHeader }) {
   const {
@@ -24,12 +25,14 @@ export default function HistoryScreen({ history, shellHeader }) {
             </button>
           </div>}
           {historyError && <div role="alert" style={{ color: '#fca5a5', marginBottom: 12 }}>{historyError}</div>}
+          <LocalRecordingsLibrary runId={openSession.id} sessions={sessions} />
           <SoloFeedback key={openSession.id} report={openSession.id?.startsWith('rehearsal_') && !openSession.report?.rehearsal ? {rehearsal:{}} : openSession.report} transcript={openSession.transcript} allowRetry={openSession.mode === 'solo' && !openSession.legacyReadOnly && !openSession.id?.startsWith('rehearsal_') && !openSession.report?.rehearsal} retryProvider={openSession.setup?.freeModels ? OPENROUTER_FREE_ROUTE : ''}
             onAgain={openHistory} onAgainLabel="← Back to sessions" />
         </>
       ) : (
         <>
           <h1 style={shellHeader}>Sessions</h1>
+          <LocalRecordingsLibrary sessions={sessions} />
           {historyError && <div role="alert">{historyError}<button type="button" disabled={historyBusy} onClick={() => refreshSessions()}>Retry History</button><button onClick={() => downloadTextFile('mockmate-legacy-history.json', getScopedItem('mm-sessions','[]'),'application/json')}>Export legacy data</button></div>}
           <div aria-busy={historyBusy}>
             {historyBusy && !sessions.length

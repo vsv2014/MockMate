@@ -1,0 +1,282 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import { activeAccountScope } from '../lib/accountScope'
+import { T } from '../auth/tokens'
+
+const buttonStyle = {
+  border: `1px solid ${T.borderStrong}`,
+  borderRadius: 7,
+  padding: '7px 10px',
+  background: T.surface2,
+  color: T.text1,
+  font: 'inherit',
+  cursor: 'pointer',
+}
+
+function formatBytes(value) {
+  const bytes = Number(value)
+  if (!Number.isFinite(bytes) || bytes < 0) return 'Unknown size'
+  if (bytes < 1024) return `${bytes} B`
+  const units = ['KB', 'MB', 'GB', 'TB']
+  let size = bytes
+  let unit = -1
+  do { size /= 1024; unit += 1 } while (size >= 1024 && unit < units.length - 1)
+  return `${size.toFixed(size >= 10 ? 0 : 1)} ${units[unit]}`
+}
+
+function formatDuration(durationMs) {
+  if (durationMs == null || !Number.isFinite(Number(durationMs)) || Number(durationMs) < 0) return 'Duration unavailable'
+  const seconds = Math.floor(Number(durationMs) / 1000)
+  const hours = Math.floor(seconds / 3600)
+  const minutes = Math.floor((seconds % 3600) / 60)
+  const remainder = seconds % 60
+  return hours
+    ? `${hours}:${String(minutes).padStart(2, '0')}:${String(remainder).padStart(2, '0')}`
+    : `${minutes}:${String(remainder).padStart(2, '0')}`
+}
+
+function formatDate(value) {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime())
+    ? 'Unknown date'
+    : date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+}
+
+function readableError(code) {
+  const messages = {
+    recording_operation_failed: 'The local recording request failed. Retry the action.',
+    recording_active: 'Stop the active recording before playback, export, or deletion.',
+    recording_media_unavailable: 'The local media file is not available.',
+    recording_export_unavailable: 'MP4 export is unavailable because the bundled encoder is missing.',
+    ffmpeg_unavailable: 'MP4 export is unavailable because the bundled encoder is missing.',
+    insufficient_disk_space: 'There is not enough free disk space for an MP4 export.',
+    disk_space_unavailable: 'Free disk space could not be checked.',
+    mp4_export_failed: 'FFmpeg could not create the MP4. The original local recording is unchanged.',
+    mp4_export_invalid: 'The encoder produced an invalid MP4. The original local recording is unchanged.',
+  }
+  return messages[code] || 'This local recording action failed. The source recording was retained.'
+}
+
+export function LocalRecordingsLibrary({ runId = null, sessions = [], recordingsState = null }) {
+  const bridge = typeof window !== 'undefined' ? window.electronAPI?.recordings : null
+  const scope = activeAccountScope()
+  const [localPlayback, setLocalPlayback] = useState({})
+  const [playbackScope, setPlaybackScope] = useState(scope)
+  const visiblePlayback = playbackScope === scope ? localPlayback : {}
+  const [busyId, setBusyId] = useState('')
+  const [actionError, setActionError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [exportProgress, setExportProgress] = useState(null)
+
+  const ownedState = useLocalRecordingIndex(bridge, scope)
+  const state = recordingsState || ownedState
+  const records = useMemo(() => {
+    const rows = Array.isArray(state.records) ? state.records : []
+    return runId ? rows.filter(record => record.runId === runId) : rows
+  }, [state.records, runId])
+  const sessionsById = useMemo(() => new Map(sessions.map(session => [session.id, session])), [sessions])
+
+  useEffect(() => {
+    setLocalPlayback({})
+    setPlaybackScope(scope)
+    setActionError('')
+    setNotice('')
+    setExportProgress(null)
+    setBusyId('')
+  }, [scope])
+
+  useEffect(() => {
+    if (!bridge?.onExportProgress) return undefined
+    return bridge.onExportProgress(payload => {
+      if (payload?.id && payload?.progress != null) {
+        setExportProgress({ id: payload.id, progress: Math.max(0, Math.min(1, Number(payload.progress) || 0)) })
+      }
+    })
+  }, [bridge])
+
+  const stopPlayback = useCallback(id => {
+    setLocalPlayback(current => {
+      const next = { ...current }
+      delete next[id]
+      return next
+    })
+  }, [])
+
+  async function requestAction(record, op, extra = {}) {
+    if (!bridge) return null
+    setBusyId(record.id)
+    setActionError('')
+    setNotice('')
+    try {
+      const result = await bridge.request({ op, scope, id: record.id, ...extra })
+      if (scope !== activeAccountScope()) return null
+      if (!result?.ok) throw new Error(result?.code || 'recording_operation_failed')
+      return result.value
+    } catch (error) {
+      if (scope === activeAccountScope()) setActionError(readableError(error?.message || error?.code))
+      return null
+    } finally {
+      if (scope === activeAccountScope()) setBusyId('')
+    }
+  }
+
+  async function play(record) {
+    if (visiblePlayback[record.id]?.url) {
+      stopPlayback(record.id)
+      return
+    }
+    const result = await requestAction(record, 'playback-url')
+    if (result?.url) setLocalPlayback(current => ({ ...current, [record.id]: { url: result.url, error: '' } }))
+  }
+
+  async function exportMp4(record) {
+    setExportProgress({ id: record.id, progress: 0 })
+    const result = await requestAction(record, 'export-mp4')
+    if (!result) {
+      setExportProgress(null)
+      return
+    }
+    setExportProgress(null)
+    if (result.cancelled) return
+    setNotice(`MP4 exported locally: ${result.fileName || 'video.mp4'}`)
+  }
+
+  async function deleteRecording(record) {
+    const confirmed = window.confirm(
+      `Permanently delete this local ${record.container?.toUpperCase() || 'video'} recording? This does not delete the transcript session.`
+    )
+    if (!confirmed) return
+    const result = await requestAction(record, 'delete')
+    if (!result?.deleted) return
+    stopPlayback(record.id)
+    setNotice('Local recording deleted. The transcript session was not changed.')
+    await state.refresh?.()
+  }
+
+  if (!bridge) return null
+
+  const allCount = Array.isArray(state.records) ? state.records.length : 0
+  const heading = runId
+    ? 'Local recording for this session'
+    : `Local recordings on this device${state.loading ? ' · checking' : state.error ? ' · needs attention' : ` (${allCount})`}`
+  const content = (
+    <>
+      {state.loading && <div role="status" style={{ color: T.text2, padding: '10px 0' }}>Loading local recordings…</div>}
+      {state.error && <div role="alert" style={{ color: '#fca5a5', padding: '8px 0' }}>{state.error} <button type="button" onClick={() => state.refresh?.()} style={buttonStyle}>Retry</button></div>}
+      {state.status?.supported === false && <div role="status" style={{ color: T.warn, padding: '8px 0' }}>New recording and system-audio capture are Windows-first; macOS/Linux capture is not enabled.</div>}
+      {!state.loading && !records.length && (
+        <div style={{ color: T.text3, padding: '9px 0' }}>
+          {runId ? 'No local media recording is attached to this session.' : 'No saved local recordings yet.'}
+        </div>
+      )}
+      {records.map(record => {
+        const session = sessionsById.get(record.runId)
+        const sessionLabel = session?.kitSnapshot?.name || session?.setup?.kitName || session?.label || ''
+        const isExporting = exportProgress?.id === record.id
+        const playback = visiblePlayback[record.id]
+        const canPlay = record.canPlay === true && Number(record.byteLength) > 0 && record.status !== 'recording'
+        const canExport = state.status?.mp4Export === true && canPlay
+        const dateText = formatDate(record.startedAt)
+        return (
+          <article key={record.id} style={{ border: `1px solid ${T.border}`, borderRadius: 9, padding: 12, marginTop: 9, background: T.surface1 }}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+              <div style={{ minWidth: 0, flex: '1 1 230px' }}>
+                <div style={{ color: T.text1, fontWeight: 650 }}>{record.source?.name || 'Screen recording'} · {formatDuration(record.durationMs)}</div>
+                <div style={{ color: T.text2, fontSize: 12, marginTop: 3 }}>
+                  {dateText} · {record.status === 'interrupted' ? 'Recovered / interrupted' : record.status === 'complete' ? 'Saved' : record.status}
+                  {' · '}{formatBytes(record.byteLength)} · {record.settings?.width || '?'}×{record.settings?.height || '?'}
+                </div>
+                {sessionLabel && <div style={{ color: T.text3, fontSize: 12, marginTop: 3 }}>Session: {sessionLabel}</div>}
+                {record.audio?.webcam && <div style={{ color: T.text3, fontSize: 12, marginTop: 3 }}>Webcam picture-in-picture included</div>}
+                {record.failureCode && <div style={{ color: T.warn, fontSize: 12, marginTop: 3 }}>Recording note: {record.failureCode.replaceAll('_', ' ')}</div>}
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <button type="button" disabled={!canPlay || busyId === record.id} onClick={() => void play(record)} style={buttonStyle}>
+                  {playback?.url ? 'Close playback' : canPlay ? 'Play' : 'No playable media'}
+                </button>
+                <button type="button" disabled={!canExport || busyId === record.id || isExporting} onClick={() => void exportMp4(record)} style={{ ...buttonStyle, opacity: canExport ? 1 : 0.55 }}
+                  title={state.status?.mp4Export ? 'Export an H.264/AAC MP4 to a location you choose' : 'MP4 export is unavailable until the bundled FFmpeg build is installed'}>
+                  {isExporting ? `Exporting ${Math.round((exportProgress.progress || 0) * 100)}%` : 'Export MP4'}
+                </button>
+                <button type="button" disabled={record.status === 'recording' || busyId === record.id} onClick={() => void deleteRecording(record)} style={{ ...buttonStyle, color: '#fecaca', borderColor: 'rgba(248,113,113,.45)' }}>
+                  Delete media
+                </button>
+              </div>
+            </div>
+            {playback?.url && <div style={{ marginTop: 10 }}>
+              <video
+                controls
+                preload="metadata"
+                src={playback.url}
+                aria-label={`Playback of local recording from ${record.source?.name || 'screen'}`}
+                onError={() => setLocalPlayback(current => ({ ...current, [record.id]: { ...current[record.id], error: 'Playback could not be opened. The local source file is retained.' } }))}
+                style={{ display: 'block', width: '100%', maxHeight: 420, background: '#020617', borderRadius: 7 }}
+              />
+              {playback.error && <div role="alert" style={{ color: '#fca5a5', fontSize: 12, marginTop: 5 }}>{playback.error}</div>}
+            </div>}
+          </article>
+        )
+      })}
+      {actionError && <div role="alert" style={{ color: '#fca5a5', marginTop: 10 }}>{actionError}</div>}
+      {notice && <div role="status" style={{ color: T.success, marginTop: 10 }}>{notice}</div>}
+      {records.some(record => record.canPlay) && state.status?.mp4Export !== true && (
+        <div style={{ color: T.text3, fontSize: 12, marginTop: 9 }}>MP4 export is unavailable until the bundled FFmpeg binary is installed and validated for this platform.</div>
+      )}
+    </>
+  )
+
+  if (runId) {
+    return (
+      <section aria-label={heading} style={{ border: `1px solid ${T.border}`, borderRadius: 10, padding: 14, margin: '0 0 16px', background: T.surface1 }}>
+        <h2 style={{ fontSize: 16, color: T.text1, margin: '0 0 3px' }}>{heading}</h2>
+        {content}
+      </section>
+    )
+  }
+
+  return (
+    <details style={{ border: `1px solid ${T.border}`, borderRadius: 10, padding: '0 14px', margin: '0 0 16px', background: T.surface1 }}>
+      <summary style={{ cursor: 'pointer', padding: '13px 0', color: T.text1, fontWeight: 650 }}>{heading}</summary>
+      <div style={{ paddingBottom: 14 }}>{content}</div>
+    </details>
+  )
+}
+
+function useLocalRecordingIndex(bridge, scope) {
+  const [snapshot, setSnapshot] = useState({ scope: null, records: [], status: null, loading: false, error: '' })
+
+  const refresh = useCallback(async () => {
+    if (!bridge) return
+    setSnapshot(current => ({
+      scope,
+      records: current.scope === scope ? current.records : [],
+      status: current.scope === scope ? current.status : null,
+      loading: true,
+      error: '',
+    }))
+    try {
+      const statusResult = await bridge.request({ op: 'status', scope })
+      if (scope !== activeAccountScope()) return
+      if (!statusResult?.ok) throw new Error(statusResult?.code || 'recording_operation_failed')
+      const result = await bridge.request({ op: 'list', scope })
+      if (scope !== activeAccountScope()) return
+      if (!result?.ok) throw new Error(result?.code || 'recording_operation_failed')
+      setSnapshot({ scope, records: Array.isArray(result.value) ? result.value : [], status: statusResult.value, loading: false, error: '' })
+    } catch (requestError) {
+      if (scope === activeAccountScope()) {
+        setSnapshot(current => ({
+          scope,
+          records: current.scope === scope ? current.records : [],
+          status: current.scope === scope ? current.status : null,
+          loading: false,
+          error: readableError(requestError?.message || requestError?.code),
+        }))
+      }
+    }
+  }, [bridge, scope])
+
+  useEffect(() => { void refresh() }, [refresh])
+  if (snapshot.scope !== scope) return { scope, records: [], status: null, loading: true, error: '', refresh }
+  return { ...snapshot, refresh }
+}
+
+export { formatBytes as formatRecordingBytes, formatDuration as formatRecordingDuration }

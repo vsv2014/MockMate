@@ -10,6 +10,10 @@ function subscribe(channel, callback, withPayload = true) {
 contextBridge.exposeInMainWorld('electronAPI', {
   isElectron: true,
   sessionStore: { request: payload => ipcRenderer.invoke('session-store', payload) },
+  recordings: {
+    request: payload => ipcRenderer.invoke('recordings', payload),
+    onExportProgress: callback => subscribe('recording-export-progress', callback),
+  },
   platform: process.platform,
   getAudioSources: () => ipcRenderer.invoke('get-audio-sources'),
   getWindowSize: () => ipcRenderer.sendSync('get-window-size'),

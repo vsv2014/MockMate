@@ -1,0 +1,74 @@
+const fs = require('node:fs')
+const { Readable } = require('node:stream')
+
+const notFound = () => new Response('Not found', { status: 404, headers: { 'Cache-Control': 'no-store' } })
+
+function parseRange(header, byteLength) {
+  if (!header) return { start: 0, end: byteLength - 1, status: 200 }
+  if (typeof header !== 'string' || header.includes(',')) return null
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim())
+  if (!match || (!match[1] && !match[2]) || byteLength <= 0) return null
+  let start
+  let end
+  if (!match[1]) {
+    const suffix = Number(match[2])
+    if (!Number.isSafeInteger(suffix) || suffix <= 0) return null
+    start = Math.max(0, byteLength - suffix)
+    end = byteLength - 1
+  } else {
+    start = Number(match[1])
+    end = match[2] ? Number(match[2]) : byteLength - 1
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= byteLength || start > end) return null
+    end = Math.min(end, byteLength - 1)
+  }
+  return { start, end, status: 206 }
+}
+
+function createRecordingProtocolHandler({ store, capabilities, now = Date.now } = {}) {
+  if (!store || !(capabilities instanceof Map)) throw new Error('recording_protocol_configuration_invalid')
+  return async function handleRecordingRequest(request) {
+    try {
+      if (!['GET', 'HEAD'].includes(request.method)) return new Response('Method not allowed', { status: 405 })
+      const url = new URL(request.url)
+      const parts = url.pathname.split('/').filter(Boolean)
+      const id = parts[0]
+      const token = url.searchParams.get('cap')
+      const capability = token ? capabilities.get(token) : null
+      if (url.hostname !== 'local' || parts.length !== 2 || parts[1] !== 'source'
+        || !capability || capability.id !== id || capability.expiresAt <= now()) return notFound()
+
+      const media = await store.sourceFile({ scope: capability.scope, id })
+      if (media.status === 'recording' || media.byteLength <= 0) return notFound()
+      const range = parseRange(request.headers.get('range'), media.byteLength)
+      if (!range) {
+        return new Response(null, {
+          status: 416,
+          headers: {
+            'Content-Range': `bytes */${media.byteLength}`,
+            'Accept-Ranges': 'bytes',
+            'Cache-Control': 'no-store',
+          },
+        })
+      }
+
+      const length = range.end - range.start + 1
+      const headers = {
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'no-store',
+        'Content-Length': String(length),
+        'Content-Type': 'video/webm',
+        'Cross-Origin-Resource-Policy': 'cross-origin',
+        'Access-Control-Allow-Origin': '*',
+        'X-Content-Type-Options': 'nosniff',
+        ...(range.status === 206 ? { 'Content-Range': `bytes ${range.start}-${range.end}/${media.byteLength}` } : {}),
+      }
+      if (request.method === 'HEAD') return new Response(null, { status: range.status, headers })
+      const stream = fs.createReadStream(media.path, { start: range.start, end: range.end })
+      return new Response(Readable.toWeb(stream), { status: range.status, headers })
+    } catch {
+      return notFound()
+    }
+  }
+}
+
+module.exports = { createRecordingProtocolHandler, parseRange }

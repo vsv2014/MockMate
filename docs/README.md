@@ -1,6 +1,6 @@
 # MockMate documentation
 
-**Current source baseline:** after PR #185 (December 15, 2026). **Published installer:** v1.7.0 unsigned Windows preview (December 3). Read [release information](RELEASE.md) and [validation status](evidence/VALIDATION_STATUS.md) before making availability or readiness claims. Dated reviews preserve original status and do not supersede current guides.
+**Main baseline:** after merged PR #185 (December 15, 2026). The current open PR #188 branch adds Windows-first local recording source; it is unmerged and not in the published installer. **Published installer:** v1.7.0 unsigned Windows preview (December 3). Read [release information](RELEASE.md) and [validation status](evidence/VALIDATION_STATUS.md) before making availability or readiness claims. Dated reviews preserve original status and do not supersede current guides.
 
 ## Start here
 
@@ -20,6 +20,7 @@
 | Live device and recovery acceptance | [60-minute acceptance](LIVE_60_MIN_ACCEPTANCE.md) · [Interruption scenarios](INTERRUPTION_MATRIX.md) · [Screen-share verification](STEALTH_BROWSER_MATRIX.md) · [Dry-run evidence template](evidence/LIVE_DRY_RUN_TEMPLATE.md) |
 | Deployment and security | [Hosted backend](DEPLOY_BACKEND.md) · [Secret rotation](SECRET_ROTATION.md) · [Security policy](../SECURITY.md) |
 | Licensing, provenance, and public boundary | [Public core/commercial boundary](PUBLIC_CORE_COMMERCIAL_BOUNDARY.md) · [Dependency provenance](DEPENDENCY_PROVENANCE.md) · [MIT license](../LICENSE) |
+| Local session recording | Source-only, Windows-first; not in the published v1.7.0 installer. No cloud upload or application-level encryption at rest; consent is a start gate, not a persisted receipt. [Privacy, storage boundary, Windows validation and FFmpeg licensing gate](LOCAL_SESSION_RECORDING.md) |
 | Diagnostics and evaluation | [Diagnostics and log export](DIAGNOSTICS.md) · [Session metrics](SESSION_METRICS.md) · [Evaluation protocol](EVALS.md) · [Harness](../evals/README.md) · [Models](../evals/models/README.md) · [Voice](../evals/voice/README.md) · [Promptfoo](../evals/promptfoo/README.md) · [Rubric](../evals/rubric.md) |
 | Desktop UI and data | [Readable UI](READABLE_DESKTOP_UI.md) · [SQLite storage](DESKTOP_SQLITE_PILOT.md) |
 | Connectors and professional evidence | [Native account connection and sync](TRACK_B_CONNECTED_ACCOUNTS_OAUTH.md) · [ARCH design and acceptance](PROFESSIONAL_MODEL.md) |

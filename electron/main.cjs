@@ -1,9 +1,13 @@
 // Electron main — overlay window with setContentProtection(true):
 //   Windows → WDA_EXCLUDEFROMCAPTURE,  macOS → NSWindowSharingNone
 //   (Linux has no equivalent — overlay IS visible in screen share there.)
-const { app, BrowserWindow, ipcMain, screen, desktopCapturer, globalShortcut, Notification, shell, dialog, safeStorage, powerMonitor, utilityProcess } = require('electron')
+const { app, BrowserWindow, ipcMain, screen, desktopCapturer, globalShortcut, Notification, shell, dialog, safeStorage, powerMonitor, utilityProcess, session, protocol } = require('electron')
 const path = require('path')
 const fs = require('fs')
+const { RecordingStore } = require('./recording-store.cjs')
+const { RecordingController } = require('./recording-controller.cjs')
+const { exportRecordingToMp4, probeFfmpegEncoders } = require('./recording-export.cjs')
+const { createRecordingProtocolHandler } = require('./recording-protocol.cjs')
 const crypto = require('crypto')
 const jwt = require('jsonwebtoken')
 const { createConnectorGateway } = require('./connector-gateway.cjs')
@@ -37,6 +41,23 @@ let quitDrainStarted = false
 let mainWindow, setupWindow, apiServer, backendServer
 let diagnostics = null
 let sessionStoreBridge = null
+let recordingStore = null
+let recordingController = null
+let recordingFfmpegPath = null
+let recordingMp4ExportSupported = false
+let recordingProtocolRegistered = false
+const recordingPlaybackCapabilities = new Map()
+
+// The media URL is an opaque, short-lived capability served only through the
+// trusted app scheme. Renderer code never receives a userData file path.
+try {
+  protocol.registerSchemesAsPrivileged([{
+    scheme: 'mockmate-recording',
+    privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true },
+  }])
+} catch (error) {
+  console.warn('[recording] custom media scheme registration failed:', error?.message || error)
+}
 function diag(component, event, fields = {}, level = 'info') {
   try { diagnostics?.event(component, event, fields, level) } catch {}
 }
@@ -506,7 +527,10 @@ function createMainWindow() {
       clearScreenCaptureSession(captureOwnerWindow)
     }
   })
-  mainWindow.webContents.on('render-process-gone', () => clearScreenCaptureSession(captureOwnerWindow))
+  mainWindow.webContents.on('render-process-gone', () => {
+    clearScreenCaptureSession(captureOwnerWindow)
+    void recordingController?.close()
+  })
   mainWindow.on('show', syncScreenCaptureShortcuts)
   mainWindow.on('hide', syncScreenCaptureShortcuts)
   mainWindow.on('minimize', syncScreenCaptureShortcuts)
@@ -941,6 +965,8 @@ if (!gotTheLock) {
       nodeVersion: process.versions.node,
       v8Version: process.versions.v8,
     })
+    initializeDesktopRecorder()
+    registerRecordingProtocol()
     loadEnv()
     // managedApiBase is empty by default, so normal desktop installs use the local account service.
     // Only an explicit hosted API base skips this local process; DB credentials never ship on client.
@@ -995,10 +1021,10 @@ if (!gotTheLock) {
 }
 
 app.on('before-quit', e => {
-  if (quitDrainStarted || (!diagnostics && !sessionStoreBridge)) return
+  if (quitDrainStarted || (!diagnostics && !sessionStoreBridge && !recordingController)) return
   e.preventDefault()
   quitDrainStarted = true
-  Promise.allSettled([diagnostics?.close(), sessionStoreBridge?.close()])
+  Promise.allSettled([diagnostics?.close(), sessionStoreBridge?.close(), recordingController?.close()])
     .catch(err => console.warn('[diagnostics] final drain failed:', err?.message || err))
     .finally(() => app.quit())
 })
@@ -1047,6 +1073,104 @@ ipcMain.handle('get-meeting-context', () => meetingContext)
 
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit() })
 
+function ensureRecordingStore() {
+  if (!recordingStore) recordingStore = new RecordingStore(path.join(app.getPath('userData'), 'recordings'))
+  return recordingStore
+}
+
+function resolveBundledFfmpegPath() {
+  let packageEntry
+  try { packageEntry = require.resolve('ffmpeg-static') } catch { return null }
+  if (typeof packageEntry !== 'string' || !packageEntry) return null
+  let candidate = path.join(path.dirname(packageEntry), `ffmpeg${process.platform === 'win32' ? '.exe' : ''}`)
+  if (app.isPackaged) {
+    const appPath = app.getAppPath()
+    const relative = path.relative(appPath, candidate)
+    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null
+    const unpacked = path.join(`${appPath}.unpacked`, relative)
+    return fs.existsSync(unpacked) ? unpacked : null
+  }
+  return fs.existsSync(candidate) ? candidate : null
+}
+
+function issueRecordingPlaybackUrl({ scope, id }) {
+  const now = Date.now()
+  for (const [token, capability] of recordingPlaybackCapabilities) {
+    if (capability.expiresAt <= now) recordingPlaybackCapabilities.delete(token)
+  }
+  if (recordingPlaybackCapabilities.size > 2000) recordingPlaybackCapabilities.clear()
+  const token = crypto.randomBytes(32).toString('base64url')
+  recordingPlaybackCapabilities.set(token, { scope, id, expiresAt: now + 60 * 60 * 1000 })
+  return `mockmate-recording://local/${encodeURIComponent(id)}/source?cap=${token}`
+}
+
+function registerRecordingProtocol() {
+  if (recordingProtocolRegistered) return
+  recordingProtocolRegistered = true
+  protocol.handle('mockmate-recording', createRecordingProtocolHandler({
+    store: ensureRecordingStore(),
+    capabilities: recordingPlaybackCapabilities,
+  }))
+}
+
+async function exportRecordingFromDialog({ scope, id, media }) {
+  if (!recordingMp4ExportSupported || !recordingFfmpegPath) throw Object.assign(new Error('ffmpeg_unavailable'), { code: 'ffmpeg_unavailable' })
+  if (!mainWindow || mainWindow.isDestroyed()) throw Object.assign(new Error('recording_export_unavailable'), { code: 'recording_export_unavailable' })
+  const { manifest } = await ensureRecordingStore().readManifest(scope, id)
+  const timeTag = String(manifest.startedAt || new Date().toISOString()).replace(/[:.]/g, '-').replace(/[^0-9TZ-]/g, '')
+  const defaultPath = path.join(app.getPath('videos'), `MockMate-Interview-${timeTag}.mp4`)
+  const selected = await dialog.showSaveDialog(mainWindow, {
+    title: 'Export local recording as MP4',
+    buttonLabel: 'Export MP4',
+    defaultPath,
+    filters: [{ name: 'MP4 video', extensions: ['mp4'] }],
+  })
+  if (selected.canceled || !selected.filePath) return { cancelled: true }
+  const ended = Date.parse(manifest.endedAt)
+  const started = Date.parse(manifest.startedAt)
+  const durationMs = Number.isFinite(ended) && Number.isFinite(started) ? Math.max(0, ended - started) : null
+  const result = await exportRecordingToMp4({
+    sourcePath: media.path,
+    destination: selected.filePath,
+    ffmpegPath: recordingFfmpegPath,
+    durationMs,
+    onProgress: progress => {
+      try { mainWindow?.webContents?.send('recording-export-progress', { id, progress }) } catch {}
+    },
+  })
+  return { ...result, fileName: path.basename(selected.filePath) }
+}
+
+function initializeDesktopRecorder() {
+  if (recordingController) return recordingController
+  const store = ensureRecordingStore()
+  recordingFfmpegPath = resolveBundledFfmpegPath()
+  recordingMp4ExportSupported = process.platform === 'win32'
+    && Boolean(recordingFfmpegPath && probeFfmpegEncoders(recordingFfmpegPath))
+  recordingController = new RecordingController({
+    platform: process.platform,
+    store,
+    getMainWindow: () => mainWindow,
+    mp4ExportSupported: recordingMp4ExportSupported,
+    enumerateSources: async () => {
+      if (process.platform !== 'win32') return []
+      return desktopCapturer.getSources({
+        types: ['screen', 'window'],
+        thumbnailSize: { width: 320, height: 180 },
+        fetchWindowIcons: false,
+      })
+    },
+    issuePlaybackUrl: issueRecordingPlaybackUrl,
+    exportRecording: exportRecordingFromDialog,
+  })
+  if (process.platform === 'win32') {
+    session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+      void recordingController?.handleDisplayMediaRequest(request, callback)
+    })
+  }
+  return recordingController
+}
+
 ipcMain.handle('get-audio-sources', async () => {
   // Linux/Wayland can't capture desktop/loopback audio and the screencast portal
   // stalls — the microphone is the only usable source, so skip desktopCapturer entirely.
@@ -1073,6 +1197,25 @@ ipcMain.handle('set-content-protection', (_e, on) => {
 // implementation — focused-window-first policy + both window ids in the reply —
 // lives in bootstrap.cjs.
 ipcMain.on('get-userdata-path', e => { e.returnValue = app.getPath('userData') })
+
+function authorizedRecordingScope(scope) {
+  if (scope === 'guest') return true
+  try {
+    const token = readAuthToken()
+    const sub = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).sub
+    return typeof sub === 'string' && sub !== '' && scope === sub
+  } catch { return false }
+}
+
+ipcMain.handle('recordings', async (event, payload = {}) => {
+  if (event.sender !== mainWindow?.webContents || event.senderFrame !== mainWindow?.webContents.mainFrame) {
+    return { ok: false, code: 'untrusted_sender' }
+  }
+  const scope = String(payload.scope || '')
+  if (!authorizedRecordingScope(scope)) return { ok: false, code: 'scope_not_authorized' }
+  try { return await initializeDesktopRecorder().handle(event, { ...payload, scope }) }
+  catch (error) { return { ok: false, code: error?.code || 'recording_operation_failed' } }
+})
 
 // ── Duo co-pilot window (Phase 3) ───────────────────────────────────────────
 // A small, always-on-top, CONTENT-PROTECTED window that shows the candidate's private AI hints

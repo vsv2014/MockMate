@@ -132,6 +132,8 @@ jobs:
       - run: npm run verify:auth-config
       - run: npm run verify:express5
       - run: npm ci
+      - name: Verify installed Windows FFmpeg version, codecs, license sidecar and digest
+        run: node scripts/verify-recording-ffmpeg.mjs
       - run: npm --prefix backend ci
       - name: Install Electron runtime for Node/Electron SDK compatibility check
         run: node node_modules/electron/install.js
@@ -148,6 +150,8 @@ jobs:
         run: npx electron-builder --win --publish never --config.win.forceCodeSigning=false
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
+      - name: Verify FFmpeg inside packaged Windows app
+        run: node scripts/verify-recording-ffmpeg.mjs release/win-unpacked/resources/app.asar.unpacked/node_modules/ffmpeg-static/ffmpeg.exe
       - run: npm run verify:public-boundary -- --asar release/win-unpacked/resources/app.asar
       - name: Smoke packaged Windows runtime
         shell: pwsh
@@ -197,6 +201,14 @@ jobs:
             }
           }
           $manifest | ConvertTo-Json -Depth 6 | Set-Content release/validation-baseline.json
+          @"
+          MOCKMATE WINDOWS DESKTOP CI VALIDATION — NOT A PUBLIC RELEASE
+          Source commit: $env:GITHUB_SHA
+          This is a short-lived unsigned CI installer; use an isolated test profile and verify its checksum.
+          It may include provisional ffmpeg-static. Do not redistribute while the FFmpeg distribution review and Windows acceptance gates are pending.
+          If local recording is present in this source revision, it has no media-upload path, recordings are not encrypted at rest by MockMate, and no participant notification is sent. Obtain everyone's agreement before any test recording.
+          CI does not certify physical Windows capture, audio devices, codecs, meeting share-preview, signing, or production readiness.
+          "@ | Set-Content release/VALIDATION-NOTICE.txt -Encoding utf8
           Get-Content release/validation-baseline.json
       - uses: actions/upload-artifact@v4
         with:

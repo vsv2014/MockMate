@@ -17,6 +17,7 @@ import { getAutoSkip, getAnswerStyle, setAnswerStyle as persistAnswerStyle } fro
 import { retrieveContext, warmDocs, getSelectedDocIds, getKitSelectedDocIds, canReuseSpeculativeRag } from './lib/docs'
 import { buildInterviewConfig } from './lib/interviewConfig'
 import { OverlayPanel } from './components/OverlayPanel.jsx'
+import { LocalRecordingControls, formatDuration as formatRecordingDuration } from './components/LocalRecordingControls.jsx'
 import { ScreenAnalysisPanel } from './components/ScreenAnalysisPanel.jsx'
 import { CodeBlock } from './components/CodeBlock.jsx'
 import ApiKeysPanel from './ApiKeys'
@@ -232,6 +233,8 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
   const diarizationLockedRef = useRef(false)
   const degradedRef = useRef(false)
   const startedAt = useRef(performance.now())
+  const [localRecordingState, setLocalRecordingState] = useState({ status: 'idle', elapsedSeconds: 0, summary: null, active: false })
+  const localRecordingControlRef = useRef(null)
   const streamTimer = useRef(null)
   const latestQuestionRef = useRef(null)
   const latestAnswerRef = useRef(null)
@@ -1629,6 +1632,11 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
 
   async function endSession() {
     if (!sessionActiveRef.current) return
+    const localRecorder = localRecordingControlRef.current
+    if (localRecorder?.isRecording?.()) {
+      const stopped = await localRecorder.stop()
+      if (!stopped?.ok) return
+    }
     try { metricsRef.current?.end({ tokens: usage.tokens, cost: usage.cost }) } catch {}
     metricsRef.current = null
     sessionActiveRef.current = false
@@ -1721,10 +1729,17 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
   const isLinuxLive = typeof window !== 'undefined' && window.electronAPI?.platform === 'linux'
   const statusColor = switchingAudio ? overlayTheme.warn : audio.active ? overlayTheme.success : audio.reconnecting ? overlayTheme.warn : overlayTheme.text2
   const statusLabel = switchingAudio ? 'Switching…' : audio.active ? 'Listening' : audio.reconnecting ? 'Reconnecting' : 'Paused'
+  const localRecordingActive = ['recording', 'stopping'].includes(localRecordingState.status)
+    || (localRecordingState.status === 'error' && localRecordingState.active === true)
   const titleExtra = (
     <div style={{ display: 'flex', gap: '2px 8px', flexWrap: 'wrap', alignItems: 'center' }}>
       <span role="status" style={{ fontWeight: 700, color: statusColor }}>{statusLabel}</span>
       <LiveElapsedTime startedAt={startedAt.current} />
+      {localRecordingActive && <span role="status" aria-label={localRecordingState.status === 'error' ? 'Local recording needs finalization retry' : 'Local session recording active; no participant notification is sent'}
+        title="MockMate does not send a recording notification to participants"
+        style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontWeight: 800, color: '#f87171' }}>
+        <span aria-hidden="true">●</span> {localRecordingState.status === 'error' ? 'SAVE RETRY' : localRecordingState.status === 'stopping' ? 'SAVING' : `REC ${formatRecordingDuration(localRecordingState.elapsedSeconds)}`}
+      </span>}
     </div>
   )
 
@@ -1734,6 +1749,23 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
         <button type="button" onClick={switchAudioSource} disabled={switchingAudio}
           aria-label={liveSourceId === 'microphone' ? 'Switch from microphone to system audio' : 'Switch from system audio to microphone'}>
           {liveSourceId === 'microphone' ? 'Mic' : 'System audio'}
+        </button>
+      )}
+      {inElectronLive && (
+        <button type="button"
+          onClick={() => {
+            if (localRecordingActive) void localRecordingControlRef.current?.stop?.()
+            else localRecordingControlRef.current?.togglePanel?.()
+          }}
+          disabled={localRecordingState.status === 'starting' || localRecordingState.status === 'stopping'}
+          aria-label={localRecordingState.status === 'error' && localRecordingState.active
+            ? 'Retry saving local session recording'
+            : localRecordingActive ? 'Stop and save local session recording' : 'Open local session recorder'}
+          title={localRecordingState.status === 'error' && localRecordingState.active
+            ? 'Retry finalizing the local recording'
+            : localRecordingActive ? 'Stop and save local recording' : 'Record locally only after everyone has agreed; MockMate sends no participant notification'}
+          style={{ color: localRecordingActive ? '#fecaca' : undefined }}>
+          {localRecordingState.status === 'error' && localRecordingState.active ? '↻ Retry save' : localRecordingActive ? '■ Stop recording' : 'Record'}
         </button>
       )}
       {inElectronLive && (
@@ -1788,7 +1820,14 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
   }
 
   return (
-    <OverlayPanel panelSize={panelSize} stealth={stealth} minimized={minimized} onStealth={onStealth} actions={liveActions} options={liveOptions} confirmClose
+    <>
+    <LocalRecordingControls
+      runId={sessionIdRef.current}
+      controlRef={localRecordingControlRef}
+      onRecordingState={setLocalRecordingState}
+      minimized={minimized}
+    />
+    <OverlayPanel panelSize={panelSize} stealth={stealth} minimized={minimized} recordingIndicator={localRecordingActive} onStealth={onStealth} actions={liveActions} options={liveOptions} confirmClose
       onMinimize={onMinimize} onResize={onResize} onDrag={onDrag}
       opacity={opacity} onOpacity={onOpacity}
       clickThrough={clickThrough} onClickThrough={onClickThrough}
@@ -2194,6 +2233,7 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
 
       </div>
     </OverlayPanel>
+    </>
   )
 }
 
