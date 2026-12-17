@@ -62,6 +62,13 @@ jobs:
         with:
           node-version: 24.21.0
           cache: npm
+      - name: Require reviewed FFmpeg license before public distribution
+        env:
+          MOCKMATE_FFMPEG_DISTRIBUTION_APPROVED: ${{ vars.MOCKMATE_FFMPEG_DISTRIBUTION_APPROVED }}
+          MOCKMATE_FFMPEG_LICENSE_REVIEW_REFERENCE: ${{ vars.MOCKMATE_FFMPEG_LICENSE_REVIEW_REFERENCE }}
+          MOCKMATE_LOCAL_RECORDING_WINDOWS_ACCEPTED: ${{ vars.MOCKMATE_LOCAL_RECORDING_WINDOWS_ACCEPTED }}
+          MOCKMATE_LOCAL_RECORDING_VALIDATION_REFERENCE: ${{ vars.MOCKMATE_LOCAL_RECORDING_VALIDATION_REFERENCE }}
+        run: node scripts/require-ffmpeg-release-approval.mjs
       - run: npm run verify:platform
       - run: npm run verify:react19
       - run: npm run verify:vitest5
@@ -69,6 +76,8 @@ jobs:
       - run: npm run verify:auth-config
       - run: npm run verify:express5
       - run: npm ci
+      - name: Verify installed Windows FFmpeg version, codecs, license sidecar and digest
+        run: node scripts/verify-recording-ffmpeg.mjs
       - run: npm --prefix backend ci
       - name: Require zero production dependency advisories
         shell: bash
@@ -95,6 +104,8 @@ jobs:
         run: npx electron-builder --win --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
+      - name: Verify FFmpeg inside packaged Windows app
+        run: node scripts/verify-recording-ffmpeg.mjs release/win-unpacked/resources/app.asar.unpacked/node_modules/ffmpeg-static/ffmpeg.exe
       # Diagnostics run before the gate. If the assertion below fails, the
       # packaged app-update.yml is already in the job log, because release/
       # disappears with the runner as soon as the job ends.
@@ -199,6 +210,8 @@ jobs:
           - Signed production workflow and signing requirements remain unchanged.
           - Back up your local data before installation. Uninstalling MockMate can delete app data.
           - CI verifies code, API, packaged Windows startup and React renderer, NOT real audio devices, share-preview privacy or hosted billing.
+          - MockMate does not send a recording notification to participants; platform or OS indicators may vary. Record only after everyone has been told and agreed.
+          - The local recorder has no media-upload path; MockMate does not encrypt recordings at rest. Exported MP4 files are not removed when the app-managed source is deleted.
           - Verify the EXE SHA256 hash with the included SHA256SUMS.txt.
 
           Scope and known gates: https://github.com/vsv2014/MockMate/blob/main/docs/RELEASE_NOTES_v1.6.0.md

@@ -1,6 +1,9 @@
 import * as SecureStore from 'expo-secure-store'
+import { CompanionSessionStore, stopAndClearCompanion, type CompanionCleanupResult } from './domain/companionSession'
 
 const TOKEN_KEY = 'mockmate.auth.token'
+const OWNER_ID_KEY = 'mockmate.auth.owner-id'
+const companionSessionStore = new CompanionSessionStore(SecureStore)
 const configuredBase = (process.env.EXPO_PUBLIC_API_BASE || '').trim().replace(/\/$/, '')
 
 export type User = {
@@ -50,6 +53,28 @@ export type InterviewTurn = { say: string; kind?: 'question' | 'followup'; quest
 export type Hint = { fullAnswer?: string; sampleAnswer?: string; opener?: string; keyPoints?: string[]; skip?: boolean; confidence?: string }
 export type TranscriptTurn = { role: 'interviewer' | 'candidate' | 'assistant'; text: string; kind?: 'question' | 'followup' | 'answer'; ts?: number }
 export type TranscriptionResult = { transcript: string; duration: number; degraded?: boolean; fallback?: 'typed-input'; provider?: string }
+export type LiveCompanionHint = {
+  opener?: string
+  keyPoints?: string[]
+  watchOut?: string
+  fullAnswer?: string
+  confidence?: string
+  incomplete?: boolean
+}
+export type LiveCompanionSnapshot = {
+  questionId: string
+  question: string
+  status: 'waiting' | 'thinking' | 'ready' | 'failed'
+  hint: LiveCompanionHint | null
+  updatedAt: string
+}
+export type LiveCompanionState = {
+  status: 'waiting' | 'paired' | 'expired'
+  codeExpiresAt: string | null
+  expiresAt: string
+  snapshotRevision: number
+  snapshot: LiveCompanionSnapshot | null
+}
 
 export class ApiError extends Error {
   constructor(message: string, readonly status = 0) {
@@ -114,6 +139,9 @@ async function saveAuth(result: { token: string; user: User }) {
   } catch {
     throw new ApiError('Your account was accepted, but this device could not securely save the session. Sign in again after checking device storage/security settings.', 0)
   }
+  // Needed to recover and clear the account-scoped companion ID if the user
+  // signs out while the account endpoint is temporarily unreachable.
+  try { await SecureStore.setItemAsync(OWNER_ID_KEY, result.user.id) } catch { /* account() retries this after sign-in */ }
   return result.user
 }
 
@@ -142,8 +170,35 @@ export const api = {
     const user = await saveAuth({ token: result.token, user: result.user })
     return { verificationRequired: false, user }
   },
-  account: () => request<Account>('/auth/me', { auth: true }),
+  account: async () => {
+    const result = await request<Account>('/auth/me', { auth: true })
+    try { await SecureStore.setItemAsync(OWNER_ID_KEY, result.user.id) } catch { /* account remains available for this session */ }
+    return result
+  },
   sessions: () => request<{ sessions: SyncedSession[] }>('/sessions', { auth: true }),
+  storedCompanionId: async (ownerId: string) => {
+    try { return await companionSessionStore.load(ownerId) }
+    catch { throw new ApiError('Could not securely restore this phone companion. Check this device’s secure storage and retry.', 0) }
+  },
+  rememberCompanionId: async (ownerId: string, companionId: string) => {
+    try { await companionSessionStore.save(ownerId, companionId) }
+    catch { throw new ApiError('Could not securely save this phone companion on this device.', 0) }
+  },
+  forgetCompanionId: async (ownerId: string) => {
+    try { await companionSessionStore.clear(ownerId); return true }
+    catch { return false }
+  },
+  pairCompanion: (code: string) => request<{
+    companionId: string
+    status: 'paired'
+    snapshotRevision: number
+    snapshot: LiveCompanionSnapshot | null
+    expiresAt: string
+  }>('/companion/pair', { method: 'POST', auth: true, body: JSON.stringify({ code }) }),
+  companionState: (id: string, signal?: AbortSignal) => request<LiveCompanionState>(`/companion/${encodeURIComponent(id)}`, {
+    auth: true, signal, timeoutMs: 10_000,
+  }),
+  endCompanion: (id: string) => request<{ ok: boolean }>(`/companion/${encodeURIComponent(id)}`, { method: 'DELETE', auth: true }),
   createSession: (draft: { mode: string; company: string; role: string; objective: string; title: string; customInstructions: string; responseStyle: string; selectedDocumentIds: string[] }) =>
     request<{ session: SyncedSession }>('/sessions', { method: 'POST', auth: true, body: JSON.stringify({ ...draft, source: 'mobile' }) }),
   updateSession: (id: string, transcript: TranscriptTurn[]) => request<{ session: SyncedSession }>(`/sessions/${encodeURIComponent(id)}`, {
@@ -179,14 +234,41 @@ export const api = {
   },
   deleteAccount: async () => {
     const result = await request<{ ok: boolean }>('/me', { method: 'DELETE', auth: true })
-    // The server-side deletion is authoritative. A SecureStore cleanup failure must not
-    // turn a successful irreversible deletion into a misleading UI error.
+    // The server-side deletion is authoritative. SecureStore cleanup failures must
+    // not turn a successful irreversible deletion into a misleading UI error.
     try { await SecureStore.deleteItemAsync(TOKEN_KEY) } catch {}
+    try { await SecureStore.deleteItemAsync(OWNER_ID_KEY) } catch {}
     return result
   },
-  logout: async () => {
-    try { await request('/auth/logout', { method: 'POST', auth: true }) } finally {
-      try { await SecureStore.deleteItemAsync(TOKEN_KEY) } catch {}
+  logout: async (ownerId?: string, activeCompanionId?: string): Promise<CompanionCleanupResult> => {
+    let resolvedOwnerId = ownerId || ''
+    if (!resolvedOwnerId) {
+      try { resolvedOwnerId = (await SecureStore.getItemAsync(OWNER_ID_KEY)) || '' } catch {}
+    }
+
+    let companionId = activeCompanionId || ''
+    let companionLookupSucceeded = Boolean(resolvedOwnerId || companionId)
+    if (!companionId && resolvedOwnerId) {
+      try { companionId = await companionSessionStore.load(resolvedOwnerId) }
+      catch { companionLookupSucceeded = false }
+    }
+
+    const cleanup = await stopAndClearCompanion(
+      companionId,
+      id => request(`/companion/${encodeURIComponent(id)}`, { method: 'DELETE', auth: true }),
+      async () => {
+        if (!resolvedOwnerId) return false
+        try { await companionSessionStore.clear(resolvedOwnerId); return true }
+        catch { return false }
+      },
+    )
+
+    try { await request('/auth/logout', { method: 'POST', auth: true }) } catch { /* local sign-out proceeds offline */ }
+    try { await SecureStore.deleteItemAsync(TOKEN_KEY) } catch {}
+    try { await SecureStore.deleteItemAsync(OWNER_ID_KEY) } catch {}
+    return {
+      relayStopped: cleanup.relayStopped && companionLookupSucceeded,
+      companionIdCleared: cleanup.companionIdCleared,
     }
   },
 }

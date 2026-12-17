@@ -69,6 +69,16 @@ beforeEach(() => {
 })
 afterEach(() => vi.useRealTimers())
 
+describe('Phone Companion disclosure copy', () => {
+  it('states the hosted-account pairing and the exact relay/local-recording boundary before code creation', () => {
+    expect(liveSource).toContain('pair the phone signed in to the same hosted MockMate account')
+    expect(liveSource).toContain('relays only the current question and allowlisted hint text over HTTPS')
+    expect(liveSource).toContain('no raw audio, recording media, full transcript, résumé, profile, or screen capture')
+    expect(liveSource).toContain('Recording files stay on this computer and are not sent through the phone relay')
+    expect(liveSource).toContain('two-hour TTL is the safety net')
+  })
+})
+
 describe('Live generation terminal state', () => {
   it('coalesces a burst of SSE chunks and commits the entire answer before the next frame', async () => {
     const chunks = ['Start with the contract.', ...Array.from({ length: 20 }, (_, i) => ` Then verify check ${i + 1}.`)]

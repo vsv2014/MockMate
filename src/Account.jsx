@@ -45,7 +45,7 @@ export default function Account({ auth, onManageKeys }) {
 
   async function removeAccount() {
     if (isGuest || deleting) return
-    const typed = window.prompt('Delete your MockMate account and hosted data? This cannot be undone. Type DELETE to continue.')
+    const typed = window.prompt('Delete your MockMate account, hosted data, and this account’s app-managed local recordings on this device? This cannot be undone. MP4 exports saved elsewhere are not deleted. Type DELETE to continue.')
     if (typed !== 'DELETE') return
     setDeleting(true); setAccountMsg('')
     try {
@@ -124,7 +124,7 @@ export default function Account({ auth, onManageKeys }) {
       </button>
       {!isGuest && (
         <button onClick={removeAccount} disabled={deleting || signingOut} style={{ width: '100%', padding: '9px', background: 'transparent', border: `1px solid ${T.borderStrong}`, color: '#f87171', borderRadius: 8, fontSize: readableTextSize(11), cursor: deleting ? 'default' : 'pointer', opacity: deleting ? 0.6 : 1 }}>
-          {deleting ? 'Deleting account…' : 'Delete account and hosted data'}
+          {deleting ? 'Deleting account…' : 'Delete account and data'}
         </button>
       )}
       {accountMsg && <div role="alert" aria-live="assertive" style={{ fontSize: readableTextSize(11), color: '#f87171', textAlign: 'center' }}>{accountMsg}</div>}

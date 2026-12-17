@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
 const lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'))
-const expected = { concurrently: '10.0.5', 'wait-on': '9.5.1' }
+const expected = { concurrently: '10.1.0', 'wait-on': '9.5.1' }
 
 for (const [name, version] of Object.entries(expected)) {
   const spec = pkg.devDependencies?.[name]

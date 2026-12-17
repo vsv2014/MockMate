@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createSessionStoreBridge } from '../../electron/session-store-bridge.cjs'
-import { loadSessionsAsync, replaceSavedEvaluationAsync, saveSessionAsync } from '../history.js'
+import { loadSessionsAsync, getSessionAsync, replaceSavedEvaluationAsync, saveSessionAsync } from '../history.js'
+import { createRehearsal, advance, rehearsalReport, transcriptFor } from '../../shared/rehearsal/engine.js'
 import { activeAccountScope } from './accountScope.js'
 
 let request, local, scopes
@@ -56,6 +57,45 @@ describe('desktop SQLite adapter boundary', () => {
 
     await expect(pending).resolves.toBeNull()
     expect(request.mock.calls.map(([args]) => args.op)).not.toContain('save')
+  })
+
+  it('returns the authoritative committed rehearsal even if cancellation happens before the SQLite acknowledgement', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'mockmate-rehearsal-cancel-'))
+    const bridge = createSessionStoreBridge({
+      directory,
+      safeStorage: { isEncryptionAvailable: () => true, encryptString: value => Buffer.from(value) },
+    })
+    scopes.set('mm-active-account-scope','rehearsal-owner')
+    const scope = activeAccountScope()
+    const initial = createRehearsal('rehearsal_cancel_boundary','equipment-loans')
+    const next = advance(initial,'')
+    const args = (r,expected) => ({ runId:r.id, rehearsalExpectedRevision:expected, report:rehearsalReport(r),transcript:transcriptFor(r) })
+    const written = Promise.withResolvers(), ack = Promise.withResolvers()
+    let current = true, delayAck = false
+    request.mockImplementation(async payload => {
+      if (payload.op === 'status') return { enabled: true }
+      try {
+        const value = await bridge.request(payload)
+        if(delayAck && payload.op === 'save'){written.resolve();await ack.promise}
+        return { ok: true, value }
+      } catch (error) { return { ok: false, code: error.message } }
+    })
+    try {
+      expect(await saveSessionAsync(args(initial,null))).not.toBeNull()
+      delayAck=true
+      const pending=saveSessionAsync(args(next,0),{canCommit:()=>current})
+      await written.promise
+      current=false
+      expect((await bridge.request({op:'get',scope,runId:initial.id})).report.rehearsal).toEqual(next)
+      ack.resolve()
+      expect((await pending).report.rehearsal).toEqual(next)
+      expect((await getSessionAsync(initial.id)).report.rehearsal).toEqual(next)
+      expect(await bridge.request({op:'get',scope:'other-owner',runId:initial.id})).toBeNull()
+    } finally {
+      ack.resolve()
+      await bridge.close()
+      rmSync(directory,{recursive:true,force:true})
+    }
   })
 
   it('does not recreate a SQLite session deleted immediately before its evaluation write', async () => {

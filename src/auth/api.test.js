@@ -187,14 +187,14 @@ describe('N06: late requests from a prior account never replace the active sessi
 })
 
 describe('desktop account and credential persistence', () => {
-  async function desktop(base, { auth, connectors, sessionStore } = {}) {
+  async function desktop(base, { auth, connectors, sessionStore, recordings } = {}) {
     vi.stubEnv('VITE_API_BASE', base)
     const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
     restoreWindow = () => {
       if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
       else delete globalThis.window
     }
-    Object.defineProperty(globalThis, 'window', { configurable: true, value: { electronAPI: { auth, connectors, sessionStore } } })
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: { electronAPI: { auth, connectors, sessionStore, recordings } } })
     vi.resetModules()
     return import('./api.js')
   }
@@ -242,10 +242,11 @@ describe('desktop account and credential persistence', () => {
     expect(ss.has('mm-active-account-scope')).toBe(false)
   })
 
-  it('deletes a hosted account without calling the device-local connector gateway', async () => {
+  it('deletes a hosted account, including its device-local recordings, without calling the local connector gateway', async () => {
     const connectors = { request: vi.fn(async () => ({ ok: false, error: 'invalid signature' })) }
     const sessionStore = { request: vi.fn(async ({ op }) => op === 'status' ? { enabled: true } : { ok: true }) }
-    const api = await desktop('https://mockmate.test', { connectors, sessionStore })
+    const recordings = { request: vi.fn(async () => ({ ok: true, value: { deleted: true, count: 2 } })) }
+    const api = await desktop('https://mockmate.test', { connectors, sessionStore, recordings })
     await api.setToken('token-a')
     ss.set('mm-active-account-scope', 'account-a')
     ls.set('mm-docs::account-a', 'A')
@@ -253,6 +254,7 @@ describe('desktop account and credential persistence', () => {
 
     await expect(api.deleteAccount()).resolves.toBe(true)
     expect(connectors.request).not.toHaveBeenCalled()
+    expect(recordings.request).toHaveBeenCalledExactlyOnceWith({ op: 'account-delete-begin', scope: 'account-a' })
     expect(sessionStore.request).toHaveBeenLastCalledWith({ op: 'purge', scope: 'account-a' })
     expect(fetchMock).toHaveBeenCalledWith('https://mockmate.test/me', expect.objectContaining({
       method: 'DELETE',
@@ -260,6 +262,54 @@ describe('desktop account and credential persistence', () => {
     }))
     expect(ls.has('mm-docs::account-a')).toBe(false)
     expect(await api.getToken()).toBeNull()
+  })
+
+  it('stops account deletion when local recording cleanup fails and preserves the credential', async () => {
+    const recordings = { request: vi.fn(async () => ({ ok: false, code: 'recording_active' })) }
+    const api = await desktop('https://mockmate.test', { recordings })
+    await api.setToken('token-a')
+    ss.set('mm-active-account-scope', 'account-a')
+
+    await expect(api.deleteAccount()).rejects.toThrow('Stop the active local recording')
+    expect(recordings.request).toHaveBeenCalledWith({ op: 'account-delete-begin', scope: 'account-a' })
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(await api.getToken()).toBe('token-a')
+    expect(ss.get('mm-active-account-scope')).toBe('account-a')
+  })
+
+  it('releases the local account-deletion hold when the hosted deletion request fails', async () => {
+    const recordings = { request: vi.fn(async () => ({ ok: true, value: { deleted: true, count: 1 } })) }
+    const api = await desktop('https://mockmate.test', { recordings })
+    await api.setToken('token-a')
+    ss.set('mm-active-account-scope', 'account-a')
+    fetchMock.mockReturnValueOnce(jsonResponse(503, { error: 'temporarily unavailable' }))
+
+    await expect(api.deleteAccount()).rejects.toThrow('temporarily unavailable')
+    expect(recordings.request.mock.calls).toEqual([
+      [{ op: 'account-delete-begin', scope: 'account-a' }],
+      [{ op: 'account-delete-cancel', scope: 'account-a' }],
+    ])
+    expect(await api.getToken()).toBe('token-a')
+  })
+
+  it('does not continue cleanup after the local recording purge resolves for a previous account', async () => {
+    const started = Promise.withResolvers()
+    const reply = Promise.withResolvers()
+    const recordings = { request: vi.fn(() => { started.resolve(); return reply.promise }) }
+    const api = await desktop('https://mockmate.test', { recordings })
+    await api.setToken('token-a')
+    ss.set('mm-active-account-scope', 'account-a')
+    const deletion = api.deleteAccount()
+    await started.promise
+    await api.setToken('token-b')
+    ss.set('mm-active-account-scope', 'account-b')
+    reply.resolve({ ok: true, value: { deleted: true, count: 1 } })
+
+    await expect(deletion).rejects.toThrow('previous session')
+    expect(recordings.request).toHaveBeenCalledExactlyOnceWith({ op: 'account-delete-begin', scope: 'account-a' })
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(await api.getToken()).toBe('token-b')
+    expect(ss.get('mm-active-account-scope')).toBe('account-b')
   })
 
   it('requires the local connector purge to succeed before deleting the account', async () => {

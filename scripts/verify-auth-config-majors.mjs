@@ -8,7 +8,7 @@ const pkg = read('package.json')
 const lock = read('package-lock.json')
 const backendPkg = read('backend/package.json')
 const backendLock = read('backend/package-lock.json')
-const expected = { bcryptjs: '3.0.3', dotenv: '18.0.5' }
+const expected = { bcryptjs: '3.0.3', dotenv: '18.0.10' }
 
 for (const [name, version] of Object.entries(expected)) {
   for (const [label, manifest, lockfile] of [
@@ -25,4 +25,4 @@ for (const [name, version] of Object.entries(expected)) {
   if (/(alpha|beta|rc|nightly)/i.test(version)) throw new Error(`Prerelease ${name} is not allowed: ${version}`)
 }
 
-console.log('Auth/config dependency contract verified: bcryptjs 3.0.3, dotenv 18.0.5')
+console.log(`Auth/config dependency contract verified: bcryptjs ${expected.bcryptjs}, dotenv ${expected.dotenv}`)

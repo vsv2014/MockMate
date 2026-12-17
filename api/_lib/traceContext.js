@@ -2,6 +2,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { isEnabledEnvValue } from '../../shared/envFlags.js'
+import { REHEARSAL_JSON_ATTEMPTS_PER_STAGE, REHEARSAL_COMPARISON_ATTEMPTS } from '../../shared/rehearsal/attemptBudget.js'
 
 const context = new AsyncLocalStorage()
 const SAFE_ID = /^[a-zA-Z0-9_-]{1,96}$/
@@ -31,9 +32,11 @@ export function emitRequestDiagnostic(component, event, fields = {}, level = 'in
 }
 
 // Only authenticated server middleware can install this policy.
-export function withManagedTextRouting(aliases, callback, attemptLimit = MANAGED_TEXT_ATTEMPT_LIMIT) {
-  const limit = Number.isSafeInteger(attemptLimit) && attemptLimit >= 1 && attemptLimit <= 5 ? attemptLimit : MANAGED_TEXT_ATTEMPT_LIMIT
-  const managedText = { aliases, limit, remaining: limit }
+export function withManagedTextRouting(aliases, callback, attemptLimit = MANAGED_TEXT_ATTEMPT_LIMIT, jsonStageLimit) {
+  const rehearsal = jsonStageLimit === REHEARSAL_JSON_ATTEMPTS_PER_STAGE
+  const maxLimit = rehearsal ? REHEARSAL_COMPARISON_ATTEMPTS : 5
+  const limit = Number.isSafeInteger(attemptLimit) && attemptLimit >= 1 && attemptLimit <= maxLimit ? attemptLimit : MANAGED_TEXT_ATTEMPT_LIMIT
+  const managedText = { aliases, limit, remaining: limit, ...(rehearsal ? { jsonStageLimit } : {}) }
   return context.run({ ...currentRequestTrace(), managedText }, callback)
 }
 

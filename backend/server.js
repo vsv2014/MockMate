@@ -6,7 +6,7 @@ import fs from 'fs'
 import crypto from 'crypto'
 import express from 'express'
 import cors from 'cors'
-import rateLimit from 'express-rate-limit'
+import { rateLimit } from 'express-rate-limit'
 import { initStore, storeMode, storeReady, closeStore, store, currentPeriod } from './src/store.js'
 import authRoutes from './src/routes/auth.js'
 import meRoutes from './src/routes/me.js'
@@ -168,9 +168,14 @@ initStore()
     if (storeMode() === 'mongo') {
       const { default: sessionRoutes } = await import('./src/routes/sessions.js')
       const { default: documentRoutes } = await import('./src/routes/documents.js')
+      const { default: liveCompanionRoutes } = await import('./src/routes/liveCompanion.js')
+      const { LiveCompanion } = await import('./src/models/LiveCompanion.js')
       const { default: uploadRoutes } = await import('./src/routes/uploads.js')
       const { default: transcribeRoutes } = await import('./src/routes/transcribe.js')
+      // TTL cleanup is part of the privacy contract, not an optional index optimization.
+      await LiveCompanion.createIndexes()
       app.use('/sessions', sessionRoutes)
+      app.use('/companion', liveCompanionRoutes)
       app.use('/documents', documentRoutes)
       app.use('/documents/upload', uploadRoutes)
       app.use('/transcribe', transcribeRoutes)

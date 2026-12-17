@@ -1,8 +1,18 @@
 # MockMate release checklist
 
-Record the exact commit, workflow run, installer SHA-256, OS, device, and physical acceptance results. Check the applicable items on that packaged build before describing it as physically verified. The unsigned `v1.7.0` preview was published from `e411dcf`; later source changes, including PR #179, are not part of that artifact and require a new version/tag. [Validation status](evidence/VALIDATION_STATUS.md) · [GitHub Releases](https://github.com/vsv2014/MockMate/releases)
+Record the exact commit, workflow run, installer SHA-256, OS, device, and physical acceptance results. Check the applicable items on that packaged build before describing it as physically verified. The unsigned `v1.7.0` preview was published from `e411dcf`; subsequent source changes (including merged PR #185 and the current unmerged PR #188 branch) are not part of that artifact and require a new version/tag. [Validation status](evidence/VALIDATION_STATUS.md) · [GitHub Releases](https://github.com/vsv2014/MockMate/releases)
 
 Choose the signed Windows release, isolated Actions artifact, or an explicit public unsigned prerelease before running a workflow. Each path has its own trigger and artifact checks. [Release guide](RELEASE.md)
+
+## Local session recording gate (P0; currently blocked from public release)
+
+- [ ] Keep the feature marked source-only and absent from the v1.7.0 published metadata until this checklist is complete. Never imply that the local REC indicator notifies remote participants. The CI/test installer is not a public release; follow its notice and do not redistribute the provisional FFmpeg binary.
+- [ ] On the packaged Windows x64 candidate, verify source selection, 720p/30 and 1080p/30, opt-in webcam, loopback/microphone channels, stop/retry, crash recovery, playback, deletion and separation from transcript/session data.
+- [ ] Verify the UI says MockMate sends no recording notification and cannot verify participant consent, and cannot start until the local user confirms everyone was told, agreed, and recording is permitted. Confirm each new manifest retains only that user's assertion/time/version and never labels it proof. Obtain real participant agreement before acceptance testing.
+- [ ] Verify app-managed media, manifests and retention preferences are encrypted at rest with AES-256-GCM and distinct per-scope keys are wrapped by OS secure storage. Confirm recording fails closed if secure storage/key access is unavailable; exercise v1 plaintext migration and prior encrypted-schema key rotation, verify no old plaintext remains after successful migration, and prove one account cannot read another scope. Test recoverability limits if the OS-bound key is lost.
+- [ ] Verify 7/30/90-day and keep-until-deleted choices for new recordings, the 30-day default, and that preference changes do not rewrite existing records. Exercise startup/history/periodic cleanup, protected legacy records, explicit legacy adoption, current-account delete-all, per-recording deletion, and account-delete cleanup. Confirm bulk delete is blocked during active capture, account deletion stops/finalizes it before cleanup, in-flight exports/playback are cancelled, other scopes remain untouched, and external MP4 exports are not claimed as deleted.
+- [ ] Verify the packaged FFmpeg executable and license sidecar, record its version/digest/build configuration, and validate H.264/AAC plus real MP4 transcode/playback.
+- [ ] Complete physical Windows capture acceptance and FFmpeg license/source-compliance review for the exact artifact and archive both evidence records. Only then set all four approval/evidence repository variables required by the public release workflows. See [recording scope and gates](LOCAL_SESSION_RECORDING.md).
 
 ## 0. Clean checkout and automated checks
 

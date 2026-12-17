@@ -44,7 +44,7 @@ function createIsolatedUnsignedConfig(pkg, lock, version) {
   // re-derives a GitHub feed from GH_TOKEN/GITHUB_TOKEN or from repository
   // info, then writes resources/app-update.yml anyway. Only null makes
   // getPublishConfigs() return null, which is the single value that skips the
-  // file. Verified against app-builder-lib 26.17.0.
+  // file. Confirmed in app-builder-lib 26.18.0.
   preview.build.publish = null
 
   previewLock.version = version

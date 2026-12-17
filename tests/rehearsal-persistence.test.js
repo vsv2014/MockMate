@@ -1,10 +1,12 @@
 import { describe,it,expect } from 'vitest'
+import { getScenario } from '../shared/rehearsal/scenarios.js'
+import { evaluateRehearsal } from '../api/_lib/rehearsal.js'
 import { createRequire } from 'node:module'
 import { mkdtempSync,rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
-import { createRehearsal,advance,rehearsalReport,transcriptFor,saveDraft } from '../shared/rehearsal/engine.js'
+import { createRehearsal,advance,rehearsalReport,transcriptFor,saveDraft,checkpointRehearsal,acceptRehearsalStep } from '../shared/rehearsal/engine.js'
 const require=createRequire(import.meta.url)
 const {SessionStore}=require('../electron/session-store.cjs')
 const entry=(r,expected)=>({id:r.id,ts:Date.now(),mode:'solo',transcript:transcriptFor(r),report:rehearsalReport(r),rehearsalExpectedRevision:expected})
@@ -55,4 +57,36 @@ it('does not display a forged or damaged rehearsal score in History',()=>{
     expect(store.list('owner-a').sessions[0]).toMatchObject({score:null,verdict:'Rehearsal feedback unavailable'})
     expect(store.get('owner-a','rehearsal_corrupt').score).toBe(100) // preserve bytes for recovery
   }finally{store.close()}
+})
+
+it('recovers validated intermediate grade checkpoints across SQLite restarts without rerunning completed grades',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'mm-rehearsal-grades-')),path=join(dir,'sessions.sqlite'),key=randomBytes(32)
+  let store=new SessionStore(path,key)
+  try{
+    const r=advance(advance(advance(createRehearsal('rehearsal_checkpoint','equipment-loans'),''),'Initial answer'),'Revised answer')
+    const scenario=getScenario(r.scenarioId,r.rubricVersion)
+    const rows=(rubric,answer)=>rubric.map(x=>({id:x.id,score:3,quote:answer,comment:'Grade comment',action:'Add a race test',...(x.criticalRule?{criticalViolation:false}:{})}))
+    const before=checkpointRehearsal(r,rows(scenario.rubric,r.initial))
+    store.save('owner-a',entry(r,null))
+    store.save('owner-a',entry(before,r.revision))
+    store.close();store=new SessionStore(path,key)
+    const recovered=store.get('owner-a',r.id).report.rehearsal
+    expect(recovered).toEqual(before)
+    expect(store.get('owner-b',r.id)).toBeNull()
+    const calls=[]
+    const completeJSON=async opts=>{
+      const {scenario,answer}=JSON.parse(opts.messages[1].content)
+      calls.push({answer,changed:!!scenario.change})
+      return {rows:rows(scenario.rubric,answer)}
+    }
+    const after=acceptRehearsalStep(recovered,(await evaluateRehearsal({rehearsal:recovered,step:true,completeJSON})).rehearsal)
+    store.save('owner-a',entry(after,recovered.revision))
+    store.close();store=new SessionStore(path,key)
+    const second=store.get('owner-a',r.id).report.rehearsal
+    const final=acceptRehearsalStep(second,(await evaluateRehearsal({rehearsal:second,step:true,completeJSON})).rehearsal)
+    store.save('owner-a',entry(final,second.revision))
+    expect(store.get('owner-a',r.id).report.rehearsal.phase).toBe('complete')
+    expect(final.comparison.original.map(x=>x.before)).toEqual(before.grading.before)
+    expect(calls).toEqual([{answer:r.revised,changed:false},{answer:r.revised,changed:true}])
+  } finally {store.close();rmSync(dir,{recursive:true,force:true})}
 })

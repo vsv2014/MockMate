@@ -11,7 +11,7 @@ function assert(condition, message) {
   if (!condition) throw new Error(message)
 }
 
-const expected = '19.3.0'
+const expected = '19.3.1'
 assert(pkg.dependencies.react === expected, `react must be pinned to ${expected}`)
 assert(pkg.dependencies['react-dom'] === expected, `react-dom must be pinned to ${expected}`)
 assert(lock.packages?.['']?.dependencies?.react === expected, 'lockfile React spec must match package.json')
@@ -52,4 +52,4 @@ for (const file of walk(srcRoot)) {
   }
 }
 
-console.log('React 19 contract verified: pinned 19.3.0, modern createRoot entrypoint, no removed React 19 APIs in src/.')
+console.log(`React 19 contract verified: pinned ${expected}, modern createRoot entrypoint, no removed React 19 APIs in src/.`)

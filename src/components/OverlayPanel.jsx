@@ -42,7 +42,7 @@ export function IconBtn({ icon, title, onClick, active, danger, children, ...but
   )
 }
 
-export function OverlayPanel({ children, panelSize, stealth, minimized, onDrag, onResize, onStealth, onMinimize, onClose, title, extra, actions, options, opacity = 0.95, onOpacity, autoHeight, clickThrough, onClickThrough, confirmClose }) {
+export function OverlayPanel({ children, panelSize, stealth, minimized, recordingIndicator = false, onDrag, onResize, onStealth, onMinimize, onClose, title, extra, actions, options, opacity = 0.95, onOpacity, autoHeight, clickThrough, onClickThrough, confirmClose }) {
   const [confirming, setConfirming] = useState(false)
   const [clickThroughError, setClickThroughError] = useState('')
   const [showOptions, setShowOptions] = useState(false)
@@ -195,12 +195,12 @@ export function OverlayPanel({ children, panelSize, stealth, minimized, onDrag, 
         <button type="button" className="mm-overlay-badge" data-mm-hit="1"
           onMouseDown={startPillDrag}
           onClick={() => { if (!pillDragged.current) onMinimize?.() }}
-          aria-label="Expand MockMate"
-          title="MockMate — click to expand · drag to move"
+          aria-label={recordingIndicator ? 'Expand MockMate — local recording active; no participant notification is sent' : 'Expand MockMate'}
+          title={recordingIndicator ? 'MockMate recording is active; no recording notification is sent to participants · click to expand · drag to move' : 'MockMate — click to expand · drag to move'}
           style={{
             position: 'absolute', top: 8, left: 8, width: 56, height: 56, pointerEvents: 'all', cursor: 'grab',
             background: overlayTheme.surface2,
-            border: `2px solid ${overlayTheme.accent}`, borderRadius: 16,
+            border: `2px solid ${recordingIndicator ? '#ef4444' : overlayTheme.accent}`, borderRadius: 16,
             boxShadow: '0 4px 16px rgba(0,0,0,0.45)',
             display: 'grid', placeItems: 'center', padding: 0,
           }}>
@@ -208,6 +208,7 @@ export function OverlayPanel({ children, panelSize, stealth, minimized, onDrag, 
             style={{ borderRadius: 8, display: 'block', pointerEvents: 'none' }}
             onError={e => { e.currentTarget.style.display = 'none'; e.currentTarget.nextSibling && (e.currentTarget.nextSibling.style.display = 'grid') }} />
         <span style={{ display: 'none', placeItems: 'center', width: 30, height: 30, borderRadius: 8, background: 'rgba(0,0,0,0.35)', color: '#5eead4', fontWeight: 800, fontSize: readableTextSize(16), fontFamily: T.font, pointerEvents: 'none' }}>M</span>
+        {recordingIndicator && <span aria-label="Local recording active; MockMate sends no participant notification" style={{ position: 'absolute', right: -5, top: -5, width: 14, height: 14, borderRadius: 99, background: '#ef4444', border: '2px solid #0b1119', boxShadow: '0 0 9px rgba(239,68,68,.9)', pointerEvents: 'none' }} />}
       </button>
     </div>
   )

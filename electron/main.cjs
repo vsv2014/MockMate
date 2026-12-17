@@ -1,9 +1,14 @@
 // Electron main — overlay window with setContentProtection(true):
 //   Windows → WDA_EXCLUDEFROMCAPTURE,  macOS → NSWindowSharingNone
 //   (Linux has no equivalent — overlay IS visible in screen share there.)
-const { app, BrowserWindow, ipcMain, screen, desktopCapturer, globalShortcut, Notification, shell, dialog, safeStorage, powerMonitor, utilityProcess } = require('electron')
+const { app, BrowserWindow, ipcMain, screen, desktopCapturer, globalShortcut, Notification, shell, dialog, safeStorage, powerMonitor, utilityProcess, session, protocol } = require('electron')
 const path = require('path')
 const fs = require('fs')
+const { RecordingStore } = require('./recording-store.cjs')
+const { RecordingController } = require('./recording-controller.cjs')
+const { exportRecordingToMp4, probeFfmpegEncoders } = require('./recording-export.cjs')
+const { createRecordingProtocolHandler } = require('./recording-protocol.cjs')
+const { createRecordingAuthorizer, validIdentity } = require('./recording-authorization.cjs')
 const crypto = require('crypto')
 const jwt = require('jsonwebtoken')
 const { createConnectorGateway } = require('./connector-gateway.cjs')
@@ -37,6 +42,30 @@ let quitDrainStarted = false
 let mainWindow, setupWindow, apiServer, backendServer
 let diagnostics = null
 let sessionStoreBridge = null
+let recordingStore = null
+let recordingController = null
+let recordingFfmpegPath = null
+let recordingMp4ExportSupported = false
+let recordingProtocolRegistered = false
+let recordingRetentionTimer = null
+let recordingAuthRevision = 0
+let currentRecordingScope = null
+let recordingAuthorizer = null
+let recordingAuthTransition = null
+let recordingAuthMutation = Promise.resolve()
+const recordingPlaybackCapabilities = new Map()
+const RECORDING_PLAYBACK_CAPABILITY_TTL_MS = 60 * 60 * 1000
+
+// The media URL is an opaque, short-lived capability served only through the
+// trusted app scheme. Renderer code never receives a userData file path.
+try {
+  protocol.registerSchemesAsPrivileged([{
+    scheme: 'mockmate-recording',
+    privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true },
+  }])
+} catch (error) {
+  console.warn('[recording] custom media scheme registration failed:', error?.message || error)
+}
 function diag(component, event, fields = {}, level = 'info') {
   try { diagnostics?.event(component, event, fields, level) } catch {}
 }
@@ -506,7 +535,10 @@ function createMainWindow() {
       clearScreenCaptureSession(captureOwnerWindow)
     }
   })
-  mainWindow.webContents.on('render-process-gone', () => clearScreenCaptureSession(captureOwnerWindow))
+  mainWindow.webContents.on('render-process-gone', () => {
+    clearScreenCaptureSession(captureOwnerWindow)
+    void recordingController?.close()
+  })
   mainWindow.on('show', syncScreenCaptureShortcuts)
   mainWindow.on('hide', syncScreenCaptureShortcuts)
   mainWindow.on('minimize', syncScreenCaptureShortcuts)
@@ -941,6 +973,8 @@ if (!gotTheLock) {
       nodeVersion: process.versions.node,
       v8Version: process.versions.v8,
     })
+    initializeDesktopRecorder()
+    registerRecordingProtocol()
     loadEnv()
     // managedApiBase is empty by default, so normal desktop installs use the local account service.
     // Only an explicit hosted API base skips this local process; DB credentials never ship on client.
@@ -995,16 +1029,18 @@ if (!gotTheLock) {
 }
 
 app.on('before-quit', e => {
-  if (quitDrainStarted || (!diagnostics && !sessionStoreBridge)) return
+  if (quitDrainStarted || (!diagnostics && !sessionStoreBridge && !recordingController)) return
   e.preventDefault()
   quitDrainStarted = true
-  Promise.allSettled([diagnostics?.close(), sessionStoreBridge?.close()])
+  Promise.allSettled([diagnostics?.close(), sessionStoreBridge?.close(), recordingController?.close()])
     .catch(err => console.warn('[diagnostics] final drain failed:', err?.message || err))
     .finally(() => app.quit())
 })
 
 app.on('will-quit', () => {
   diag('app', 'will_quit')
+  clearInterval(recordingRetentionTimer)
+  recordingRetentionTimer = null
   try { diagnostics?.flush() } catch {}
   globalShortcut.unregisterAll()
   try { apiServer?.kill('SIGKILL') } catch {}
@@ -1047,6 +1083,163 @@ ipcMain.handle('get-meeting-context', () => meetingContext)
 
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit() })
 
+function ensureRecordingStore() {
+  if (!recordingStore) recordingStore = new RecordingStore(path.join(app.getPath('userData'), 'recordings'), { safeStorage })
+  return recordingStore
+}
+
+function resolveBundledFfmpegPath() {
+  let packageEntry
+  try { packageEntry = require.resolve('ffmpeg-static') } catch { return null }
+  if (typeof packageEntry !== 'string' || !packageEntry) return null
+  let candidate = path.join(path.dirname(packageEntry), `ffmpeg${process.platform === 'win32' ? '.exe' : ''}`)
+  if (app.isPackaged) {
+    const appPath = app.getAppPath()
+    const relative = path.relative(appPath, candidate)
+    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null
+    const unpacked = path.join(`${appPath}.unpacked`, relative)
+    return fs.existsSync(unpacked) ? unpacked : null
+  }
+  return fs.existsSync(candidate) ? candidate : null
+}
+
+function issueRecordingPlaybackUrl({ scope, id }) {
+  const issuedAt = Date.now()
+  for (const [token, capability] of recordingPlaybackCapabilities) {
+    if (capability.expiresAt <= issuedAt) revokePlaybackCapability(token, capability)
+  }
+  while (recordingPlaybackCapabilities.size >= 2000) {
+    const oldest = recordingPlaybackCapabilities.entries().next().value
+    if (!oldest) break
+    revokePlaybackCapability(oldest[0], oldest[1])
+  }
+  const token = crypto.randomBytes(32).toString('base64url')
+  const capability = {
+    scope,
+    id,
+    issuedAt,
+    expiresAt: issuedAt + RECORDING_PLAYBACK_CAPABILITY_TTL_MS,
+    streams: new Set(),
+    expiryTimer: null,
+  }
+  capability.expiryTimer = setTimeout(() => revokePlaybackCapability(token, capability), RECORDING_PLAYBACK_CAPABILITY_TTL_MS)
+  capability.expiryTimer.unref?.()
+  recordingPlaybackCapabilities.set(token, capability)
+  return `mockmate-recording://local/${encodeURIComponent(id)}/source?cap=${token}`
+}
+
+function registerRecordingProtocol() {
+  if (recordingProtocolRegistered) return
+  recordingProtocolRegistered = true
+  protocol.handle('mockmate-recording', createRecordingProtocolHandler({
+    store: ensureRecordingStore(),
+    capabilities: recordingPlaybackCapabilities,
+    authorizeScope: scope => getRecordingAuthorizer().authorize(scope),
+  }))
+}
+
+async function exportRecordingFromDialog({ scope, id, media, signal, assertAuthorized = async () => {} }) {
+  const cancelled = () => Object.assign(new Error('recording_operation_cancelled'), { code: 'recording_operation_cancelled' })
+  const assertActive = async () => {
+    if (signal?.aborted) throw cancelled()
+    await assertAuthorized()
+    if (signal?.aborted) throw cancelled()
+  }
+  const raceWithAbort = async operation => {
+    if (!signal) return operation
+    if (signal.aborted) throw cancelled()
+    let onAbort
+    const aborted = new Promise((_, reject) => {
+      onAbort = () => reject(cancelled())
+      signal.addEventListener('abort', onAbort, { once: true })
+    })
+    try { return await Promise.race([operation, aborted]) }
+    finally { signal.removeEventListener('abort', onAbort) }
+  }
+  if (!recordingMp4ExportSupported || !recordingFfmpegPath) throw Object.assign(new Error('ffmpeg_unavailable'), { code: 'ffmpeg_unavailable' })
+  if (!mainWindow || mainWindow.isDestroyed()) throw Object.assign(new Error('recording_export_unavailable'), { code: 'recording_export_unavailable' })
+  await assertActive()
+  const { manifest } = await ensureRecordingStore().readManifest(scope, id)
+  await assertActive()
+  const timeTag = String(manifest.startedAt || new Date().toISOString()).replace(/[:.]/g, '-').replace(/[^0-9TZ-]/g, '')
+  const defaultPath = path.join(app.getPath('videos'), `MockMate-Interview-${timeTag}.mp4`)
+  const selected = await raceWithAbort(dialog.showSaveDialog(mainWindow, {
+    title: 'Export local recording as MP4',
+    buttonLabel: 'Export MP4',
+    defaultPath,
+    filters: [{ name: 'MP4 video', extensions: ['mp4'] }],
+  }))
+  await assertActive()
+  if (selected.canceled || !selected.filePath) return { cancelled: true }
+  const ended = Date.parse(manifest.endedAt)
+  const started = Date.parse(manifest.startedAt)
+  const durationMs = Number.isFinite(ended) && Number.isFinite(started) ? Math.max(0, ended - started) : null
+  const sourceStream = await ensureRecordingStore().createReadStream({ scope, id })
+  try {
+    await assertActive()
+    const result = await exportRecordingToMp4({
+      sourceStream,
+      sourceByteLength: media.byteLength,
+      destination: selected.filePath,
+      ffmpegPath: recordingFfmpegPath,
+      durationMs,
+      signal,
+      assertAuthorized,
+      onProgress: progress => {
+        if (signal?.aborted) return
+        try { mainWindow?.webContents?.send('recording-export-progress', { id, progress }) } catch {}
+      },
+    })
+    return { ...result, fileName: path.basename(selected.filePath) }
+  } catch (error) {
+    try { sourceStream.destroy(error) } catch {}
+    throw error
+  }
+}
+
+function initializeDesktopRecorder() {
+  if (recordingController) return recordingController
+  const store = ensureRecordingStore()
+  void store.initialize().catch(error => {
+    diag('recording', 'store_initialization_failed', { code: error?.code || 'unknown' }, 'warn')
+  })
+  if (!recordingRetentionTimer) {
+    recordingRetentionTimer = setInterval(() => {
+      void store.cleanupExpired().then(removed => {
+        if (removed > 0) diag('recording', 'retention_cleanup', { removed })
+      }).catch(error => {
+        diag('recording', 'retention_cleanup_failed', { code: error?.code || 'unknown' }, 'warn')
+      })
+    }, 6 * 60 * 60 * 1000)
+    recordingRetentionTimer.unref?.()
+  }
+  recordingFfmpegPath = resolveBundledFfmpegPath()
+  recordingMp4ExportSupported = process.platform === 'win32'
+    && Boolean(recordingFfmpegPath && probeFfmpegEncoders(recordingFfmpegPath))
+  recordingController = new RecordingController({
+    platform: process.platform,
+    store,
+    getMainWindow: () => mainWindow,
+    mp4ExportSupported: recordingMp4ExportSupported,
+    enumerateSources: async () => {
+      if (process.platform !== 'win32') return []
+      return desktopCapturer.getSources({
+        types: ['screen', 'window'],
+        thumbnailSize: { width: 320, height: 180 },
+        fetchWindowIcons: false,
+      })
+    },
+    issuePlaybackUrl: issueRecordingPlaybackUrl,
+    exportRecording: exportRecordingFromDialog,
+  })
+  if (process.platform === 'win32') {
+    session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+      void recordingController?.handleDisplayMediaRequest(request, callback)
+    })
+  }
+  return recordingController
+}
+
 ipcMain.handle('get-audio-sources', async () => {
   // Linux/Wayland can't capture desktop/loopback audio and the screencast portal
   // stalls — the microphone is the only usable source, so skip desktopCapturer entirely.
@@ -1073,6 +1266,42 @@ ipcMain.handle('set-content-protection', (_e, on) => {
 // implementation — focused-window-first policy + both window ids in the reply —
 // lives in bootstrap.cjs.
 ipcMain.on('get-userdata-path', e => { e.returnValue = app.getPath('userData') })
+
+ipcMain.handle('recordings', async (event, payload = {}) => {
+  if (event.sender !== mainWindow?.webContents || event.senderFrame !== mainWindow?.webContents.mainFrame) {
+    return { ok: false, code: 'untrusted_sender' }
+  }
+  const scope = String(payload.scope || '')
+  const op = String(payload.op || '')
+  // Finalizing the exact in-memory active recording is a local, non-destructive
+  // recovery operation. Do not strand committed media behind an expired hosted
+  // session or a network outage; the controller still binds it to this trusted
+  // frame, account scope and active recording ID. All other operations require
+  // a current account authorization as usual.
+  const activeLocalStop = op === 'stop'
+    && recordingController?.active?.scope === scope
+    && recordingController?.active?.id === payload.id
+  let authorization
+  let authorized = false
+  if (!activeLocalStop) {
+    try { authorization = await getRecordingAuthorizer().authorize(scope) } catch {}
+    authorized = Boolean(authorization && await authorization.isCurrent())
+  }
+  if (!authorized && !activeLocalStop) return { ok: false, code: 'scope_not_authorized' }
+  if (!authTransitionAllowsRecordingOperation(scope, op)) return { ok: false, code: 'recording_scope_draining' }
+  try {
+    const controller = initializeDesktopRecorder()
+    if (!controller.accountDeletionScopes.has(scope)) controller.resumeScope(scope)
+    if (op === 'delete') revokeRecordingCapabilities({ scope, id: payload.id })
+    if (op === 'delete-all' || op === 'account-delete-begin') revokeRecordingCapabilities({ scope })
+    const result = await controller.handle(event, { ...payload, scope }, activeLocalStop ? null : authorization)
+    if (result?.ok && (op === 'delete-all' || op === 'delete' || op === 'account-delete-begin')) {
+      revokeRecordingCapabilities({ scope, id: op === 'delete' ? payload.id : null })
+    }
+    return result
+  } catch (error) { return { ok: false, code: error?.code || 'recording_operation_failed' }
+  }
+})
 
 // ── Duo co-pilot window (Phase 3) ───────────────────────────────────────────
 // A small, always-on-top, CONTENT-PROTECTED window that shows the candidate's private AI hints
@@ -1137,6 +1366,126 @@ ipcMain.on('send-hint', (_e, payload) => { if (copilotWindow && !copilotWindow.i
 // stored in userData. NEVER localStorage. Falls back to a userData file if the
 // OS has no keychain (some headless Linux) — still off the renderer, still off disk-as-localStorage.
 const AUTH_TOKEN_FILE = () => path.join(app.getPath('userData'), 'auth-token.bin')
+
+function readAuthTokenSnapshot() {
+  let bytes
+  try { bytes = fs.readFileSync(AUTH_TOKEN_FILE()) }
+  catch (error) {
+    if (error?.code === 'ENOENT') return { token: null }
+    throw error
+  }
+  const token = safeStorage.isEncryptionAvailable()
+    ? safeStorage.decryptString(bytes)
+    : bytes.toString('utf8')
+  return { token }
+}
+
+function verifyLocallySignedRecordingToken(token) {
+  try {
+    const decoded = jwt.verify(token, getJwtSecret(), { algorithms: ['HS256'] })
+    const scope = String(decoded?.sub || '')
+    if (!/^[a-zA-Z0-9._-]{1,160}$/.test(scope) || scope === 'guest') return null
+    return { scope, sessionVersion: decoded.tv ?? null }
+  } catch { return null }
+}
+
+async function verifyHostedRecordingToken(token) {
+  let response
+  try {
+    response = await fetch(`${API_BASE.endsWith('/') ? API_BASE.slice(0, -1) : API_BASE}/auth/me`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(5000),
+      redirect: 'error',
+    })
+  } catch {
+    throw Object.assign(new Error('recording_auth_network_unavailable'), { code: 'recording_auth_network_unavailable' })
+  }
+  if (!response.ok) {
+    try { await response.body?.cancel() } catch {}
+    if (response.status === 408 || response.status === 429 || response.status >= 500) {
+      throw Object.assign(new Error('recording_auth_service_unavailable'), { code: 'recording_auth_service_unavailable' })
+    }
+    return null
+  }
+  let identity
+  try { identity = await response.json() } catch (error) {
+    // A dropped connection while reading a successful response is transient,
+    // unlike a syntactically invalid account payload. Keep that distinction so
+    // the authorizer can use its bounded, previously verified offline grant.
+    if (error?.name === 'TypeError') {
+      throw Object.assign(new Error('recording_auth_network_unavailable'), { code: 'recording_auth_network_unavailable' })
+    }
+    return null
+  }
+  const scope = String(identity?.user?.id || identity?.user?._id || '')
+  if (!/^[a-zA-Z0-9._-]{1,160}$/.test(scope) || scope === 'guest') return null
+  return { scope }
+}
+
+function getRecordingAuthorizer() {
+  if (!recordingAuthorizer) recordingAuthorizer = createRecordingAuthorizer({
+    readSnapshot: readAuthTokenSnapshot,
+    verifyLocalToken: verifyLocallySignedRecordingToken,
+    verifyRemoteToken: verifyHostedRecordingToken,
+    getRevision: () => recordingAuthRevision,
+    onIdentity: identity => { currentRecordingScope = identity.scope },
+  })
+  return recordingAuthorizer
+}
+
+function activeRecordingScopes() {
+  const scopes = new Set([currentRecordingScope, recordingController?.active?.scope, recordingController?.startingScope].filter(Boolean))
+  for (const capability of recordingPlaybackCapabilities.values()) if (capability.scope) scopes.add(capability.scope)
+  for (const operations of recordingController?.exportOperations?.values?.() || []) {
+    for (const operation of operations) if (operation.scope) scopes.add(operation.scope)
+  }
+  return scopes
+}
+
+function revokePlaybackCapability(token, capability) {
+  clearTimeout(capability?.expiryTimer)
+  for (const stream of capability?.streams || []) {
+    try { stream.destroy(Object.assign(new Error('recording_capability_revoked'), { code: 'recording_capability_revoked' })) } catch {}
+  }
+  capability?.streams?.clear?.()
+  recordingPlaybackCapabilities.delete(token)
+}
+
+function revokeRecordingCapabilities({ scope = null, id = null } = {}) {
+  for (const [token, capability] of recordingPlaybackCapabilities) {
+    if ((scope == null || capability.scope === scope) && (id == null || capability.id === id)) {
+      revokePlaybackCapability(token, capability)
+    }
+  }
+}
+
+function serializeRecordingAuthMutation(operation) {
+  const pending = recordingAuthMutation.then(operation, operation)
+  recordingAuthMutation = pending.catch(() => {})
+  return pending
+}
+
+async function drainRecordingScopesForAuthChange(scopes, failureCode) {
+  const draining = new Set([...scopes].filter(scope => typeof scope === 'string' && scope))
+  recordingAuthTransition = { scopes: draining, failureCode }
+  revokeRecordingCapabilities()
+  try {
+    for (const scope of draining) {
+      await recordingController?.drainScope(scope, { failureCode, suspend: true })
+    }
+  } catch (error) {
+    throw Object.assign(new Error(error?.code || 'recording_drain_failed'), {
+      code: error?.code || 'recording_drain_failed',
+    })
+  }
+  return draining
+}
+
+function authTransitionAllowsRecordingOperation(scope, op) {
+  if (!recordingAuthTransition) return true
+  return recordingAuthTransition.scopes.has(scope) && ['append-chunk', 'stop'].includes(op)
+}
+
 // SQLite is the desktop default; explicit legacy override is for recovery only.
 // Main owns the path/key; renderer cannot send SQL.
 ipcMain.handle('session-store', async (event, payload = {}) => {
@@ -1144,22 +1493,16 @@ ipcMain.handle('session-store', async (event, payload = {}) => {
   if (process.env.MOCKMATE_SQLITE_PILOT === '0') return { enabled:false }
   if (payload.op === 'status') return { enabled:true }
   const scope = String(payload.scope || '')
-  if (scope !== 'guest') {
-    let sub = null
-    try {
-      const bytes = fs.readFileSync(AUTH_TOKEN_FILE())
-      const token = safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(bytes) : bytes.toString('utf8')
-      sub = JSON.parse(Buffer.from(token.split('.')[1],'base64url').toString()).sub
-    } catch {}
-    // Namespace selection uses the token already held by main, not an arbitrary renderer ID.
-    // Hosted authorization still requires signature verification by the backend.
-    if (!sub || scope !== String(sub)) return { ok:false, code:'scope_not_authorized' }
-  }
+  let authorization
+  try { authorization = await getRecordingAuthorizer().authorize(scope) } catch {}
+  if (!authorization || !await authorization.isCurrent()) return { ok:false, code:'scope_not_authorized' }
   if (Buffer.byteLength(JSON.stringify(payload)) > 32*1024*1024) return { ok:false,code:'payload_too_large' }
   if (!['list','get','save','replace-evaluation','append','import','delete','purge'].includes(payload.op)) return { ok:false,code:'unsupported_operation' }
   try {
     if (!sessionStoreBridge) sessionStoreBridge = createSessionStoreBridge({ directory:app.getPath('userData'),safeStorage })
-    return { enabled:true,ok:true,value:await sessionStoreBridge.request(payload) }
+    const value = await sessionStoreBridge.request(payload)
+    if (!await authorization.isCurrent()) return { enabled:true,ok:false,code:'scope_not_authorized' }
+    return { enabled:true,ok:true,value }
   } catch (error) {
     diag('session_store','operation_failed',{ operation:payload.op,errorCode:error.message },'error')
     return { enabled:true,ok:false,code:error.message || 'database_failed' }
@@ -1169,6 +1512,33 @@ ipcMain.handle('session-store', async (event, payload = {}) => {
 function readAuthToken() {
   const bytes = fs.readFileSync(AUTH_TOKEN_FILE())
   return safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(bytes) : bytes.toString('utf8')
+}
+
+function writeAuthTokenAtomically(token) {
+  const filename = AUTH_TOKEN_FILE()
+  const directory = path.dirname(filename)
+  fs.mkdirSync(directory, { recursive: true })
+  const data = safeStorage.isEncryptionAvailable()
+    ? safeStorage.encryptString(token)
+    : Buffer.from(token, 'utf8')
+  const temporary = `${filename}.${process.pid}.${crypto.randomBytes(8).toString('hex')}.tmp`
+  let descriptor
+  try {
+    descriptor = fs.openSync(temporary, 'wx', 0o600)
+    fs.writeFileSync(descriptor, data)
+    fs.fsyncSync(descriptor)
+    fs.closeSync(descriptor)
+    descriptor = null
+    fs.renameSync(temporary, filename)
+    try {
+      const directoryDescriptor = fs.openSync(directory, 'r')
+      try { fs.fsyncSync(directoryDescriptor) } finally { fs.closeSync(directoryDescriptor) }
+    } catch {}
+  } catch (error) {
+    if (descriptor != null) { try { fs.closeSync(descriptor) } catch {} }
+    try { fs.rmSync(temporary, { force: true }) } catch {}
+    throw error
+  }
 }
 
 function isUnchangedCaptureAccount(nextToken) {
@@ -1183,30 +1553,112 @@ function isUnchangedCaptureAccount(nextToken) {
   } catch { return false }
 }
 
-ipcMain.handle('auth-get-token', () => {
-  try {
-    return readAuthToken()
-  } catch { return null }
+ipcMain.handle('auth-get-token', event => {
+  if (event?.sender !== mainWindow?.webContents || event.senderFrame !== mainWindow?.webContents.mainFrame) return null
+  try { return readAuthToken() } catch { return null }
 })
-ipcMain.handle('auth-set-token', (_, token) => {
-  try {
-    const f = AUTH_TOKEN_FILE()
-    fs.mkdirSync(path.dirname(f), { recursive: true })
-    const nextToken = String(token)
-    const preserveCapture = screenCaptureSession && isUnchangedCaptureAccount(nextToken)
-    const data = safeStorage.isEncryptionAvailable()
-      ? safeStorage.encryptString(nextToken)
-      : Buffer.from(nextToken, 'utf8')
-    fs.writeFileSync(f, data, { mode: 0o600 })
-    if (!preserveCapture) clearScreenCaptureSession()
-    return { ok: true }
-  } catch (e) { return { ok: false, error: e.message } }
+ipcMain.handle('auth-set-token', async (event, token) => {
+  if (event?.sender !== mainWindow?.webContents || event.senderFrame !== mainWindow?.webContents.mainFrame) {
+    return { ok: false, code: 'untrusted_sender' }
+  }
+  return serializeRecordingAuthMutation(async () => {
+    let authTransitionStarted = false
+    let previousScope = currentRecordingScope
+    try {
+      const nextToken = String(token ?? '')
+      if (!nextToken.trim() || Buffer.byteLength(nextToken, 'utf8') > 16 * 1024) {
+        return { ok: false, code: 'auth_token_invalid' }
+      }
+      let previousSnapshot = { token: null }
+      let previousSnapshotReadable = false
+      try { previousSnapshot = readAuthTokenSnapshot(); previousSnapshotReadable = true } catch {}
+      const authorizer = getRecordingAuthorizer()
+      let nextIdentity
+      try {
+        nextIdentity = nextToken === previousSnapshot.token
+          ? await authorizer.resolveSnapshot(previousSnapshot)
+          : await authorizer.resolveToken(nextToken, { forceRemote: true })
+      } catch {}
+      if (!validIdentity(nextIdentity) || nextIdentity.scope === 'guest') {
+        return { ok: false, code: 'auth_identity_unverified' }
+      }
+      let previousIdentity
+      if (previousSnapshotReadable) {
+        try { previousIdentity = await authorizer.resolveSnapshot(previousSnapshot) } catch {}
+      }
+      if (!previousIdentity && previousSnapshotReadable && previousSnapshot.token == null) {
+        previousIdentity = { scope: 'guest', kind: 'guest' }
+      }
+      previousScope = previousIdentity?.scope || currentRecordingScope
+      const accountChanged = !previousSnapshotReadable
+        || (previousScope ? previousScope !== nextIdentity.scope : previousSnapshot.token !== nextToken)
+      const preserveCapture = screenCaptureSession && isUnchangedCaptureAccount(nextToken)
+      if (!preserveCapture) clearScreenCaptureSession()
+
+      if (accountChanged) {
+        const scopes = activeRecordingScopes()
+        if (previousScope) scopes.add(previousScope)
+        authTransitionStarted = true
+        await drainRecordingScopesForAuthChange(scopes, 'account_switched')
+      }
+      writeAuthTokenAtomically(nextToken)
+      if (accountChanged) {
+        recordingAuthRevision += 1
+        authorizer.clearCache()
+      }
+      currentRecordingScope = nextIdentity.scope
+      if (recordingController && !recordingController.accountDeletionScopes.has(nextIdentity.scope)) {
+        recordingController.resumeScope(nextIdentity.scope)
+      }
+      return { ok: true }
+    } catch (error) {
+      if (authTransitionStarted && previousScope && recordingController
+        && !recordingController.accountDeletionScopes.has(previousScope)) {
+        recordingController.resumeScope(previousScope)
+      }
+      diag('auth', 'token_set_failed', { errorCode: error?.code || error?.name || 'unknown' }, 'warn')
+      return { ok: false, code: error?.code || 'auth_token_store_failed' }
+    } finally {
+      recordingAuthTransition = null
+    }
+  })
 })
-ipcMain.handle('auth-clear-token', () => {
-  clearScreenCaptureSession()
-  try { fs.rmSync(AUTH_TOKEN_FILE(), { force: true }) }
-  catch { return { ok: false, code: 'auth_token_remove_failed' } }
-  return { ok: true }
+ipcMain.handle('auth-clear-token', async event => {
+  if (event?.sender !== mainWindow?.webContents || event.senderFrame !== mainWindow?.webContents.mainFrame) {
+    return { ok: false, code: 'untrusted_sender' }
+  }
+  return serializeRecordingAuthMutation(async () => {
+    const previousScope = currentRecordingScope
+    let transitionStarted = false
+    try {
+      clearScreenCaptureSession()
+      const scopes = activeRecordingScopes()
+      let snapshot = { token: null }
+      try { snapshot = readAuthTokenSnapshot() } catch {}
+      const localIdentity = snapshot.token ? verifyLocallySignedRecordingToken(snapshot.token) : null
+      if (localIdentity?.scope) scopes.add(localIdentity.scope)
+      transitionStarted = true
+      await drainRecordingScopesForAuthChange(scopes, 'logged_out')
+      try { fs.rmSync(AUTH_TOKEN_FILE(), { force: true }) }
+      catch { throw Object.assign(new Error('auth_token_remove_failed'), { code: 'auth_token_remove_failed' }) }
+      recordingAuthRevision += 1
+      getRecordingAuthorizer().clearCache()
+      currentRecordingScope = 'guest'
+      if (recordingController && !recordingController.accountDeletionScopes.has('guest')) {
+        recordingController.resumeScope('guest')
+      }
+      clearScreenCaptureSession()
+      return { ok: true }
+    } catch (error) {
+      if (transitionStarted && previousScope && recordingController
+        && !recordingController.accountDeletionScopes.has(previousScope)) {
+        recordingController.resumeScope(previousScope)
+      }
+      return { ok: false, code: error?.code || 'auth_token_remove_failed' }
+    } finally {
+      recordingAuthTransition = null
+    }
+  })
 })
 // Secure connected-account gateway. Every connector action is bound to the
 // server-signed MockMate account identity, never a renderer-supplied user ID.

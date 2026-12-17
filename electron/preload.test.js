@@ -21,11 +21,19 @@ function bridge(invoke = async () => null) {
 }
 
 describe('sandboxed preload subscriptions', () => {
+  it('routes explicit local recording actions through the narrow recordings IPC bridge', async () => {
+    const { api, ipcRenderer } = bridge(async (_channel, payload) => ({ ok: true, value: payload }))
+    const request = { op: 'list', scope: 'guest' }
+    await expect(api.recordings.request(request)).resolves.toEqual({ ok: true, value: request })
+    expect(ipcRenderer.invoke).toHaveBeenCalledExactlyOnceWith('recordings', request)
+  })
+
   it.each([
     ['onScreenCaptured', 'screen-captured'],
     ['onMeetingDetected', 'meeting-detected'],
     ['onCodingDetected', 'coding-detected'],
     ['connectors.onSync', 'connector-sync'],
+    ['recordings.onExportProgress', 'recording-export-progress'],
     ['onPowerEvent', 'power-event'],
     ['onDisplayChanged', 'display-changed'],
     ['onOverlayCommand', 'overlay-command'],

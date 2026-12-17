@@ -19,7 +19,7 @@ GitHub Releases lists published builds. The validation record tracks which funct
 ## What you can do
 
 - **Prepare and practice.** Keep a résumé, job description, focus areas, and selected documents in a Kit. Practice with typed or voice answers in Solo, then review feedback in Sessions.
-- **Run a Live session.** Use Ready Room to check setup, choose a microphone or system-audio source, and review capture permissions. Start capture only with consent and follow the session’s assessment rules. Screen capture and its privacy behavior depend on the platform and share mode. [Live verification](docs/STEALTH_BROWSER_MATRIX.md)
+- **Run a Live session.** Use Ready Room to check setup, choose a microphone or system-audio source, and review capture permissions. Start capture only with consent and follow the session’s assessment rules. Screen capture and its privacy behavior depend on the platform and share mode. Local session recording is a separate, Windows-first source feature—not included in the published preview. MockMate does not send an automatic recording notification; tell everyone and obtain their agreement before recording. [Live verification](docs/STEALTH_BROWSER_MATRIX.md) · [Recording scope and release gates](docs/LOCAL_SESSION_RECORDING.md)
 - **Use your own AI keys or Managed AI.** Configure BYOK in Settings. In **Live setup → More options**, choose a compatible model from a configured key and set **Full answer depth**. **Automatic** can use any configured answer provider. Managed AI is available in builds connected to a configured hosted backend. [Architecture](docs/ARCHITECTURE.md) · [Hosted setup](docs/DEPLOY_BACKEND.md)
 - **Review source material.** Import selected local documents and reviewed material from supported desktop connectors. Document selection controls which material is used for retrieval. Packaged OAuth and keyring acceptance is tracked separately. [Connector guide](docs/TRACK_B_CONNECTED_ACCOUNTS_OAUTH.md) · [PR review](docs/PR_REVIEW_SEQUENCE_2026-12-02.md)
 - **Prepare application materials.** Resume Studio supports role-specific edits and PDF, text, and LaTeX export. Jobs can pass a role description to an interview Kit or practice session. Referral drafts are available to copy.
@@ -31,13 +31,14 @@ GitHub Releases lists published builds. The validation record tracks which funct
 | Interview Kits, Solo, Live, local History, Resume Studio, Jobs and selected documents | Included in the Windows preview; physical device checks still open |
 | Structured low-level design rehearsal | Merged into source after the published preview ([PR #185](https://github.com/vsv2014/MockMate/pull/185)); not included in the December 3 installer |
 | Managed AI and connected accounts | Configuration, authorization and native/hosted verification dependent; the public preview is BYOK-only |
+| Local session recording | Source-only, Windows-first; not in the v1.7.0 installer. Windows capture, codecs, packaging and FFmpeg licensing gates remain open |
 | Mobile companion | Private beta; no general store release |
 
 See the [mobile runbook](docs/MOBILE_BETA.md) and [validation status](docs/evidence/VALIDATION_STATUS.md). Do not use CI success as proof of physical-device acceptance.
 
 ## Privacy and responsible use
 
-Use authorized capture and comply with meeting and assessment rules. Desktop session history is local and account-scoped by default; AI and transcription requests can still transmit selected inputs to configured providers. Never assume that recording or assistance is permitted. See [security](SECURITY.md) and [architecture](docs/ARCHITECTURE.md).
+Use authorized capture and comply with meeting and assessment rules. The source-only local recorder keeps media on this device, separate from transcript/session data, and has no media-upload path. App-managed media, manifests, and retention preferences are encrypted at rest with per-account keys wrapped by OS secure storage. New recordings persist only the local user's assertion, not verified participant-consent proof. New captures offer 7-, 30- (default), and 90-day retention or keep-until-deleted; migrated legacy recordings remain protected until explicitly adopted. Account deletion removes the account's app-managed media and wrapped key, but does not remove external MP4 exports or OS backups. MockMate does not send a recording notification to participants or the meeting service; app, platform, and OS indicators may differ. Tell everyone and obtain their agreement before recording; the app cannot verify participant consent. AI and transcription requests can still transmit selected inputs to configured providers. Never assume that recording or assistance is permitted. See [recording scope and release gates](docs/LOCAL_SESSION_RECORDING.md), [security](SECURITY.md) and [architecture](docs/ARCHITECTURE.md).
 
 ## Run from source
 
@@ -61,4 +62,4 @@ The workspace can boot without AI keys. Configure your provider in Settings or u
 
 ## License
 
-MIT
+The public core in this repository is MIT-licensed; see [LICENSE](LICENSE). Third-party dependencies retain their own terms. Commercial skill materials are not included here and are distributed separately; see the [public-core/commercial boundary](docs/PUBLIC_CORE_COMMERCIAL_BOUNDARY.md).

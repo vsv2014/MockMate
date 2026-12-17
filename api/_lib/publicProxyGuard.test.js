@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { EventEmitter } from 'node:events'
 import { postHandler } from '../_handler.js'
+import evaluateHandler from '../evaluate.js'
 import { publicProxyDisabled } from './publicProxyGuard.js'
 afterEach(() => vi.unstubAllEnvs())
 function response() { return { status: vi.fn().mockReturnThis(), json: vi.fn() } }
@@ -16,6 +17,21 @@ describe('standalone public proxy opt-in', () => {
   it('permits explicit private-testing opt-in', () => {
     vi.stubEnv('VERCEL', '1'); vi.stubEnv('MOCKMATE_ALLOW_PUBLIC_API', '1')
     expect(publicProxyDisabled(response())).toBe(false)
+  })
+})
+
+it.each([
+  ['comparison', { config: { rehearsal: {} } }],
+  ['clarification', { config: { rehearsalClarification: {} } }],
+])('refuses unmetered staged-grading %s on the opt-in serverless route', async (_stage, body) => {
+  vi.stubEnv('VERCEL', '1')
+  vi.stubEnv('MOCKMATE_ALLOW_PUBLIC_API', '1')
+  const res = Object.assign(new EventEmitter(), response())
+  await evaluateHandler({ method: 'POST', url: '/api/evaluate', body }, res)
+  expect(res.status).toHaveBeenCalledWith(403)
+  expect(res.json).toHaveBeenCalledWith({
+    error: 'Staged grading requires authenticated server-owned quota metering.',
+    code: 'staged_grading_requires_managed_metering',
   })
 })
 

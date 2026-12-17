@@ -24,7 +24,8 @@ function liveAudioHarness() {
     switchingAudioRef: { current: false },
     candidateAudio: { stop: vi.fn() }, audioOpts: () => ({}), finalizeOffOnceRef: { current: false },
     audio: { stop: vi.fn(), restart: vi.fn(), setFinalizeOnPause: vi.fn() },
-    closeCaptureJournalRef: { current: null },
+    closeCaptureJournalRef: { current: null }, localRecordingControlRef: { current: null },
+    phoneCompanionRef: { current: null }, setPhoneCompanion: vi.fn(), companionRequest: vi.fn(async () => ({})),
     sessionActiveRef: { current: true }, metricsRef: { current: null }, usage: {},
     onSessionEnd: vi.fn(), speculativeHintRef: { current: null }, genManagerRef: { current: null },
     stopSpeaking: vi.fn(), postMetaTimerRef: { current: null }, interviewStateRef: { current: null },
@@ -51,6 +52,19 @@ describe('Live audio source switching', () => {
     await switching
     expect(live.audio.restart).not.toHaveBeenCalled()
     expect(live.setLiveSourceId).not.toHaveBeenCalled()
+  })
+
+  it('keeps the Live session open when local recording finalization needs retry', async () => {
+    const live = liveAudioHarness()
+    const recorder = { isRecording: vi.fn(() => true), stop: vi.fn(async () => ({ ok: false, code: 'recording_finalize_failed' })) }
+    live.localRecordingControlRef.current = recorder
+
+    await live.endSession()
+
+    expect(recorder.stop).toHaveBeenCalledOnce()
+    expect(live.audio.stop).not.toHaveBeenCalled()
+    expect(live.onSessionEnd).not.toHaveBeenCalled()
+    expect(live.onEnd).not.toHaveBeenCalled()
   })
 
   it('coalesces overlapping clicks and switches the active session once', async () => {

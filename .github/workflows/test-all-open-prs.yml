@@ -112,6 +112,8 @@ jobs:
           Stable MockMate app, shortcuts and userData are not intentionally modified.
           Unverified on your physical Windows audio / share-preview setup.
           Source-branch provenance only; inspect source ref to confirm which features are included.
+          If local recording is present, MockMate does not notify participants; media is local-only and not encrypted at rest. Obtain agreement before any recording.
+          This test bundle may include provisional ffmpeg-static; do not redistribute while licensing review is pending.
           Composio OAuth, voice VAD, model benchmarks and hosted cloud sync are NOT integrated here.
           Never run real paid AI evaluations without explicit manual opt-in.
           "@ | Set-Content staged/TEST-NOTICE.txt -Encoding utf8

@@ -23,6 +23,14 @@ describe('readable Live overlay chrome', () => {
     expect(html).toContain('class="mm-overlay-badge"')
   })
 
+  it('keeps a visible recording indicator on the minimized badge', () => {
+    const html = renderToString(<OverlayPanel minimized recordingIndicator onMinimize={() => {}} />)
+    expect(html).toContain('aria-label="Expand MockMate — local recording active; no participant notification is sent"')
+    expect(html).toContain('aria-label="Local recording active; MockMate sends no participant notification"')
+    expect(html).toContain('no recording notification is sent to participants')
+    expect(html).toContain('background:#ef4444')
+  })
+
   it('places session settings under the shared panel options even without native window controls', () => {
     const html = renderToString(<OverlayPanel panelSize={{ w: 240, h: 180 }}
       options={<label>Answer length<select><option>Balanced</option></select></label>}>

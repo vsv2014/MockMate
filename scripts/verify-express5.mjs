@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = p => JSON.parse(fs.readFileSync(path.join(root, p), 'utf8'))
-const expected = '5.2.1'
+const expected = '5.3.0'
 
 for (const [label, manifestPath, lockPath] of [
   ['root', 'package.json', 'package-lock.json'],

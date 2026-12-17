@@ -91,6 +91,8 @@ describe('checkCap fail-closed (hosted)', () => {
       expect(aliasesFor('/api/hint')).toEqual(['groq'])
       expect(aliasesFor('/api/interview')).toEqual(['openai_mini'])
       expect(aliasesFor('/api/evaluate')).toEqual(['openai_mini'])
+      expect(aliasesFor('/api/evaluate/')).toEqual(['openai_mini'])
+      expect(aliasesFor('/API/EVALUATE')).toEqual(['openai_mini'])
       expect(aliasesFor('/api/report')).toBeNull()
       vi.stubEnv('MOCKMATE_MANAGED_SOLO_PROVIDERS', '  ')
       vi.stubEnv('MOCKMATE_MANAGED_LIVE_PROVIDERS', ', ,')
@@ -200,12 +202,55 @@ describe('reserveSttLease (round-6: atomic lease before grant minting)', () => {
 })
 
 describe('rehearsal metering', () => {
-  it('reserves at least three comparison attempts and one clarification attempt', () => {
-    expect(estimateLlmUnits({config:{rehearsal:{}}}, '/api/evaluate')).toBe(3)
-    expect(estimateLlmUnits({config:{rehearsalClarification:{},rehearsal:{}}}, '/api/evaluate')).toBe(1)
-    expect(estimateLlmUnits({config:{rehearsal:{},text:'x'.repeat(13000)}}, '/api/evaluate')).toBe(4)
+  it('reserves three attempts per grade or clarification; only single-step dispatch gets a smaller cap', () => {
+    expect(estimateLlmUnits({config:{rehearsal:{}}}, '/api/evaluate')).toBe(9)
+    expect(estimateLlmUnits({config:{rehearsalClarification:{},rehearsal:{}}}, '/api/evaluate')).toBe(3)
+    expect(estimateLlmUnits({config:{rehearsal:{},text:'x'.repeat(13000)}}, '/api/evaluate')).toBe(9)
+    expect(estimateLlmUnits({config:{rehearsal:{},rehearsalStep:true}}, '/api/evaluate')).toBe(3)
+    expect(estimateLlmUnits({config:{rehearsal:{},rehearsalStep:'true',attemptLimit:1}}, '/api/evaluate')).toBe(9)
+    expect(estimateLlmUnits({config:{rehearsal:{},attemptLimit:99}}, '/api/evaluate')).toBe(9)
     expect(estimateLlmUnits({config:{rehearsal:{}}}, '/api/hint')).toBe(1)
     expect(estimateLlmUnits({}, '/api/evaluate')).toBe(2)
+  })
+  it.each(['/api/evaluate', '/api/evaluate/', '/API/EVALUATE'])('atomically reserves staged work for %s before allowing it and fails closed at the cap', async path => {
+    expect(estimateLlmUnits({config:{rehearsal:{}}}, path)).toBe(9)
+    expect(estimateLlmUnits({config:{rehearsalClarification:{},rehearsal:{}}}, path)).toBe(3)
+    expect(estimateLlmUnits({}, path)).toBe(2)
+    vi.stubEnv('MONGO_URI','mongodb://test')
+    vi.resetModules()
+    const reserve = vi.fn(async () => true), release = vi.fn(async () => true)
+    vi.doMock('../store.js', () => ({
+      currentPeriod: () => '2026-12',
+      store: () => ({ findUserById: async () => ({ plan: 'free' }), reserveLlmUsage: reserve, releaseLlmUsage: release }),
+    }))
+    vi.doMock('../plans.js', async importOriginal => importOriginal())
+    try {
+      const { checkCap, enforceManagedModelPolicy, recordLlm } = await import('./meter.js')
+      const { currentRequestTrace } = await import('../../../api/_lib/traceContext.js')
+      const req = { userId: 'u1', path, body: {
+        config: { rehearsal: {}, rehearsalStep: true, attemptLimit: 99 },
+        provider: 'openai_mini',
+      } }
+      const next = vi.fn()
+      await checkCap(req, {}, next)
+      expect(next).toHaveBeenCalledOnce()
+      expect(reserve).toHaveBeenCalledWith('u1','2026-12',40,3)
+      await enforceManagedModelPolicy(req, {}, async () => {
+        expect(req.body.provider).toBe('')
+        const policy = currentRequestTrace().managedText
+        expect(policy).toMatchObject({ limit: 3, remaining: 3, jsonStageLimit: 3 })
+        policy.remaining -= 1
+        await recordLlm(req)
+      })
+      expect(release).toHaveBeenCalledWith('u1','2026-12',2)
+      reserve.mockResolvedValue(false)
+      const res = { statusCode: 0, body: null, status(c) { this.statusCode = c; return this }, json(b) { this.body = b; return this } }
+      const rejected = vi.fn()
+      await checkCap({ userId: 'u1', path, body: req.body }, res, rejected)
+      expect(rejected).not.toHaveBeenCalled()
+      expect(res.statusCode).toBe(402)
+      expect(res.body.code).toBe('limit_reached')
+    } finally { vi.unstubAllEnvs(); vi.doUnmock('../store.js'); vi.doUnmock('../plans.js') }
   })
   it('uses reserved attempts and refunds unused units once in the pinned period', async () => {
     vi.stubEnv('MONGO_URI','mongodb://test')
@@ -220,17 +265,18 @@ describe('rehearsal metering', () => {
       let next=false
       await checkCap(req,{},()=>{next=true})
       expect(next).toBe(true)
-      expect(reserve).toHaveBeenCalledWith('u1','2026-12',40,3)
+      expect(reserve).toHaveBeenCalledWith('u1','2026-12',40,9)
       await enforceManagedModelPolicy(req,{},async()=>{
         const policy=currentRequestTrace().managedText
-        expect(policy.remaining).toBe(3)
+        expect(policy.remaining).toBe(9)
+        expect(policy.jsonStageLimit).toBe(3)
         expect(attemptedManagedTextCompletion()).toBe(false)
         policy.remaining-=2
         expect(attemptedManagedTextCompletion()).toBe(true)
         await Promise.all([recordLlm(req),recordLlm(req),releaseLlm(req)])
       })
       expect(release).toHaveBeenCalledTimes(1)
-      expect(release).toHaveBeenCalledWith('u1','2026-12',1)
+      expect(release).toHaveBeenCalledWith('u1','2026-12',7)
       expect(addUsage).not.toHaveBeenCalled()
 
       // A cancellation before any provider attempt refunds the whole reservation.
@@ -239,10 +285,10 @@ describe('rehearsal metering', () => {
       await checkCap(cancelled,{},()=>{})
       await Promise.all([releaseLlm(cancelled),recordLlm(cancelled),releaseLlm(cancelled)])
       expect(release).toHaveBeenCalledTimes(2)
-      expect(release).toHaveBeenLastCalledWith('u1','2026-12',3)
+      expect(release).toHaveBeenLastCalledWith('u1','2026-12',9)
       expect(addUsage).not.toHaveBeenCalled()
 
-      // A complete three-attempt evaluation consumes its entire reservation.
+      // A three-stage evaluation consuming every reserved attempt needs no refund.
       const completed={userId:'u1',path:'/api/evaluate',body:{config:{rehearsal:{}}}}
       await checkCap(completed,{},()=>{})
       await enforceManagedModelPolicy(completed,{},async()=>{

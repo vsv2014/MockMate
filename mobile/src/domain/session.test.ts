@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   duoInviteUrl,
+  isValidCompanionCode,
   isValidPairCode,
   mergePreferences,
+  normalizeCompanionCode,
   normalizePairCode,
   normalizeSessionDraft,
   PLAYBOOK_LIMIT,
@@ -42,6 +44,15 @@ describe('mobile session setup', () => {
     expect(isValidPairCode('ab12')).toBe(false)
     expect(duoInviteUrl(desktopCode, 'https://app.mockmate.ai/')).toBe(`https://app.mockmate.ai/?room=${desktopCode}`)
     expect(duoInviteUrl('ab-12cd', 'https://app.mockmate.ai/')).toBe('https://app.mockmate.ai/?duo=AB12CD')
+  })
+
+  it('normalizes the one-use phone companion code and rejects ambiguous characters', () => {
+    expect(normalizeCompanionCode(' abcd-efgh-jk23 ')).toBe('ABCDEFGHJK23')
+    expect(normalizeCompanionCode('ABCD EFGH JK23')).toBe('ABCDEFGHJK23')
+    expect(isValidCompanionCode('ABCD-EFGH-JK23')).toBe(true)
+    expect(isValidCompanionCode('ABCD-EFGH-JK20')).toBe(false)
+    expect(isValidCompanionCode('ABCD-EFGH-JK2')).toBe(false)
+    expect(isValidCompanionCode('ABCD-EFGH-JK23X')).toBe(false)
   })
 
   it('maps account languages to Deepgram STT codes safely', () => {

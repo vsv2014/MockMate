@@ -33,13 +33,28 @@ jobs:
         with:
           node-version: 24.21.0
       - run: npm run verify:platform
+      - run: npm run verify:public-boundary
       - run: npm run verify:react19
       - run: npm run verify:vitest5
       - run: npm run verify:dev-tooling
       - run: npm run verify:auth-config
       - run: npm run verify:express5
       - run: npm ci
+      - name: Generate dependency SBOM and source-input record
+        run: npm run provenance:sbom
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mockmate-provenance-${{ github.sha }}
+          path: artifacts/mockmate*.json
+          if-no-files-found: error
+          retention-days: 30
       - run: npm --prefix backend ci
+      - name: Install Electron runtime for Node/Electron SDK compatibility check
+        run: node node_modules/electron/install.js
       - run: npm run verify:composio-sdk
       - name: Require zero production dependency advisories
         shell: bash
@@ -55,6 +70,7 @@ jobs:
       - run: npm run smoke:api
       - run: npm run build
       - run: npm run verify:vite-output
+      - run: npm run verify:public-boundary -- --dist
       - name: Package desktop directory
         run: npx electron-builder --linux --dir --publish never
       - name: Verify packaged runtime entrypoints
@@ -69,6 +85,8 @@ jobs:
           grep -Fxq '/server-entry.cjs' /tmp/mockmate-asar.txt
           grep -Fxq '/backend/server-entry.cjs' /tmp/mockmate-asar.txt
           grep -Fxq '/api/_lib/core.js' /tmp/mockmate-asar.txt
+          grep -Fxq '/LICENSE' /tmp/mockmate-asar.txt
+      - run: npm run verify:public-boundary -- --asar release/linux-unpacked/resources/app.asar
       - name: Smoke packaged Mongo-mode routes
         run: node scripts/packaged-mongo-routes-smoke.mjs release/linux-unpacked/mockmate release/linux-unpacked/resources/app.asar
       # The disposable Ubuntu runner restricts unprivileged user namespaces.
@@ -107,18 +125,24 @@ jobs:
         with:
           node-version: 24.21.0
       - run: npm run verify:platform
+      - run: npm run verify:public-boundary
       - run: npm run verify:react19
       - run: npm run verify:vitest5
       - run: npm run verify:dev-tooling
       - run: npm run verify:auth-config
       - run: npm run verify:express5
       - run: npm ci
+      - name: Verify installed Windows FFmpeg version, codecs, license sidecar and digest
+        run: node scripts/verify-recording-ffmpeg.mjs
       - run: npm --prefix backend ci
+      - name: Install Electron runtime for Node/Electron SDK compatibility check
+        run: node node_modules/electron/install.js
       - run: npm run verify:composio-sdk
       - run: npm test
       - run: npm run smoke:api
       - run: npm run build
       - run: npm run verify:vite-output
+      - run: npm run verify:public-boundary -- --dist
       - name: Verify installed Windows runtime (Doctor)
         run: npm run doctor
       # CI-only runtime validation is not the signed public release route.
@@ -126,6 +150,9 @@ jobs:
         run: npx electron-builder --win --publish never --config.win.forceCodeSigning=false
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
+      - name: Verify FFmpeg inside packaged Windows app
+        run: node scripts/verify-recording-ffmpeg.mjs release/win-unpacked/resources/app.asar.unpacked/node_modules/ffmpeg-static/ffmpeg.exe
+      - run: npm run verify:public-boundary -- --asar release/win-unpacked/resources/app.asar
       - name: Smoke packaged Windows runtime
         shell: pwsh
         run: ./scripts/windows-packaged-smoke.ps1
@@ -174,6 +201,14 @@ jobs:
             }
           }
           $manifest | ConvertTo-Json -Depth 6 | Set-Content release/validation-baseline.json
+          @"
+          MOCKMATE WINDOWS DESKTOP CI VALIDATION — NOT A PUBLIC RELEASE
+          Source commit: $env:GITHUB_SHA
+          This is a short-lived unsigned CI installer; use an isolated test profile and verify its checksum.
+          It may include provisional ffmpeg-static. Do not redistribute while the FFmpeg distribution review and Windows acceptance gates are pending.
+          If local recording is present in this source revision, its media has no upload path and is encrypted at rest with account-scoped AES-256-GCM keys wrapped by Electron safeStorage. CI does not certify physical Windows DPAPI/capture behavior. The consent record is the local user's unverified assertion; MockMate does not notify participants. Obtain everyone's agreement before any test recording.
+          CI does not certify physical Windows capture, audio devices, AV synchronization, meeting share-preview, signing, or production readiness.
+          "@ | Set-Content release/VALIDATION-NOTICE.txt -Encoding utf8
           Get-Content release/validation-baseline.json
       - uses: actions/upload-artifact@v4
         with:
@@ -183,6 +218,7 @@ jobs:
             release/*.blockmap
             release/latest.yml
             release/validation-baseline.json
+            release/VALIDATION-NOTICE.txt
           if-no-files-found: error
           retention-days: 7
 

@@ -2,7 +2,8 @@
 // pattern from Duo.privacy.test.jsx. IPC and provider responses are synthetic.
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { getScenario } from '../shared/rehearsal/scenarios.js'
-import { compareRehearsal, completeRehearsal, rehearsalReport, createRehearsal } from '../shared/rehearsal/engine.js'
+import { compareRehearsal, completeRehearsal, rehearsalReport, createRehearsal, nextRehearsalGrade, checkpointRehearsal } from '../shared/rehearsal/engine.js'
+import { REHEARSAL_CLIENT_TIMEOUT_MS } from '../shared/rehearsal/deadline.js'
 const hooks=vi.hoisted(()=>({current:null}))
 const fixture=vi.hoisted(()=>({scope:'owner-a',rows:new Map(),save:vi.fn(),fetch:vi.fn(),list:vi.fn(),get:vi.fn(),remove:vi.fn()}))
 vi.mock('react',async importOriginal=>{
@@ -42,6 +43,12 @@ function evaluationReply(r){
   const rows=(rubric,answer)=>rubric.map(x=>({id:x.id,score:3,quote:answer,comment:'Fixture grade',action:'Add a race test',...(x.criticalRule?{criticalViolation:false}:{})}))
   const c=compareRehearsal(r,{before:rows(s.rubric,r.initial),after:rows(s.rubric,r.revised),changed:rows(s.changedRubric,r.revised)})
   return {ok:true,json:async()=>({report:rehearsalReport(completeRehearsal(r,c))})}
+}
+function stagedReply(r){
+  const s=getScenario(r.scenarioId,r.rubricVersion),stage=nextRehearsalGrade(r)
+  const rubric=stage==='changed'?s.changedRubric:s.rubric,answer=stage==='before'?r.initial:r.revised
+  const rows=rubric.map(x=>({id:x.id,score:3,quote:answer,comment:'Fixture grade',action:'Add a race test',...(x.criticalRule?{criticalViolation:false}:{})}))
+  return {ok:true,json:async()=>({report:rehearsalReport(checkpointRehearsal(r,rows))})}
 }
 function harness(){
   const h={cursor:0,values:[],effects:[]},guard={current:null},onHome=vi.fn()
@@ -173,5 +180,193 @@ it('blocks next exercise, leave and duplicate retry while retry persistence is p
   expect(owned()).toHaveLength(2);expect(editor(h).props.value).toBe('')
   feedback.props.onAgain() // callback for the previous completed attempt
   expect(editor(h)).toBeTruthy()
+  h.unmount()
+})
+
+it('reconciles an evaluation committed to SQLite while cancellation awaits the IPC acknowledgement',async()=>{
+  const h=await mount();await submitted(h)
+  const entered=Promise.withResolvers(),ack=Promise.withResolvers()
+  fixture.save.mockImplementationOnce(async(...args)=>{
+    const committed=store(...args)
+    entered.resolve()
+    await ack.promise
+    return committed
+  })
+  const request=click(h,'Evaluate comparison')
+  await entered.promise
+  expect(owned()[0].report.rehearsal.phase).toBe('complete')
+  click(h,'Cancel evaluation')
+  expect(await h.guard.current()).toBe(false)
+  ack.resolve();await request
+  const feedback=find(h.render(),n=>n.type==='rehearsal-feedback-fixture')
+  expect(feedback?.props.report.rehearsal).toEqual(owned()[0].report.rehearsal)
+  expect(fixture.fetch).toHaveBeenCalledTimes(1)
+  h.unmount()
+})
+
+it('recovers a committed evaluation whose SQLite acknowledgement was lost',async()=>{
+  const h=await mount();await submitted(h)
+  fixture.save.mockImplementationOnce(async(...args)=>{store(...args);return null})
+  await click(h,'Evaluate comparison')
+  const feedback=find(h.render(),n=>n.type==='rehearsal-feedback-fixture')
+  expect(feedback?.props.report.rehearsal).toEqual(owned()[0].report.rehearsal)
+  expect(fixture.fetch).toHaveBeenCalledTimes(1)
+  h.unmount()
+})
+
+it('adopts a newer persisted evaluation instead of sending a duplicate provider request',async()=>{
+  const h=await mount();await submitted(h)
+  const existing=owned()[0]
+  const response=await evaluationReply(existing.report.rehearsal).json()
+  existing.report=response.report
+  await click(h,'Evaluate comparison')
+  expect(fixture.fetch).not.toHaveBeenCalled()
+  const feedback=find(h.render(),n=>n.type==='rehearsal-feedback-fixture')
+  expect(feedback?.props.report.rehearsal).toEqual(existing.report.rehearsal)
+  h.unmount()
+})
+
+
+it('persists each grade before dispatching another and restarts from the last validated checkpoint',async()=>{
+  const h=await mount();await submitted(h)
+  const stages=[]
+  fixture.fetch.mockImplementation(async(_path,opts)=>{
+    const {config,transcript}=JSON.parse(opts.body)
+    expect(config.rehearsalStep).toBe(true);expect(transcript).toBeUndefined()
+    const r=config.rehearsal
+    expect(r).toEqual(owned()[0].report.rehearsal)
+    const stage=nextRehearsalGrade(r);stages.push(stage)
+    return stages.length===2?{ok:false,json:async()=>({error:'fixture error'})}:stagedReply(r)
+  })
+  await click(h,'Evaluate comparison')
+  expect(stages).toEqual(['before','after'])
+  const before=structuredClone(owned()[0].report.rehearsal.grading.before)
+  expect(owned()[0].evaluationStatus).toBe('failed')
+  h.unmount()
+  const restarted=await mount();await click(restarted,'Resume');await click(restarted,'Evaluate comparison')
+  expect(stages).toEqual(['before','after','after','changed'])
+  expect(owned()[0].report.rehearsal.comparison.original.map(x=>x.before)).toEqual(before)
+  expect(find(restarted.render(),n=>n.type==='rehearsal-feedback-fixture')).toBeTruthy()
+  restarted.unmount()
+})
+
+it('stops after cancellation of an in-flight checkpoint save without discarding that committed grade',async()=>{
+  const h=await mount();await submitted(h)
+  fixture.fetch.mockImplementation(async(_path,opts)=>stagedReply(JSON.parse(opts.body).config.rehearsal))
+  const entered=Promise.withResolvers(),ack=Promise.withResolvers()
+  fixture.save.mockImplementationOnce(async(...args)=>{const committed=store(...args);entered.resolve();await ack.promise;return committed})
+  const request=click(h,'Evaluate comparison');await entered.promise
+  const checkpoint=structuredClone(owned()[0].report.rehearsal)
+  expect(nextRehearsalGrade(checkpoint)).toBe('after')
+  click(h,'Cancel evaluation');ack.resolve();await request
+  expect(fixture.fetch).toHaveBeenCalledTimes(1)
+  await click(h,'Evaluate comparison')
+  expect(fixture.fetch).toHaveBeenCalledTimes(3)
+  expect(JSON.parse(fixture.fetch.mock.calls[1][1].body).config.rehearsal).toEqual(checkpoint)
+  h.unmount()
+})
+
+it('blocks retries until unknown IPC commit state can be reloaded',async()=>{
+  const h=await mount();await submitted(h)
+  fixture.save.mockImplementationOnce(async(...args)=>{
+    store(...args)
+    fixture.get.mockRejectedValueOnce(new Error('database_request_timeout'))
+    return null
+  })
+  await click(h,'Evaluate comparison')
+  expect(await h.guard.current()).toBe(false)
+  expect(find(h.render(),n=>n.type==='button'&&n.props.children==='Evaluate comparison').props.disabled).toBe(true)
+  await click(h,'Reload saved progress')
+  expect(find(h.render(),n=>n.type==='rehearsal-feedback-fixture')?.props.report.rehearsal).toEqual(owned()[0].report.rehearsal)
+  expect(fixture.fetch).toHaveBeenCalledTimes(1)
+  h.unmount()
+})
+
+it('times out an unresponsive evaluation body, retains progress and ignores the late result',async()=>{
+  const h=await mount();await submitted(h)
+  const body=Promise.withResolvers(),entered=Promise.withResolvers()
+  fixture.fetch.mockImplementationOnce(async(_path,opts)=>stagedReply(JSON.parse(opts.body).config.rehearsal))
+  fixture.fetch.mockResolvedValueOnce({ok:true,json:()=>{entered.resolve();return body.promise}})
+  const request=click(h,'Evaluate comparison');await entered.promise
+  const checkpoint=structuredClone(owned()[0].report.rehearsal)
+  expect(nextRehearsalGrade(checkpoint)).toBe('after')
+  await vi.advanceTimersByTimeAsync(REHEARSAL_CLIENT_TIMEOUT_MS)
+  await request
+  expect(fixture.fetch.mock.calls[1][1].signal.aborted).toBe(true)
+  expect(owned()[0].evaluationStatus).toBe('pending')
+  expect(owned()[0].report.rehearsal).toEqual(checkpoint)
+  expect(find(h.render(),n=>n.props.role==='alert')?.props.children).toContain('Evaluation timed out')
+  fixture.fetch.mockImplementation(async(_path,opts)=>stagedReply(JSON.parse(opts.body).config.rehearsal))
+  await click(h,'Evaluate comparison')
+  const scored=structuredClone(owned()[0].report.rehearsal)
+  body.resolve(await stagedReply(checkpoint).json());await settle()
+  expect(owned()[0].report.rehearsal).toEqual(scored)
+  expect(fixture.fetch).toHaveBeenCalledTimes(4)
+  h.unmount()
+})
+
+
+it('recognizes a gateway timeout before attempting to parse a non-JSON response body',async()=>{
+  const h=await mount();await submitted(h)
+  const json=vi.fn(async()=>{throw new SyntaxError('invalid JSON')})
+  fixture.fetch.mockResolvedValueOnce({ok:false,status:504,json})
+  await click(h,'Evaluate comparison')
+  expect(json).not.toHaveBeenCalled()
+  expect(find(h.render(),n=>n.props.role==='alert')?.props.children).toContain('Evaluation timed out')
+  expect(owned()[0].evaluationStatus).toBe('failed')
+  await click(h,'Evaluate comparison')
+  expect(find(h.render(),n=>n.type==='rehearsal-feedback-fixture')).toBeTruthy()
+  h.unmount()
+})
+
+it('keeps the write lock through a deadline while a grade checkpoint acknowledgement is pending',async()=>{
+  const h=await mount();await submitted(h)
+  fixture.fetch.mockImplementation(async(_path,opts)=>stagedReply(JSON.parse(opts.body).config.rehearsal))
+  const entered=Promise.withResolvers(),ack=Promise.withResolvers()
+  fixture.save.mockImplementationOnce(async(...args)=>{const committed=store(...args);entered.resolve();await ack.promise;return committed})
+  const request=click(h,'Evaluate comparison');await entered.promise
+  const checkpoint=structuredClone(owned()[0].report.rehearsal)
+  await vi.advanceTimersByTimeAsync(REHEARSAL_CLIENT_TIMEOUT_MS)
+  expect(await h.guard.current()).toBe(false)
+  expect(fixture.fetch).toHaveBeenCalledTimes(1)
+  ack.resolve();await request
+  expect(owned()[0].report.rehearsal).toEqual(checkpoint)
+  expect(find(h.render(),n=>n.props.role==='alert')?.props.children).toContain('Evaluation timed out')
+  await click(h,'Evaluate comparison')
+  expect(fixture.fetch).toHaveBeenCalledTimes(3)
+  h.unmount()
+})
+
+it('does not adopt an old-owner committed response after the account changes while awaiting its acknowledgement',async()=>{
+  const h=await mount();await submitted(h)
+  const entered=Promise.withResolvers(),ack=Promise.withResolvers()
+  fixture.save.mockImplementationOnce(async(...args)=>{const committed=store(...args);entered.resolve();await ack.promise;return committed})
+  const request=click(h,'Evaluate comparison');await entered.promise
+  fixture.scope='owner-b'
+  ack.resolve();await request
+  expect(owned()).toHaveLength(0)
+  expect(h.render()).toBeNull()
+  h.unmount();fixture.scope='owner-a'
+  expect(owned()[0].report.rehearsal.phase).toBe('complete')
+  const resumed=await mount();await click(resumed,'Review')
+  expect(find(resumed.render(),n=>n.type==='rehearsal-feedback-fixture')).toBeTruthy()
+  resumed.unmount()
+})
+
+it('bounds a hanging pre-provider read and ignores its stale result after a successful retry',async()=>{
+  const h=await mount();await submitted(h)
+  const saved=structuredClone(owned()[0]),entered=Promise.withResolvers(),pending=Promise.withResolvers()
+  fixture.get.mockImplementationOnce(async()=>{entered.resolve();return pending.promise})
+  const request=click(h,'Evaluate comparison');await entered.promise
+  await vi.advanceTimersByTimeAsync(REHEARSAL_CLIENT_TIMEOUT_MS)
+  await request
+  expect(fixture.fetch).not.toHaveBeenCalled()
+  expect(owned()[0]).toEqual(saved)
+  expect(find(h.render(),n=>n.props.role==='alert')?.props.children).toContain('Evaluation timed out')
+  await click(h,'Evaluate comparison')
+  const complete=structuredClone(owned()[0].report.rehearsal)
+  expect(complete.phase).toBe('complete')
+  pending.resolve(saved);await settle()
+  expect(find(h.render(),n=>n.type==='rehearsal-feedback-fixture')?.props.report.rehearsal).toEqual(complete)
   h.unmount()
 })

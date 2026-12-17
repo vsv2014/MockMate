@@ -18,6 +18,13 @@ Start Command:  npm --prefix backend start
 Health Check:   /health
 ```
 
+## Repository deployment and CI map
+
+- **Railway configuration:** [`railway.toml`](../railway.toml) declares a Nixpacks build, the commands above, `/health`, `HOST=0.0.0.0`, hosted mode, one trusted proxy hop, and restart-on-failure retries. The backend package starts with `node server.js`; it does not use PM2. Hosted/public mode requires MongoDB.
+- **Vercel configuration:** [`vercel.json`](../vercel.json) declares the Vite build and `dist` output, enables Git deployments from `main` only, sets a 30-second limit for `api/*.js`, and rewrites selected endpoints to shared functions. This is repository configuration, not proof that a production deployment is currently live or healthy.
+- **GitHub Actions:** [`desktop-ci.yml`](../.github/workflows/desktop-ci.yml) runs Linux/Windows validation and packaged smoke; [`mobile-beta.yml`](../.github/workflows/mobile-beta.yml) checks the private-beta client; release and preview workflows build the Windows channels described in [RELEASE.md](RELEASE.md). Workflow definitions do not prove that all external branch-protection settings or deployment environments are active.
+- **Not adopted in this repository:** no Kubernetes manifests/Helm deployment, Docker deployment definition, groundcover configuration, or PM2 process-manager configuration was found. Do not claim any of these is in use without separate deployment evidence. Likewise, Railway/Vercel config alone does not verify live services.
+
 ## Required hosted configuration
 
 At minimum, configure:
@@ -68,10 +75,17 @@ The backend is authoritative for plan enforcement:
   refunds unused time on socket cleanup. Each 300-second segment reconnects
   with a fresh ticket and a new capped reservation.
 - Configure the ingress/proxy to pass **WebSocket upgrades** over TLS (WSS) to
-  `backend/server.js` on the SAME process as the HTTP ticket issuer. This
-  initial gateway uses a process-local ticket registry: horizontal replicas
-  require sticky routing or a distributed one-use ticket registry. Otherwise
-  issued tickets fail at handshake when load-balanced to a different instance.
+  `backend/server.js` and preserve the accepted Origin. Ticket storage follows
+  the configured account store: hosted/public mode requires `MONGO_URI`, and
+  the Mongo backend stores only the SHA-256 digest in `SttTicket`, then consumes
+  it with one atomic `findOneAndDelete`. An HTTP ticket issued by one backend
+  instance can therefore be consumed once by another instance sharing the same
+  Mongo database; Mongo TTL expiry is cleanup, while the application also checks
+  the 30-second expiry at consumption. Sticky routing is not required for ticket
+  ownership when all replicas share that Mongo store. The file backend is for
+  single-process loopback/development only: although it persists a local JSON
+  file, ticket state is held in per-process memory and is not a cross-replica
+  registry. The server refuses public binding without Mongo.
 - The previous renderer expected direct Deepgram grants. Upgrade the hosted
   Express backend and compatible desktop client together; do not switch just
   one side in the public environment.

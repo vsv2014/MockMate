@@ -1,9 +1,14 @@
-import React, { useEffect, useRef, useState } from 'react'
-import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
-import { RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioRecorder, useAudioRecorderState } from 'expo-audio'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { Alert, AppState, ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioPlayer, useAudioPlayerStatus, useAudioRecorder, useAudioRecorderState } from 'expo-audio'
 import { api, type SyncedSession, type TranscriptTurn, type User } from '../api'
+import { LOCAL_RECORDING_LIMITS, type LocalRecording, type LocalRecordingPurpose } from '../domain/localRecordings'
+import { discardTemporaryRecording, localRecordingStore } from '../domain/localRecordings.native'
 import { sttLanguage, type SessionDraft } from '../domain/session'
 import { theme as T } from '../theme'
+
+type PendingRecording = { uri: string; durationSeconds: number; purpose: LocalRecordingPurpose }
+type RecordingStopReason = 'manual' | 'background' | 'interruption' | 'duration-limit'
 
 export function InterviewSession({ session, draft, user, onEnd }: {
   session: SyncedSession
@@ -19,15 +24,44 @@ export function InterviewSession({ session, draft, user, onEnd }: {
   const [answer, setAnswer] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY)
+  const recorder = useAudioRecorder({ ...RecordingPresets.HIGH_QUALITY, directory: 'cache' })
   const recorderState = useAudioRecorderState(recorder)
+  const player = useAudioPlayer(null, { preferredForwardBufferDuration: 1 })
+  const playerState = useAudioPlayerStatus(player)
   const [transcribing, setTranscribing] = useState(false)
+  const [savingRecording, setSavingRecording] = useState(false)
+  const [localClip, setLocalClip] = useState<LocalRecording | null>(null)
+  const [unsavedRecording, setUnsavedRecording] = useState<PendingRecording | null>(null)
+  const unsavedRecordingRef = useRef<PendingRecording | null>(null)
+  const savingRecordingRef = useRef(false)
+  const persistPendingRef = useRef<((pending: PendingRecording, reason: RecordingStopReason, notify?: boolean) => Promise<void>) | null>(null)
+  const [transcribedClipId, setTranscribedClipId] = useState<string | null>(null)
+  const [playingClipId, setPlayingClipId] = useState<string | null>(null)
+  const [recordingNotice, setRecordingNotice] = useState('')
   const started = useRef(false)
+  const mockQuestionStarted = useRef(false)
+  const recordingPurpose = useRef<LocalRecordingPurpose>(mockMode ? 'answer' : 'question')
+  const finalizingRecording = useRef(false)
+  const mounted = useRef(true)
+  const stopAndSaveRef = useRef<((reason: 'manual' | 'background' | 'interruption' | 'duration-limit', notify?: boolean) => Promise<void>) | null>(null)
   const interviewLanguage = user.language || 'English'
 
-  useEffect(() => () => {
-    try { void recorder.stop().catch(() => {}) } catch {}
-  }, [recorder])
+  useEffect(() => {
+    mounted.current = true
+    const subscription = AppState.addEventListener('change', state => {
+      if (state !== 'active' && (started.current || recorder.isRecording)) {
+        // Never leave an active microphone running behind another app or a locked screen.
+        void stopAndSaveRef.current?.('background')
+      }
+    })
+    return () => {
+      subscription.remove()
+      mounted.current = false
+      if (started.current || recorder.isRecording) void stopAndSaveRef.current?.('background', false)
+      else if (unsavedRecordingRef.current) void persistPendingRef.current?.(unsavedRecordingRef.current, 'background', false)
+      try { player.pause() } catch {}
+    }
+  }, [player, recorder])
 
   const setTranscript = (next: TranscriptTurn[]) => { turnsRef.current = next; setTurns(next) }
   const profile = {
@@ -37,6 +71,77 @@ export function InterviewSession({ session, draft, user, onEnd }: {
     customPrompt: draft.customInstructions,
     language: interviewLanguage,
   }
+
+  const persistPendingRecording = useCallback(async (pending: PendingRecording, reason: RecordingStopReason, notify = true) => {
+    if (savingRecordingRef.current) return
+    savingRecordingRef.current = true
+    if (notify && mounted.current) setSavingRecording(true)
+    try {
+      const saved = await localRecordingStore.save({
+        ownerId: user.id,
+        sessionId: session._id,
+        purpose: pending.purpose,
+        sourceUri: pending.uri,
+        durationSeconds: pending.durationSeconds,
+      })
+      await discardTemporaryRecording(pending.uri).catch(() => {})
+      unsavedRecordingRef.current = null
+      if (notify && mounted.current) {
+        setUnsavedRecording(null)
+        setLocalClip(saved)
+        setTranscribedClipId(null)
+        setPlayingClipId(null)
+        setRecordingNotice(reason === 'background'
+          ? 'Recording stopped when MockMate left the foreground. It is saved on this device and was not uploaded.'
+          : reason === 'duration-limit'
+            ? `The ${LOCAL_RECORDING_LIMITS.maxClipDurationSeconds}-second limit was reached. The clip is saved locally and was not uploaded.`
+            : reason === 'interruption'
+              ? 'Recording stopped after an audio interruption. The clip is saved locally and was not uploaded.'
+              : 'Recording saved on this device. It has not been uploaded.')
+      }
+    } catch (cause) {
+      if (notify && mounted.current) {
+        setUnsavedRecording(pending)
+        setError(cause instanceof Error ? cause.message : 'Could not save the recording on this device. Retry before leaving this session.')
+      }
+    } finally {
+      savingRecordingRef.current = false
+      if (notify && mounted.current) setSavingRecording(false)
+    }
+  }, [session._id, user.id])
+  persistPendingRef.current = persistPendingRecording
+
+  const stopAndSaveRecording = useCallback(async (reason: RecordingStopReason, notify = true) => {
+    if (finalizingRecording.current || (!started.current && !recorder.isRecording)) return
+    finalizingRecording.current = true
+    started.current = false
+    try {
+      try { if (recorder.isRecording) await recorder.stop() } catch { /* still inspect the native recorder URI */ }
+      try { await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true, allowsBackgroundRecording: false }) } catch {}
+      const status = recorder.getStatus()
+      const uri = recorder.uri || status.url
+      if (!uri) throw new Error('The microphone did not produce a recoverable file. You can continue by typing.')
+      const durationSeconds = Math.max(1, Math.min(LOCAL_RECORDING_LIMITS.maxClipDurationSeconds, Math.ceil(Math.max(Number(status.durationMillis) || 0, Number(recorderState.durationMillis) || 0) / 1000)))
+      const pending: PendingRecording = { uri, durationSeconds, purpose: recordingPurpose.current }
+      unsavedRecordingRef.current = pending
+      if (notify && mounted.current) setUnsavedRecording(pending)
+      await persistPendingRecording(pending, reason, notify)
+    } catch (cause) {
+      if (notify && mounted.current) setError(cause instanceof Error ? cause.message : 'Could not finish the recording. You can continue by typing.')
+    } finally {
+      finalizingRecording.current = false
+    }
+  }, [persistPendingRecording, recorder, recorderState.durationMillis])
+  stopAndSaveRef.current = stopAndSaveRecording
+
+  useEffect(() => {
+    if (recorderState.isRecording || !started.current) return
+    const durationMs = Math.max(recorderState.durationMillis || 0, recorder.getStatus().durationMillis || 0)
+    const reason: RecordingStopReason = durationMs >= LOCAL_RECORDING_LIMITS.maxClipDurationSeconds * 1000 - 1000
+      ? 'duration-limit'
+      : 'interruption'
+    void stopAndSaveRecording(reason)
+  }, [recorder, recorderState.durationMillis, recorderState.isRecording, stopAndSaveRecording])
 
   const contextFor = async (query: string) => {
     if (!draft.selectedDocumentIds.length) return ''
@@ -67,12 +172,12 @@ export function InterviewSession({ session, draft, user, onEnd }: {
   }
 
   useEffect(() => {
-    if (mockMode && !started.current) { started.current = true; void nextQuestion([]) }
+    if (mockMode && !mockQuestionStarted.current) { mockQuestionStarted.current = true; void nextQuestion([]) }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const submitMockAnswer = async () => {
     const text = input.trim()
-    if (!text || busy || transcribing || recorderState.isRecording) return
+    if (!text || busy || transcribing || savingRecording || unsavedRecording || recorderState.isRecording || started.current) return
     const previous = turnsRef.current
     setInput('')
     const next = [...previous, { role: 'candidate' as const, text, kind: 'answer' as const, ts: Date.now() }]
@@ -86,7 +191,7 @@ export function InterviewSession({ session, draft, user, onEnd }: {
 
   const generateAnswer = async () => {
     const text = question.trim()
-    if (!text || busy || transcribing || recorderState.isRecording) return
+    if (!text || busy || transcribing || savingRecording || unsavedRecording || recorderState.isRecording || started.current) return
     setBusy(true); setError(''); setAnswer('')
     try {
       const extraContext = await contextFor(text)
@@ -111,39 +216,100 @@ export function InterviewSession({ session, draft, user, onEnd }: {
   }
 
   const toggleRecording = async () => {
-    if (busy || transcribing) return
+    if (busy || transcribing || savingRecording || unsavedRecording) return
     setError('')
+    setRecordingNotice('')
+    if (recorderState.isRecording || started.current) {
+      await stopAndSaveRecording('manual')
+      return
+    }
     try {
-      if (recorderState.isRecording) {
-        await recorder.stop()
-        if (!recorder.uri) throw new Error('The recording could not be saved. You can still type instead.')
-        setTranscribing(true)
-        try {
-          const result = await api.transcribe({ uri: recorder.uri }, sttLanguage(interviewLanguage))
-          if (result.fallback === 'typed-input') {
-            throw new Error('Voice transcription is temporarily unavailable. Type your answer or question instead.')
-          }
-          if (!result.transcript) throw new Error('No speech was detected. Try again or type instead.')
-          if (mockMode) setInput(result.transcript)
-          else setQuestion(result.transcript)
-        } finally { setTranscribing(false) }
-        return
-      }
-
       const permission = await requestRecordingPermissionsAsync()
       if (!permission.granted) throw new Error('Microphone permission was denied. You can continue by typing.')
-      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true })
+      try { player.pause() } catch {}
+      setPlayingClipId(null)
+      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true, allowsBackgroundRecording: false })
       await recorder.prepareToRecordAsync()
-      recorder.record()
+      recordingPurpose.current = mockMode ? 'answer' : 'question'
+      started.current = true
+      recorder.record({ forDuration: LOCAL_RECORDING_LIMITS.maxClipDurationSeconds })
     } catch (cause) {
-      setTranscribing(false)
+      started.current = false
       setError(cause instanceof Error ? cause.message : 'Could not use the microphone. You can continue by typing.')
     }
   }
 
+  const transcribeLocalClip = async () => {
+    if (!localClip || transcribedClipId === localClip.id || busy || transcribing || savingRecording || recorderState.isRecording) return
+    setTranscribing(true); setError(''); setRecordingNotice('')
+    try {
+      const result = await api.transcribe({ uri: localClip.uri, name: 'mockmate-recording.m4a', mimeType: 'audio/mp4' }, sttLanguage(interviewLanguage))
+      if (result.fallback === 'typed-input') throw new Error('Voice transcription is temporarily unavailable. Your local clip is still available; type instead or retry later.')
+      if (!result.transcript) throw new Error('No speech was detected. Your local clip is still available; try again or type instead.')
+      if (mockMode) setInput(result.transcript)
+      else setQuestion(result.transcript)
+      setTranscribedClipId(localClip.id)
+      setRecordingNotice('Transcription returned. The original clip remains on this device until you delete it or it expires.')
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not transcribe the local clip. It remains on this device.')
+    } finally { setTranscribing(false) }
+  }
+
+  const playLocalClip = async () => {
+    if (!localClip) return
+    try {
+      if (playingClipId === localClip.id && playerState.playing) {
+        player.pause()
+        setPlayingClipId(null)
+        return
+      }
+      await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true, allowsBackgroundRecording: false })
+      player.replace(localClip.uri)
+      player.play()
+      setPlayingClipId(localClip.id)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not play the local recording.')
+    }
+  }
+
+  const deleteLocalClip = () => {
+    if (!localClip) return
+    Alert.alert('Delete this local recording?', 'This removes the audio from this device. It does not delete any text already entered into the session.', [
+      { text: 'Keep recording', style: 'cancel' },
+      { text: 'Delete recording', style: 'destructive', onPress: async () => {
+        try {
+          player.pause()
+          await localRecordingStore.delete(user.id, localClip.id)
+          setLocalClip(null); setTranscribedClipId(null); setPlayingClipId(null); setRecordingNotice('')
+        } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not delete the local recording.') }
+      } },
+    ])
+  }
+
+  const retrySavingRecording = async () => {
+    if (!unsavedRecording || savingRecording) return
+    setError('')
+    await persistPendingRecording(unsavedRecording, 'manual')
+  }
+
+  const discardUnsavedRecording = () => {
+    if (!unsavedRecording) return
+    Alert.alert('Discard this unsaved clip?', 'The temporary on-device audio file will be deleted. It has not been uploaded.', [
+      { text: 'Keep clip', style: 'cancel' },
+      { text: 'Discard clip', style: 'destructive', onPress: async () => {
+        try {
+          await discardTemporaryRecording(unsavedRecording.uri)
+          unsavedRecordingRef.current = null
+          setUnsavedRecording(null)
+          setRecordingNotice('The temporary clip was deleted. No audio was uploaded.')
+        } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not discard the temporary clip.') }
+      } },
+    ])
+  }
+
   const end = async () => {
-    if (busy || transcribing || recorderState.isRecording) {
-      setError(recorderState.isRecording ? 'Stop the recording before ending this session.' : 'Wait for the current operation to finish before ending.')
+    if (busy || transcribing || savingRecording || recorderState.isRecording || started.current || unsavedRecording) {
+      setError(unsavedRecording ? 'Retry saving or discard the temporary clip before ending this session.' : recorderState.isRecording ? 'Stop the recording before ending this session.' : 'Wait for the current operation to finish before ending.')
       return
     }
     setBusy(true); setError('')
@@ -154,37 +320,60 @@ export function InterviewSession({ session, draft, user, onEnd }: {
 
   const lastTurn = turns[turns.length - 1]
   const currentQuestion = lastTurn?.role === 'interviewer' ? lastTurn.text : ''
-  const sessionBusy = busy || transcribing || recorderState.isRecording
+  const sessionBusy = busy || transcribing || savingRecording || recorderState.isRecording || started.current || Boolean(unsavedRecording)
 
   return <KeyboardAvoidingView style={styles.wrap} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
     <View style={styles.topbar}><View style={styles.topTitle}><Text style={styles.eyebrow}>{mockMode ? 'VOICE PRACTICE · TEXT BETA' : 'ANSWER ASSIST · TEXT BETA'}</Text><Text style={styles.title}>{session.title}</Text></View><Pressable accessibilityRole="button" onPress={end} disabled={sessionBusy}><Text style={[styles.end, sessionBusy && styles.disabled]}>End</Text></Pressable></View>
     <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <View style={styles.recordingDisclosure} accessibilityRole="text">
+        <Text style={styles.recordingDisclosureTitle}>Microphone is off until you tap Record</Text>
+        <Text style={styles.muted}>Stopped clips are saved in this account’s OS-sandboxed app storage for up to {LOCAL_RECORDING_LIMITS.retentionDays} days (MockMate adds no file-level encryption; maximum {LOCAL_RECORDING_LIMITS.maxRecordingsPerAccount} clips / {Math.round(LOCAL_RECORDING_LIMITS.maxStorageBytesPerAccount / (1024 * 1024))} MB). The oldest clips may be removed at the limit. MockMate does not upload/sync audio unless you tap “Transcribe · upload audio”; OS-level device backups may include app data depending on your settings. Leaving the app stops capture.</Text>
+      </View>
+      {recorderState.isRecording && <Text accessibilityLiveRegion="polite" style={styles.recordingLive}>● MICROPHONE RECORDING · {Math.floor(recorderState.durationMillis / 1000)} / {LOCAL_RECORDING_LIMITS.maxClipDurationSeconds} sec</Text>}
       {mockMode ? <>
         <View style={styles.questionCard}><Text style={styles.label}>INTERVIEWER</Text>{currentQuestion ? <Text style={styles.question}>{currentQuestion}</Text> : <Text style={styles.muted}>{busy ? 'Preparing your next question…' : 'No active question. Retry after resolving the error below.'}</Text>}</View>
         {turns.filter(turn => turn.role === 'candidate').length > 0 && <Text style={styles.progress}>{turns.filter(turn => turn.role === 'candidate').length} answers completed</Text>}
       </> : <>
         <Text style={styles.intro}>Record or type the exact question you heard. MockMate applies this attempt’s playbook and only the documents you selected.</Text>
-        <VoiceButton recording={recorderState.isRecording} busy={transcribing || busy} onPress={toggleRecording} />
+        <VoiceButton recording={recorderState.isRecording || started.current} recordingSeconds={Math.floor(recorderState.durationMillis / 1000)} busy={transcribing || busy || savingRecording || Boolean(unsavedRecording)} onPress={toggleRecording} />
         <TextInput accessibilityLabel="Interview question" value={question} onChangeText={setQuestion} placeholder="What did the interviewer ask?" placeholderTextColor={T.subtle} multiline textAlignVertical="top" style={[styles.input, styles.questionInput]} />
         <Pressable accessibilityRole="button" onPress={generateAnswer} disabled={!question.trim() || sessionBusy} style={[styles.button, (!question.trim() || sessionBusy) && styles.disabled]}><Text style={styles.buttonText}>Generate answer</Text></Pressable>
         {!!answer && <View style={styles.answerCard}><Text style={styles.label}>SUGGESTED ANSWER</Text><Text selectable style={styles.answer}>{answer}</Text></View>}
       </>}
+      {localClip && <View style={styles.localRecordingCard}>
+        <Text style={styles.label}>LOCAL AUDIO · NOT UPLOADED</Text>
+        <Text style={styles.recordingMeta}>{localClip.purpose === 'answer' ? 'Practice answer' : 'Interview question'} · {localClip.durationSeconds}s · {Math.ceil(localClip.bytes / 1024)} KB</Text>
+        <Text style={styles.muted}>Saved on this device. It stays account-scoped here until you delete it or it expires.</Text>
+        <View style={styles.localActions}>
+          <Pressable accessibilityRole="button" onPress={playLocalClip} style={styles.localAction}><Text style={styles.localActionText}>{playingClipId === localClip.id && playerState.playing ? 'Pause playback' : 'Play local clip'}</Text></Pressable>
+          <Pressable accessibilityRole="button" onPress={transcribeLocalClip} disabled={sessionBusy || transcribedClipId === localClip.id} style={[styles.localAction, (sessionBusy || transcribedClipId === localClip.id) && styles.disabled]}><Text style={styles.localActionText}>{transcribedClipId === localClip.id ? 'Transcribed' : 'Transcribe · upload audio'}</Text></Pressable>
+          <Pressable accessibilityRole="button" onPress={deleteLocalClip} disabled={sessionBusy} style={[styles.localAction, sessionBusy && styles.disabled]}><Text style={styles.localActionDanger}>Delete local clip</Text></Pressable>
+        </View>
+      </View>}
+      {unsavedRecording && <View style={styles.errorCard}>
+        <Text style={styles.error}>This temporary clip has not been added to your local library or uploaded. Retry saving it, or explicitly discard it before leaving this session.</Text>
+        <View style={styles.localActions}>
+          <Pressable accessibilityRole="button" onPress={retrySavingRecording} disabled={savingRecording} style={[styles.localAction, savingRecording && styles.disabled]}><Text style={styles.localActionText}>{savingRecording ? 'Saving…' : 'Retry local save'}</Text></Pressable>
+          <Pressable accessibilityRole="button" onPress={discardUnsavedRecording} disabled={savingRecording} style={[styles.localAction, savingRecording && styles.disabled]}><Text style={styles.localActionDanger}>Discard temporary clip</Text></Pressable>
+        </View>
+      </View>}
+      {!!recordingNotice && <View style={styles.recordingNotice}><Text style={styles.recordingNoticeText}>{recordingNotice}</Text></View>}
       {!!error && <View style={styles.errorCard}><Text style={styles.error}>{error}</Text></View>}
-      {busy && <ActivityIndicator color={T.accent} />}
+      {(busy || transcribing || savingRecording) && <ActivityIndicator color={T.accent} />}
     </ScrollView>
-    {mockMode && <View style={styles.composer}><VoiceButton compact recording={recorderState.isRecording} busy={transcribing || busy} onPress={toggleRecording} /><TextInput accessibilityLabel="Your answer" value={input} onChangeText={setInput} placeholder="Answer in your own words…" placeholderTextColor={T.subtle} multiline style={styles.composerInput} /><Pressable accessibilityRole="button" onPress={submitMockAnswer} disabled={!input.trim() || sessionBusy || !currentQuestion} style={[styles.send, (!input.trim() || sessionBusy || !currentQuestion) && styles.disabled]}><Text style={styles.sendText}>Continue</Text></Pressable></View>}
+    {mockMode && <View style={styles.composer}><VoiceButton compact recording={recorderState.isRecording || started.current} recordingSeconds={Math.floor(recorderState.durationMillis / 1000)} busy={transcribing || busy || savingRecording || Boolean(unsavedRecording)} onPress={toggleRecording} /><TextInput accessibilityLabel="Your answer" value={input} onChangeText={setInput} placeholder="Answer in your own words…" placeholderTextColor={T.subtle} multiline style={styles.composerInput} /><Pressable accessibilityRole="button" onPress={submitMockAnswer} disabled={!input.trim() || sessionBusy || !currentQuestion} style={[styles.send, (!input.trim() || sessionBusy || !currentQuestion) && styles.disabled]}><Text style={styles.sendText}>Continue</Text></Pressable></View>}
   </KeyboardAvoidingView>
 }
 
-function VoiceButton({ recording, busy, onPress, compact = false }: { recording: boolean; busy: boolean; onPress: () => void; compact?: boolean }) {
-  return <Pressable accessibilityRole="button" accessibilityLabel={recording ? 'Stop recording' : 'Record with microphone'} disabled={busy} onPress={onPress} style={[styles.voice, compact && styles.voiceCompact, recording && styles.voiceRecording, busy && styles.disabled]}>
-    {busy ? <ActivityIndicator color={T.accent} /> : <Text style={styles.voiceText}>{recording ? '■ Stop' : '● Record'}</Text>}
+function VoiceButton({ recording, busy, onPress, compact = false, recordingSeconds = 0 }: { recording: boolean; busy: boolean; onPress: () => void; compact?: boolean; recordingSeconds?: number }) {
+  return <Pressable accessibilityRole="button" accessibilityLabel={recording ? 'Stop microphone recording' : 'Record with microphone'} accessibilityState={{ busy, selected: recording }} disabled={busy} onPress={onPress} style={[styles.voice, compact && styles.voiceCompact, recording && styles.voiceRecording, busy && styles.disabled]}>
+    {busy ? <ActivityIndicator color={T.accent} /> : <Text style={styles.voiceText}>{recording ? `■ Stop · ${recordingSeconds}s` : '● Record'}</Text>}
   </Pressable>
 }
 
 const styles = StyleSheet.create({
   wrap: { flex: 1, backgroundColor: T.bg }, topbar: { flexDirection: 'row', alignItems: 'center', borderBottomColor: T.border, borderBottomWidth: 1, paddingHorizontal: 18, paddingVertical: 14 }, topTitle: { flex: 1, gap: 3 }, eyebrow: { color: T.accent, fontSize: 10, letterSpacing: 1.4, fontWeight: '800' }, title: { color: T.text, fontSize: 17, fontWeight: '800' }, end: { color: T.danger, padding: 10, fontWeight: '800' },
-  content: { padding: 20, paddingBottom: 120, gap: 16 }, questionCard: { backgroundColor: T.surface, borderColor: 'rgba(20,184,166,0.28)', borderWidth: 1, borderRadius: T.radius, padding: 20, gap: 10 }, label: { color: T.accent, fontSize: 11, fontWeight: '800', letterSpacing: 1.4 }, question: { color: T.text, fontSize: 21, lineHeight: 30, fontWeight: '700' }, muted: { color: T.muted, lineHeight: 20 }, progress: { color: T.subtle, textAlign: 'center' }, intro: { color: T.muted, lineHeight: 21 },
+  content: { padding: 20, paddingBottom: 120, gap: 16 }, recordingDisclosure: { backgroundColor: 'rgba(20,184,166,0.07)', borderColor: 'rgba(20,184,166,0.25)', borderWidth: 1, borderRadius: T.controlRadius, padding: 14, gap: 7 }, recordingDisclosureTitle: { color: T.text, fontWeight: '800' }, recordingLive: { color: '#FDA4AF', fontSize: 12, fontWeight: '900', letterSpacing: 0.8 }, recordingNotice: { backgroundColor: 'rgba(20,184,166,0.08)', borderColor: 'rgba(20,184,166,0.28)', borderWidth: 1, borderRadius: T.controlRadius, padding: 12 }, recordingNoticeText: { color: T.accent, lineHeight: 20 }, localRecordingCard: { backgroundColor: T.surface, borderColor: 'rgba(20,184,166,0.35)', borderWidth: 1, borderRadius: T.radius, padding: 15, gap: 10 }, recordingMeta: { color: T.text, fontWeight: '700' }, localActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 }, localAction: { minHeight: 40, borderColor: T.accent, borderWidth: 1, borderRadius: 10, paddingHorizontal: 11, alignItems: 'center', justifyContent: 'center' }, localActionText: { color: T.accent, fontWeight: '800', fontSize: 12 }, localActionDanger: { color: T.danger, fontWeight: '800', fontSize: 12 }, questionCard: { backgroundColor: T.surface, borderColor: 'rgba(20,184,166,0.28)', borderWidth: 1, borderRadius: T.radius, padding: 20, gap: 10 }, label: { color: T.accent, fontSize: 11, fontWeight: '800', letterSpacing: 1.4 }, question: { color: T.text, fontSize: 21, lineHeight: 30, fontWeight: '700' }, muted: { color: T.muted, lineHeight: 20 }, progress: { color: T.subtle, textAlign: 'center' }, intro: { color: T.muted, lineHeight: 21 },
   input: { color: T.text, backgroundColor: T.surface, borderColor: T.borderStrong, borderWidth: 1, borderRadius: T.controlRadius, paddingHorizontal: 15, paddingVertical: 14, fontSize: 16 }, questionInput: { minHeight: 110 }, button: { minHeight: 52, backgroundColor: T.accent, borderRadius: T.controlRadius, alignItems: 'center', justifyContent: 'center' }, buttonText: { color: '#041311', fontWeight: '800' }, disabled: { opacity: 0.4 }, answerCard: { backgroundColor: 'rgba(20,184,166,0.07)', borderColor: 'rgba(20,184,166,0.28)', borderWidth: 1, borderRadius: T.radius, padding: 18, gap: 10 }, answer: { color: T.text, fontSize: 16, lineHeight: 24 }, errorCard: { backgroundColor: 'rgba(244,63,94,0.1)', borderColor: 'rgba(244,63,94,0.3)', borderWidth: 1, borderRadius: T.controlRadius, padding: 13 }, error: { color: '#FDA4AF' },
   composer: { flexDirection: 'row', alignItems: 'flex-end', gap: 10, borderTopColor: T.border, borderTopWidth: 1, backgroundColor: T.surface, padding: 12 }, composerInput: { flex: 1, maxHeight: 110, color: T.text, backgroundColor: T.elevated, borderRadius: 12, paddingHorizontal: 13, paddingVertical: 11 }, send: { backgroundColor: T.accent, borderRadius: 12, paddingHorizontal: 16, minHeight: 44, justifyContent: 'center' }, sendText: { color: '#041311', fontWeight: '800' },
   voice: { minHeight: 48, borderColor: T.accent, borderWidth: 1, borderRadius: T.controlRadius, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 15 }, voiceCompact: { minHeight: 44, alignSelf: 'flex-end' }, voiceRecording: { borderColor: T.danger, backgroundColor: 'rgba(244,63,94,0.12)' }, voiceText: { color: T.accent, fontWeight: '800' },

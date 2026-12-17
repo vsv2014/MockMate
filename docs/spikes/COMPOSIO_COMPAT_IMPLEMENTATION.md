@@ -10,7 +10,7 @@ This ledger records inert source-preview normalization and tests at the stated b
 | 250 KiB source cap; no silent truncation | Implemented; CI result pending | preview.mjs |
 | Version/hash race detection | Implemented; CI result pending | preview.test.mjs |
 | MockMate account ID precheck | Prototype only; **not production auth** | preview.mjs |
-| Composio SDK package and desktop JavaScript runtime compatibility | Fixture implemented; CI pending | Exact `@composio/core@0.33.0` development dependency; `npm run verify:composio-sdk` imports its public `Composio` export under Node 24 and Electron 44 Node mode on Linux and Windows CI. The fixture does not construct a client or make network calls. |
+| Composio SDK package and desktop JavaScript runtime compatibility | Fixture implemented; CI pending | Exact `@composio/core@0.35.0` development dependency with `@composio/client@2.6.1`; `npm run verify:composio-sdk` imports its public `Composio` export under Node 24 and Electron 45 Node mode on Linux and Windows CI. The fixture does not construct a client or make network calls. |
 | Provider-level OAuth scopes per action | PENDING | Requires actual consent and configuration |
 | Connect Link on packaged Windows | PENDING | Requires real Windows test |
 | Project key safeStorage / hosted secret | PENDING | No credential connected |

@@ -25,6 +25,21 @@
       "pr": 185,
       "ci": 49581152280
     },
+    "localRecording": {
+      "availability": "source-only",
+      "platform": "Windows-first",
+      "participantNoticeRequired": true,
+      "sendsParticipantNotification": false,
+      "recordingMediaUpload": false,
+      "recordingMediaEncryptedAtRest": true,
+      "recordingManifestEncryptedAtRest": true,
+      "recordingRetentionEncryptedAtRest": true,
+      "recordingScopeKeyWrappedByOS": true,
+      "recordingRetentionChoicesDays": [7, 30, 90],
+      "recordingKeepUntilDeleted": true,
+      "legacyRetentionRequiresExplicitAdoption": true,
+      "releaseValidation": "pending"
+    },
     "mobile": {
       "availability": "private-beta"
     },

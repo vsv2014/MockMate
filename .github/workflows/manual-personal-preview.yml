@@ -51,6 +51,8 @@ jobs:
           set -euo pipefail
           npm ci
           npm --prefix backend ci
+      - name: Verify installed Windows FFmpeg version, codecs, license sidecar and digest
+        run: node scripts/verify-recording-ffmpeg.mjs
 
       - name: Production dependency advisory report (required evidence)
         shell: bash
@@ -106,6 +108,8 @@ jobs:
         run: |
           set -euo pipefail
           npx electron-builder --win --publish never
+      - name: Verify FFmpeg inside packaged Windows app
+        run: node scripts/verify-recording-ffmpeg.mjs release/win-unpacked/resources/app.asar.unpacked/node_modules/ffmpeg-static/ffmpeg.exe
 
       - name: Packaged runtime smoke
         shell: pwsh
@@ -149,8 +153,11 @@ jobs:
           GitHub Actions run: $env:RUN_ID
           Security advisory override: $env:AUDIT_OVERRIDE
           This unsigned installer is BYOK/local-only, is NOT security certified, and never auto-updates.
+          It includes the provisional ffmpeg-static package; do not redistribute this test installer. Public distribution remains blocked pending documented Windows and license gates.
+          The local recorder has no media-upload path and MockMate does not encrypt recordings at rest; participant consent is not persisted as proof.
           It has a separate app/shortcut/userData identity from stable MockMate. Do not test with sensitive accounts while advisories are unresolved.
           Windows physical Live/audio/share-preview and other release checks are NOT certified by GitHub Actions.
+          MockMate sends no recording notification to participants; platform or OS indicators may vary. Do not record unless everyone has been told and agreed.
           GitHub Actions artifacts expire; each build must be downloaded and manually installed.
           Do not enter API keys into GitHub Actions; if appropriate, configure them only inside the locally installed app.
           "@ | Set-Content staged/TEST-PREVIEW-NOTICE.txt -Encoding utf8
