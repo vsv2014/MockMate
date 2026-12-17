@@ -22,8 +22,11 @@ check_screen() {
   for i in $(seq 1 12); do
     pid="$(adb shell pidof "$pkg" | tr -d '\r' || true)"
     if [[ -n "$pid" ]]; then
-      adb shell uiautomator dump /sdcard/mockmate-smoke.xml >/dev/null 2>&1 || true
-      adb pull /sdcard/mockmate-smoke.xml "$diag/$name.xml" >/dev/null 2>&1 || true
+      rm -f "$diag/$name.xml"
+      adb shell rm -f /sdcard/mockmate-smoke.xml
+      if adb shell uiautomator dump /sdcard/mockmate-smoke.xml >/dev/null 2>&1; then
+        adb pull /sdcard/mockmate-smoke.xml "$diag/$name.xml" >/dev/null 2>&1 || true
+      fi
       if [[ -s "$diag/$name.xml" ]] && python3 - "$diag/$name.xml" <<'PY'
 import sys, xml.etree.ElementTree as ET
 try:

@@ -3,7 +3,7 @@ name: Personal Android APK (no store publication)
 on:
   push:
     branches: [ci/android-personal-build-20261217]
-    paths: ['.github/workflows/mobile-personal-apk.yml']
+    paths: ['.github/workflows/mobile-personal-apk.yml', 'mobile/**']
   workflow_dispatch:
 
 permissions:

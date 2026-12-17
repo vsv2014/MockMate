@@ -3,7 +3,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import ts from 'typescript'
+import { createRequire } from 'node:module'
+const { parse } = createRequire(import.meta.url)('@babel/parser')
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const exists = p => { try { return fs.statSync(p).isFile() } catch { return false } }
@@ -28,19 +29,23 @@ function resolve(from, spec, platform) {
 for (const platform of ['android','ios']) {
   const edges = new Map()
   for (const file of sources) {
-    const ast = ts.createSourceFile(file, fs.readFileSync(file,'utf8'), ts.ScriptTarget.Latest, true)
+    const ast = parse(fs.readFileSync(file,'utf8'), { sourceType: 'unambiguous', plugins: ['typescript', ...(file.endsWith('.tsx') || file.endsWith('.jsx') ? ['jsx'] : [])] })
     const deps = []
     function visit(n) {
       let spec
-      if (ts.isImportDeclaration(n) && !n.importClause?.isTypeOnly) spec=n.moduleSpecifier
-      else if (ts.isExportDeclaration(n) && !n.isTypeOnly) spec=n.moduleSpecifier
-      else if (ts.isCallExpression(n) && (n.expression.kind===ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text==='require'))) spec=n.arguments[0]
-      if (spec && ts.isStringLiteralLike(spec) && spec.text.startsWith('.')) {
-        const target = resolve(file,spec.text,platform)
-        if (target===file) throw Error('Metro '+platform+' self-import: '+rel(file)+' -> '+spec.text)
+      if (n.type==='ImportDeclaration' && n.importKind!=='type') spec=n.source
+      else if ((n.type==='ExportNamedDeclaration' || n.type==='ExportAllDeclaration') && n.exportKind!=='type') spec=n.source
+      else if (n.type==='ImportExpression') spec=n.source
+      else if (n.type==='CallExpression' && (n.callee.type==='Import' || (n.callee.type==='Identifier' && n.callee.name==='require'))) spec=n.arguments[0]
+      if (spec?.type==='StringLiteral' && spec.value.startsWith('.')) {
+        const target = resolve(file,spec.value,platform)
+        if (target===file) throw Error('Metro '+platform+' self-import: '+rel(file)+' -> '+spec.value)
         if (sourceSet.has(target)) deps.push(target)
       }
-      ts.forEachChild(n,visit)
+      for (const value of Object.values(n)) {
+        if (Array.isArray(value)) { for (const child of value) if (child?.type) visit(child) }
+        else if (value?.type) visit(value)
+      }
     }
     visit(ast)
     edges.set(file,deps)
