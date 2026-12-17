@@ -1,6 +1,6 @@
 # MockMate mobile beta runbook
 
-The iOS and Android client is private-beta source at mobile version `1.5.0`, using Expo SDK 57, React Native 0.86 and TypeScript. The mobile version is tracked independently of desktop. [Mobile package](../mobile/package.json) · [Expo app configuration](../mobile/app.json)
+The iOS and Android client is private-beta source at mobile version `1.5.0`, using Expo SDK 58, React 19.3.0, React Native 0.88.2 and TypeScript 7. The mobile version is tracked independently of desktop. [Mobile package](../mobile/package.json) · [Expo app configuration](../mobile/app.json)
 
 Mobile supports interview preparation, practice and assistance permitted by the assessment. Capture is limited to user-initiated microphone clips.
 
@@ -14,7 +14,7 @@ Mobile supports interview preparation, practice and assistance permitted by the 
 
 ## Run source checks
 
-From the repository root with Node 24, install the mobile lockfile, audit all mobile dependencies, and run TypeScript and domain tests. Expo exports provide an additional bundle check for each platform. The mobile-only `.npmrc` uses legacy peer resolution to avoid the mixed Expo 57/58 dependency tree observed with normal resolution, which failed both Metro exports; do not remove it without regenerating the lock and re-running both native exports.
+From the repository root with Node 24, install the mobile lockfile, audit all mobile dependencies, and run TypeScript and domain tests. Expo exports provide an additional bundle check for each platform. The mobile lockfile uses standard npm peer-dependency validation; keep SDK 58, React, React Native, and Expo modules aligned with the SDK's bundled native-module map, then re-run both native exports after dependency changes.
 
 ```bash
 npm --prefix mobile ci
@@ -29,7 +29,9 @@ The mobile workflow runs verification on mobile or workflow PR changes, fails on
 
 On December 2, 2026, source revision `f7f9b30` passed TypeScript, all eight mobile domain tests and offline Expo exports for iOS and Android on Node 24.22.3.
 
-On December 17, 2026, the current working tree passed the mobile TypeScript check, 16/16 domain tests, full mobile `npm audit` with zero findings, Expo config validation, and offline iOS/Android exports on Node 24.21.0. Clean installs and checks were exercised with npm 10.9.8 and npm 11.21.3. These are source/bundle checks only; they do not establish microphone, playback, persistence, interruption, account-switch, backup or deletion behavior on a physical device.
+A pre-refresh mobile source validation recorded on December 17, 2026 passed TypeScript, 16/16 domain tests, mobile `npm audit` with zero findings, Expo config validation, and offline iOS/Android exports on Node 24.21.0 using npm 10.9.8 and npm 11.21.3. That record predates the dependency refresh below.
+
+The December 17, 2026 dependency refresh was validated in this sandbox with Node 24.21.0 and npm 11.21.3. After a clean `npm ci --ignore-scripts`, mobile TypeScript and all 16 domain tests passed, `npm audit --audit-level=low` reported zero findings, and offline iOS/Android JavaScript exports succeeded. `EXPO_OFFLINE=1 npx expo install --check` reports the SDK-aligned dependencies as up to date but warns that offline validation is unreliable. Install scripts were skipped because the sandbox could not reach GitHub's release-asset host; these source/bundle checks do not establish microphone, playback, persistence, interruption, account-switch, backup or deletion behavior on a physical device.
 
 For an interactive source run, set `EXPO_PUBLIC_API_BASE` and run `npm run mobile:start` from the root. `npm run mobile:ios` and `npm run mobile:android` open the corresponding emulator or simulator when installed. [Source commands](../package.json)
 

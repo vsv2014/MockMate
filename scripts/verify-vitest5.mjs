@@ -6,7 +6,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
 const lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'))
 
-const expected = '5.0.3'
+const expected = '5.1.2'
 const spec = pkg.devDependencies?.vitest
 const lockedSpec = lock.packages?.['']?.devDependencies?.vitest
 const resolved = lock.packages?.['node_modules/vitest']?.version

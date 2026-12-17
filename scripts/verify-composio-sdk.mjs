@@ -3,8 +3,8 @@ import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 
-const SDK_VERSION = '0.33.0'
-const CLIENT_VERSION = '2.1.36'
+const SDK_VERSION = '0.35.0'
+const CLIENT_VERSION = '2.6.1'
 const SDK_LOCK_PATH = 'node_modules/@composio/core'
 const CLIENT_LOCK_PATH = 'node_modules/@composio/client'
 const childMode = process.argv.includes('--electron-child')

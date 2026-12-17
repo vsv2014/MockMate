@@ -7,10 +7,11 @@ const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
 const lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'))
 
 const expected = {
-  electron: '44.12.0',
-  'electron-builder': '26.17.0',
-  'electron-updater': '6.8.10',
+  electron: '45.8.1',
+  'electron-builder': '26.18.0',
+  'electron-updater': '6.8.11',
 }
+const safeTarVersion = '8.1.9'
 
 function assert(condition, message) {
   if (!condition) throw new Error(message)
@@ -32,5 +33,7 @@ assert(lock.packages?.['']?.dependencies?.['electron-updater'] === expected['ele
 assert(lock.packages?.['node_modules/electron']?.version === expected.electron, 'resolved electron version must match')
 assert(lock.packages?.['node_modules/electron-builder']?.version === expected['electron-builder'], 'resolved electron-builder version must match')
 assert(lock.packages?.['node_modules/electron-updater']?.version === expected['electron-updater'], 'resolved electron-updater version must match')
+assert(pkg.overrides?.tar === safeTarVersion, `tar override must be ${safeTarVersion}`)
+assert(lock.packages?.['node_modules/tar']?.version === safeTarVersion, `resolved tar must be ${safeTarVersion}`)
 
-console.log(`Platform dependency contract verified: Electron ${expected.electron}, builder ${expected['electron-builder']}, updater ${expected['electron-updater']}`)
+console.log(`Platform dependency contract verified: Electron ${expected.electron}, builder ${expected['electron-builder']}, updater ${expected['electron-updater']}, tar ${safeTarVersion}`)
