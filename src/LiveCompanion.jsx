@@ -5,6 +5,20 @@ import { showFullCodeDuringStream } from '../shared/answerQuality'
 // Debounce indexing prefetch without changing its independent retrieval deadline.
 const RAG_PREFETCH_DEBOUNCE_MS = 320
 
+async function companionRequest(path, options = {}) {
+  const response = await apiFetch(path, {
+    ...options,
+    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+  })
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    const error = new Error(data?.error || `Phone companion request failed (${response.status}).`)
+    error.status = response.status
+    throw error
+  }
+  return data
+}
+
 import React, { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo } from 'react'
 import { apiFetch } from './lib/apiClient'
 import { useSystemAudio } from './useSystemAudio'
@@ -23,6 +37,8 @@ import { CodeBlock } from './components/CodeBlock.jsx'
 import ApiKeysPanel from './ApiKeys'
 import { appendCapturedTurns, sqliteEnabled } from './lib/desktopSessionStore'
 import { activeAccountScope } from './lib/accountScope'
+import { usesDeviceLocalAccounts } from './auth/api'
+import { buildCompanionSnapshot, formatCompanionCode } from './live/companionRelay.js'
 import { preserveLiveSession } from './lib/liveSessionPersistence'
 import { saveLiveCheckpoint, loadLiveCheckpoint, clearLiveCheckpoint, checkpointToConversation } from './lib/liveCheckpoint'
 import { fmtClock } from './lib/ui'
@@ -209,6 +225,15 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
   if (!genManagerRef.current) genManagerRef.current = createGenerationManager()
   const liveHintTraceRef = useRef(null)
   const sessionActiveRef = useRef(true)
+  const [phoneCompanionPanelOpen, setPhoneCompanionPanelOpen] = useState(false)
+  const [phoneCompanion, setPhoneCompanion] = useState(null)
+  const phoneCompanionRef = useRef(null)
+  phoneCompanionRef.current = phoneCompanion
+  const phoneCompanionSnapshotRef = useRef(null)
+  const [phoneCompanionBusy, setPhoneCompanionBusy] = useState(false)
+  const [phoneCompanionError, setPhoneCompanionError] = useState('')
+  const [phoneCompanionCopied, setPhoneCompanionCopied] = useState(false)
+  const canUsePhoneCompanion = isManaged() && !usesDeviceLocalAccounts
   const closeCaptureJournalRef = useRef(null)
   const checkpointRowsRef = useRef(transcript)
   checkpointRowsRef.current = transcript
@@ -510,6 +535,9 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
         saveLiveCheckpoint({ sessionId: sessionIdRef.current, transcript: checkpointRowsRef.current })
       }
       sessionActiveRef.current = false
+      const companionId = phoneCompanionRef.current?.id
+      phoneCompanionRef.current = null
+      if (companionId) void companionRequest(`/companion/${encodeURIComponent(companionId)}`, { method: 'DELETE', timeoutMs: 8000 }).catch(() => {})
       cancelSpeculativeRag()
       speculativeHintRef.current?.cancel('unmount')
       try { genManagerRef.current?.cancelCurrent?.('unmount') } catch {}
@@ -561,6 +589,177 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
   const latestQuestion = questionFeed[0]
   const latestQuestionId = latestQuestion?.questionId
   const latestHasAnswer = !!(latestQuestion?.hint && (latestQuestion.answer?.trim() || latestQuestion.hint.incomplete))
+  // The companion snapshot must come from one question row only. Falling back to
+  // the global `hint` here can pair a prior answer with a newly committed question
+  // while microphone input is awaiting manual confirmation.
+  const relayHint = latestQuestion?.hint || null
+  const latestQuestionIsGenerating = hintLoading && latestQuestion?.questionId === activeQuestionIdRef.current
+  phoneCompanionSnapshotRef.current = buildCompanionSnapshot({
+    questionId: latestQuestion?.questionId,
+    question: latestQuestion?.text,
+    status: latestQuestionIsGenerating ? 'thinking'
+      : relayHint?.failed || latestQuestion?.status === 'failed' ? 'failed'
+        : (relayHint || latestQuestion?.answer ? 'ready' : 'waiting'),
+    hint: relayHint,
+    answer: latestQuestion?.answer,
+  })
+
+  useEffect(() => {
+    const id = phoneCompanion?.id
+    if (!id) return
+    let active = true
+    let stopped = false
+    let delay = 2500
+    let timer
+    let controller
+    const refresh = async () => {
+      controller = new AbortController()
+      try {
+        const data = await companionRequest(`/companion/${encodeURIComponent(id)}`, {
+          signal: controller.signal, timeoutMs: 8000,
+        })
+        if (!active) return
+        if (data.status === 'expired') {
+          stopped = true
+          setPhoneCompanion(current => {
+            if (current?.id !== id) return current
+            const next = { ...current, status: 'expired' }
+            phoneCompanionRef.current = next
+            return next
+          })
+          return
+        }
+        setPhoneCompanion(current => {
+          if (current?.id !== id) return current
+          const next = { ...current, status: data.status, codeExpiresAt: data.codeExpiresAt || current.codeExpiresAt }
+          phoneCompanionRef.current = next
+          return next
+        })
+        setPhoneCompanionError('')
+        delay = 2500
+      } catch (cause) {
+        if (!active || controller.signal.aborted) return
+        if (cause?.status === 404) {
+          stopped = true
+          setPhoneCompanion(current => {
+            if (current?.id !== id) return current
+            const next = { ...current, status: 'ended' }
+            phoneCompanionRef.current = next
+            return next
+          })
+        } else {
+          setPhoneCompanionError(cause instanceof Error ? cause.message : 'Could not refresh the phone pairing.')
+          delay = 5000
+        }
+      } finally {
+        if (active && !stopped) timer = setTimeout(refresh, delay)
+      }
+    }
+    void refresh()
+    return () => {
+      active = false
+      clearTimeout(timer)
+      controller?.abort()
+    }
+  }, [phoneCompanion?.id])
+
+  useEffect(() => {
+    const id = phoneCompanion?.id
+    if (!id || phoneCompanion.status !== 'paired') return
+    let active = true
+    let stopped = false
+    let pending = false
+    let delay = 400
+    let timer
+    let controller
+    let lastSent = ''
+    const publish = async () => {
+      if (!active || pending) return
+      const snapshot = phoneCompanionSnapshotRef.current
+      const serialized = snapshot ? JSON.stringify(snapshot) : ''
+      if (!serialized || serialized === lastSent) {
+        timer = setTimeout(publish, delay)
+        return
+      }
+      pending = true
+      controller = new AbortController()
+      try {
+        await companionRequest(`/companion/${encodeURIComponent(id)}/snapshot`, {
+          method: 'PUT', body: serialized, signal: controller.signal, timeoutMs: 9000,
+        })
+        lastSent = serialized
+        delay = 400
+        setPhoneCompanionError('')
+      } catch (cause) {
+        if (!active || controller.signal.aborted) return
+        if (cause?.status === 404) {
+          stopped = true
+          setPhoneCompanion(current => {
+            if (current?.id !== id) return current
+            const next = { ...current, status: 'ended' }
+            phoneCompanionRef.current = next
+            return next
+          })
+        } else {
+          setPhoneCompanionError(cause instanceof Error ? cause.message : 'Could not send the latest hint to the phone.')
+          delay = Math.min(delay * 2, 5000)
+        }
+      } finally {
+        pending = false
+        if (active && !stopped) timer = setTimeout(publish, delay)
+      }
+    }
+    void publish()
+    return () => {
+      active = false
+      clearTimeout(timer)
+      controller?.abort()
+    }
+  }, [phoneCompanion?.id, phoneCompanion?.status])
+
+  async function createPhoneCompanion() {
+    if (!canUsePhoneCompanion) {
+      setPhoneCompanionError('Phone Companion requires Live in Managed mode and the same hosted MockMate account on both devices.')
+      return
+    }
+    setPhoneCompanionBusy(true); setPhoneCompanionError('')
+    try {
+      const data = await companionRequest('/companion/pairings', {
+        method: 'POST', body: '{}', timeoutMs: 10_000,
+      })
+      if (!data?.id || !data?.code) throw new Error('The server returned an incomplete pairing code. Retry.')
+      const next = { id: String(data.id), code: String(data.code), codeExpiresAt: data.codeExpiresAt, expiresAt: data.expiresAt, status: 'waiting' }
+      phoneCompanionRef.current = next
+      setPhoneCompanion(next)
+      setPhoneCompanionCopied(false)
+    } catch (cause) {
+      setPhoneCompanionError(cause instanceof Error ? cause.message : 'Could not create a phone pairing code.')
+    } finally { setPhoneCompanionBusy(false) }
+  }
+
+  async function stopPhoneCompanion() {
+    const current = phoneCompanionRef.current
+    if (!current?.id || phoneCompanionBusy) return
+    setPhoneCompanionBusy(true); setPhoneCompanionError('')
+    try {
+      await companionRequest(`/companion/${encodeURIComponent(current.id)}`, { method: 'DELETE', timeoutMs: 8000 })
+      phoneCompanionRef.current = null
+      setPhoneCompanion(null)
+    } catch (cause) {
+      if (cause?.status === 404) {
+        phoneCompanionRef.current = null
+        setPhoneCompanion(null)
+      } else setPhoneCompanionError(cause instanceof Error ? cause.message : 'Could not stop phone sharing.')
+    } finally { setPhoneCompanionBusy(false) }
+  }
+
+  async function copyPhoneCompanionCode() {
+    const code = formatCompanionCode(phoneCompanion?.code)
+    const copied = await copyText(code)
+    setPhoneCompanionCopied(copied)
+    if (!copied) setPhoneCompanionError('Could not copy the code. Select and copy it manually.')
+  }
+
   const releaseProgrammaticScroll = useCallback(() => {
     clearTimeout(programmaticScrollTimerRef.current)
     programmaticScrollRef.current = false
@@ -1640,6 +1839,10 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
     try { metricsRef.current?.end({ tokens: usage.tokens, cost: usage.cost }) } catch {}
     metricsRef.current = null
     sessionActiveRef.current = false
+    const companionId = phoneCompanionRef.current?.id
+    phoneCompanionRef.current = null
+    if (companionId) void companionRequest(`/companion/${encodeURIComponent(companionId)}`, { method: 'DELETE', timeoutMs: 8000 }).catch(() => {})
+    setPhoneCompanion(null)
     // The full conversation below becomes authoritative at End.
     closeCaptureJournalRef.current?.()
     setSwitchingAudio(false)
@@ -1779,6 +1982,10 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
             else openProtectedPip()
           } else setVerifyTip(v => !v)
         }}>Privacy</button>
+      <button type="button" aria-label="Phone companion" aria-pressed={phoneCompanionPanelOpen}
+        onClick={() => setPhoneCompanionPanelOpen(open => !open)}>
+        {phoneCompanion?.status === 'paired' ? 'Phone ✓' : 'Phone'}
+      </button>
     </>
   )
   const liveOptions = (
@@ -1833,6 +2040,40 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
       clickThrough={clickThrough} onClickThrough={onClickThrough}
       onClose={endSession} extra={titleExtra}>
       <div className="mm-live-body" style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }}>
+      {phoneCompanionPanelOpen && <section role="region" aria-label="Phone companion setup" data-mm-hit="1" onMouseDown={event => event.stopPropagation()}
+        style={{ flexShrink: 0, maxHeight: '42%', overflowY: 'auto', padding: '10px 12px', background: 'rgba(8,24,31,0.98)', borderBottom: `1px solid ${T.borderStrong}`, color: T.text1, fontSize: 'var(--live-support)', lineHeight: 1.45 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <strong style={{ color: '#5eead4', flex: 1 }}>Phone companion{phoneCompanion?.status === 'paired' ? ' · connected' : ''}</strong>
+          <button type="button" onClick={() => setPhoneCompanionPanelOpen(false)} style={btn('rgba(255,255,255,0.08)', T.text2)}>Close</button>
+        </div>
+        {!phoneCompanion || ['expired', 'ended'].includes(phoneCompanion.status) ? <>
+          <p style={{ margin: '6px 0 8px', color: T.text2 }}>After you create a one-use code, pair the phone signed in to the same hosted MockMate account. MockMate relays only the current question and allowlisted hint text over HTTPS—no raw audio, full transcript, résumé, profile, or screen capture. The latest hint is deleted when you stop sharing, end Live, or delete the account; a two-hour TTL is the safety net if cleanup cannot reach the server.</p>
+          {!canUsePhoneCompanion && <p style={{ margin: '0 0 8px', color: '#fcd34d' }}>This needs desktop Live in Managed mode with a hosted account. Local/BYOK accounts cannot securely connect to the phone app.</p>}
+          <button type="button" disabled={!canUsePhoneCompanion || phoneCompanionBusy} onClick={createPhoneCompanion}
+            style={{ ...btn('rgba(20,184,166,0.2)', '#5eead4'), border: '1px solid rgba(20,184,166,0.4)', fontWeight: 700 }}>
+            {phoneCompanionBusy ? 'Creating code…' : 'Create pairing code'}
+          </button>
+        </> : phoneCompanion.status === 'waiting' ? <>
+          <p style={{ margin: '6px 0 8px', color: T.text2 }}>On the phone, open Companion, sign in to this same account, and enter this one-time code.</p>
+          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+            <strong aria-label="One-time phone pairing code" style={{ fontFamily: T.fontMono, fontSize: 'calc(var(--live-support) * 1.2)', letterSpacing: 2, color: T.text1 }}>{formatCompanionCode(phoneCompanion.code)}</strong>
+            <button type="button" onClick={copyPhoneCompanionCode} style={btn('rgba(20,184,166,0.2)', '#5eead4')}>{phoneCompanionCopied ? 'Copied' : 'Copy code'}</button>
+          </div>
+          <div style={{ marginTop: 4, color: T.text3 }}>Code expires {phoneCompanion.codeExpiresAt ? new Date(phoneCompanion.codeExpiresAt).toLocaleTimeString() : 'in 10 minutes'}. It can be used only once by this account.</div>
+          {!!phoneCompanionError && <div role="alert" style={{ marginTop: 6, color: '#fca5a5' }}>{phoneCompanionError}</div>}
+          <button type="button" onClick={stopPhoneCompanion} disabled={phoneCompanionBusy} style={{ ...btn('rgba(255,255,255,0.08)', T.text2), marginTop: 7 }}>Cancel pairing</button>
+        </> : <>
+          <p role="status" style={{ margin: '6px 0 8px', color: phoneCompanion.status === 'paired' ? '#5eead4' : '#fcd34d' }}>
+            {phoneCompanion.status === 'paired' ? 'Phone connected. New committed questions and private hints will be relayed to that account’s phone.' : 'This pairing code expired or the phone disconnected. Create a new code to reconnect.'}
+          </p>
+          {!!phoneCompanionError && <div role="alert" style={{ marginBottom: 6, color: '#fca5a5' }}>{phoneCompanionError}</div>}
+          <button type="button" onClick={phoneCompanion.status === 'paired' ? stopPhoneCompanion : createPhoneCompanion} disabled={phoneCompanionBusy}
+            style={phoneCompanion.status === 'paired' ? { ...btn('rgba(239,68,68,0.14)', '#fca5a5'), border: '1px solid rgba(239,68,68,0.35)' } : btn('rgba(20,184,166,0.2)', '#5eead4')}>
+            {phoneCompanionBusy ? 'Working…' : phoneCompanion.status === 'paired' ? 'Stop phone sharing' : 'Create a new code'}
+          </button>
+        </>}
+        {!!phoneCompanionError && (!phoneCompanion || ['expired', 'ended'].includes(phoneCompanion.status)) && <div role="alert" style={{ marginTop: 6, color: '#fca5a5' }}>{phoneCompanionError}</div>}
+      </section>}
       <div ref={feedRef} className="mm-live-feed" role="region" aria-label="Interview feed" tabIndex={0}
         onWheel={releaseProgrammaticScroll} onTouchStart={releaseProgrammaticScroll}
         onKeyDown={event => {

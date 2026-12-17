@@ -20,7 +20,7 @@ Updated December 17, 2026. `main` is at the baseline after [PR #185](https://git
 | P1 | Managed and billing | Exercise production HTTPS/WSS, Mongo, Deepgram, metering, rate limits, graceful settlement and crash reconciliation. Validate email delivery and Stripe webhook replay, downgrade and failure paths. Compare Managed and BYOK with the same deterministic provider failures. [Hosted setup](DEPLOY_BACKEND.md) · [STT accounting #69](https://github.com/vsv2014/MockMate/issues/69) |
 | P1 | Public product documentation | Maintain release metadata, website/dashboard links, README and current source availability; run the offline consistency check on every build. Capture verified product media from an approved clean test workspace. [Release guide](RELEASE.md) |
 | P1 | Codebase maintenance | Extract screenshot orchestration with one native listener. Separate Live audio and journal lifetimes. Address repeated STT transport and release staging steps after recording parity. Enforce the embedded preview feed check. [Refactor record](PR_REVIEW_SEQUENCE_2026-12-02.md#remaining-refactors) · [Post-merge findings](LIFECYCLE_BUG_HUNT_2026-12-02.md#post-merge-feature-and-architecture-audit) |
-| P2 | ARCH and mobile | Validate copied-outcome retention after History deletion, explicit diagram completion, and hosted screen quota settlement against provider usage. Extend Operations replay from the screenshot rate-limit case to key reload and stopped service. Run device-based mobile practice, document upload and Duo pairing checks. [ARCH audit](JOURNEY_ARCH_MODEL_AUDIT_2026-12-03.md#remaining-acceptance) · [Artemis evaluation pilot](ARTEMIS_ARCH_COMPARISON_2026-12-03.md#implemented-pilot) · [Mobile beta](MOBILE_BETA.md) |
+| P2 | ARCH and mobile | Validate copied-outcome retention after History deletion, explicit diagram completion, and hosted screen quota settlement against provider usage. Extend Operations replay from the screenshot rate-limit case to key reload and stopped service. Run device-based mobile practice, document upload and phone-companion round-trip checks; qualify desktop Duo separately. [ARCH audit](JOURNEY_ARCH_MODEL_AUDIT_2026-12-03.md#remaining-acceptance) · [Artemis evaluation pilot](ARTEMIS_ARCH_COMPARISON_2026-12-03.md#implemented-pilot) · [Mobile beta](MOBILE_BETA.md) |
 
 ## Release gates
 
@@ -48,7 +48,7 @@ Updated December 17, 2026. `main` is at the baseline after [PR #185](https://git
 
 - Verify typed and voice practice, native upload and session recovery on physical iOS and Android devices. Record audio interruption, network loss, token expiry, account deletion and privacy-label evidence. [Mobile beta](MOBILE_BETA.md)
 - Plan offline-safe profile/history, weak-area drills and reminders after reliable beta sync. Keep queued actions and sync state visible.
-- Validate authenticated, short-lived link/code pairing before adding consented second-device session health or revocable collaborator controls.
+- Source implementation now pairs a phone to desktop Live through an authenticated HTTPS relay: one-use account-bound code, current-question/current-hint snapshot only, and deletion/TTL cleanup. Remaining acceptance: real hosted backend and physical iOS/Android round trips, background/foreground recovery, code expiry/replay/wrong-account tests on device, and privacy/retention review. Treat the desktop companion as a separate product surface from Duo; do not imply phone call-audio capture or desktop feature parity. [Mobile beta](MOBILE_BETA.md)
 
 ### ARCH and career
 

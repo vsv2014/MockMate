@@ -70,6 +70,14 @@ export function isValidPairCode(value = '') {
   return code.length >= 6 && code.length <= 8
 }
 
+const COMPANION_CODE = /^[A-HJ-NP-Z2-9]{12}$/
+export function normalizeCompanionCode(value = '') {
+  return String(value || '').trim().toUpperCase().replace(/[\s-]/g, '')
+}
+export function isValidCompanionCode(value = '') {
+  return COMPANION_CODE.test(normalizeCompanionCode(value))
+}
+
 export function duoInviteUrl(code = '', baseUrl = 'https://app.mockmate.ai') {
   const cleanBase = String(baseUrl || 'https://app.mockmate.ai').trim().replace(/\/$/, '')
   const cleanCode = normalizePairCode(code)

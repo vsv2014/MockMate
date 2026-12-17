@@ -25,6 +25,7 @@ function liveAudioHarness() {
     candidateAudio: { stop: vi.fn() }, audioOpts: () => ({}), finalizeOffOnceRef: { current: false },
     audio: { stop: vi.fn(), restart: vi.fn(), setFinalizeOnPause: vi.fn() },
     closeCaptureJournalRef: { current: null }, localRecordingControlRef: { current: null },
+    phoneCompanionRef: { current: null }, setPhoneCompanion: vi.fn(), companionRequest: vi.fn(async () => ({})),
     sessionActiveRef: { current: true }, metricsRef: { current: null }, usage: {},
     onSessionEnd: vi.fn(), speculativeHintRef: { current: null }, genManagerRef: { current: null },
     stopSpeaking: vi.fn(), postMetaTimerRef: { current: null }, interviewStateRef: { current: null },

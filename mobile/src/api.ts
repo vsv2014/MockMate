@@ -50,6 +50,28 @@ export type InterviewTurn = { say: string; kind?: 'question' | 'followup'; quest
 export type Hint = { fullAnswer?: string; sampleAnswer?: string; opener?: string; keyPoints?: string[]; skip?: boolean; confidence?: string }
 export type TranscriptTurn = { role: 'interviewer' | 'candidate' | 'assistant'; text: string; kind?: 'question' | 'followup' | 'answer'; ts?: number }
 export type TranscriptionResult = { transcript: string; duration: number; degraded?: boolean; fallback?: 'typed-input'; provider?: string }
+export type LiveCompanionHint = {
+  opener?: string
+  keyPoints?: string[]
+  watchOut?: string
+  fullAnswer?: string
+  confidence?: string
+  incomplete?: boolean
+}
+export type LiveCompanionSnapshot = {
+  questionId: string
+  question: string
+  status: 'waiting' | 'thinking' | 'ready' | 'failed'
+  hint: LiveCompanionHint | null
+  updatedAt: string
+}
+export type LiveCompanionState = {
+  status: 'waiting' | 'paired' | 'expired'
+  codeExpiresAt: string | null
+  expiresAt: string
+  snapshotRevision: number
+  snapshot: LiveCompanionSnapshot | null
+}
 
 export class ApiError extends Error {
   constructor(message: string, readonly status = 0) {
@@ -144,6 +166,17 @@ export const api = {
   },
   account: () => request<Account>('/auth/me', { auth: true }),
   sessions: () => request<{ sessions: SyncedSession[] }>('/sessions', { auth: true }),
+  pairCompanion: (code: string) => request<{
+    companionId: string
+    status: 'paired'
+    snapshotRevision: number
+    snapshot: LiveCompanionSnapshot | null
+    expiresAt: string
+  }>('/companion/pair', { method: 'POST', auth: true, body: JSON.stringify({ code }) }),
+  companionState: (id: string, signal?: AbortSignal) => request<LiveCompanionState>(`/companion/${encodeURIComponent(id)}`, {
+    auth: true, signal, timeoutMs: 10_000,
+  }),
+  endCompanion: (id: string) => request<{ ok: boolean }>(`/companion/${encodeURIComponent(id)}`, { method: 'DELETE', auth: true }),
   createSession: (draft: { mode: string; company: string; role: string; objective: string; title: string; customInstructions: string; responseStyle: string; selectedDocumentIds: string[] }) =>
     request<{ session: SyncedSession }>('/sessions', { method: 'POST', auth: true, body: JSON.stringify({ ...draft, source: 'mobile' }) }),
   updateSession: (id: string, transcript: TranscriptTurn[]) => request<{ session: SyncedSession }>(`/sessions/${encodeURIComponent(id)}`, {

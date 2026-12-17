@@ -3,20 +3,19 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   KeyboardAvoidingView,
-  Linking,
   Platform,
   Pressable,
   RefreshControl,
   SafeAreaView,
   ScrollView,
-  Share,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native'
-import { ApiError, api, apiConfigured, setUnauthorizedHandler, type Account, type SyncedSession } from './src/api'
+import { ApiError, api, apiConfigured, setUnauthorizedHandler, type Account, type LiveCompanionSnapshot, type SyncedSession } from './src/api'
 import { DocumentSetup } from './src/components/DocumentSetup'
 import { InterviewSession } from './src/components/InterviewSession'
 import { LocalRecordingLibrary } from './src/components/LocalRecordingLibrary'
@@ -25,10 +24,9 @@ import {
   PLAYBOOK_LIMIT,
   RESPONSE_STYLES,
   STARTER_PLAYBOOK,
-  duoInviteUrl,
-  isValidPairCode,
+  isValidCompanionCode,
   mergePreferences,
-  normalizePairCode,
+  normalizeCompanionCode,
   sessionTitle,
   validateSessionDraft,
   type ResponseStyle,
@@ -36,13 +34,13 @@ import {
 } from './src/domain/session'
 import { theme as T } from './src/theme'
 
-type Tab = 'prepare' | 'history' | 'duo' | 'account'
+type Tab = 'prepare' | 'history' | 'companion' | 'account'
 type Mode = 'live' | 'mock' | 'coding'
 
 const tabs: { key: Tab; icon: string; label: string }[] = [
   { key: 'prepare', icon: '⌂', label: 'Prepare' },
   { key: 'history', icon: '◷', label: 'History' },
-  { key: 'duo', icon: '◎', label: 'Duo' },
+  { key: 'companion', icon: '◎', label: 'Companion' },
   { key: 'account', icon: '○', label: 'Account' },
 ]
 
@@ -135,6 +133,7 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: () => Promise<void> 
 function MainApp({ account, onAccount, onSignedOut }: { account: Account | null; onAccount: (a: Account | null) => void; onSignedOut: () => void }) {
   const [tab, setTab] = useState<Tab>('prepare')
   const [activeSession, setActiveSession] = useState<{ session: SyncedSession; draft: SessionDraft } | null>(null)
+  const [companionId, setCompanionId] = useState('')
   const [sessions, setSessions] = useState<SyncedSession[]>([])
   const [loadingHistory, setLoadingHistory] = useState(false)
   const [historyError, setHistoryError] = useState('')
@@ -155,7 +154,7 @@ function MainApp({ account, onAccount, onSignedOut }: { account: Account | null;
     <View style={styles.app}>
       {tab === 'prepare' && <PrepareScreen account={account} onAccount={onAccount} onCreated={(session, draft) => { setSessions(old => [session, ...old]); setActiveSession({ session, draft }) }} />}
       {tab === 'history' && <HistoryScreen sessions={sessions} loading={loadingHistory} error={historyError} onRefresh={loadHistory} />}
-      {tab === 'duo' && <DuoScreen />}
+      {tab === 'companion' && <CompanionScreen companionId={companionId} onCompanionChange={setCompanionId} />}
       {tab === 'account' && <AccountScreen account={account} onRefresh={async () => { const a = await api.account(); onAccount(a) }} onSignedOut={onSignedOut} />}
       <View style={styles.tabBar}>{tabs.map(item => <Pressable key={item.key} accessibilityRole="tab" accessibilityState={{ selected: tab === item.key }} onPress={() => setTab(item.key)} style={styles.tab}>
         <Text style={[styles.tabIcon, tab === item.key && styles.tabActive]}>{item.icon}</Text>
@@ -261,7 +260,7 @@ function HistoryScreen({ sessions, loading, error, onRefresh }: { sessions: Sync
   return <ScrollView contentContainerStyle={styles.page} refreshControl={<RefreshControl refreshing={loading} onRefresh={onRefresh} tintColor={T.accent} />}>
     <Header eyebrow="YOUR PROGRESS" title="Session history" subtitle="Cross-device history comes from your hosted MockMate account." />
     {!!error && <Banner text={error} />}
-    {!loading && !error && sessions.length === 0 && <Empty title="No sessions yet" body="Create a job goal from Prepare. Your completed practice and companion sessions will appear here." />}
+    {!loading && !error && sessions.length === 0 && <Empty title="No sessions yet" body="Create a job goal from Prepare. Your saved practice sessions will appear here." />}
     {sessions.map(session => <View key={session._id} style={styles.sessionCard}>
       <View style={styles.rowBetween}><Text style={styles.cardTitle}>{session.title || sessionTitle(session)}</Text><Pill label={session.mode.toUpperCase()} /></View>
       <Text style={styles.muted}>{[session.company, session.role].filter(Boolean).join(' · ') || 'Interview practice'}</Text>
@@ -270,30 +269,147 @@ function HistoryScreen({ sessions, loading, error, onRefresh }: { sessions: Sync
   </ScrollView>
 }
 
-function DuoScreen() {
+function CompanionScreen({ companionId, onCompanionChange }: { companionId: string; onCompanionChange: (id: string) => void }) {
   const [pairCode, setPairCode] = useState('')
-  const [message, setMessage] = useState('')
-  const invite = duoInviteUrl(pairCode)
-  const openDuoWebRoom = async () => {
-    if (!isValidPairCode(pairCode)) {
-      setMessage('Enter a 6 to 8 character room code from MockMate Duo on desktop.')
+  const [snapshot, setSnapshot] = useState<LiveCompanionSnapshot | null>(null)
+  const [foreground, setForeground] = useState(AppState.currentState === 'active')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [pollError, setPollError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [ended, setEnded] = useState(false)
+  const [showFullAnswer, setShowFullAnswer] = useState(false)
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', state => setForeground(state === 'active'))
+    return () => subscription.remove()
+  }, [])
+
+  useEffect(() => {
+    if (!companionId || !foreground) return
+    let alive = true
+    let endedByServer = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let controller: AbortController | null = null
+    const poll = async () => {
+      controller = new AbortController()
+      try {
+        const next = await api.companionState(companionId, controller.signal)
+        if (!alive) return
+        if (next.status === 'expired') {
+          endedByServer = true
+          setEnded(true)
+          setPollError('This phone-companion code expired before it was paired. Create a fresh code on desktop.')
+          onCompanionChange('')
+          return
+        }
+        setSnapshot(next.snapshot)
+        setPollError('')
+      } catch (cause) {
+        if (!alive || controller.signal.aborted) return
+        if (cause instanceof ApiError && cause.status === 404) {
+          endedByServer = true
+          setEnded(true)
+          setSnapshot(null)
+          setPollError('The desktop companion ended or expired. Pair again when the next Live session starts.')
+          onCompanionChange('')
+          return
+        }
+        setPollError(cause instanceof Error ? cause.message : 'Live hints are temporarily unavailable. Reconnecting…')
+      } finally {
+        if (alive && !endedByServer) timer = setTimeout(poll, 1500)
+      }
+    }
+    void poll()
+    return () => {
+      alive = false
+      if (timer) clearTimeout(timer)
+      controller?.abort()
+    }
+  }, [companionId, foreground, onCompanionChange])
+
+  const pair = async () => {
+    if (!isValidCompanionCode(pairCode)) {
+      setError('Enter the 12-character code shown by MockMate Live on your computer.')
       return
     }
+    setBusy(true); setError(''); setPollError(''); setNotice('')
     try {
-      await Linking.openURL(invite)
-      setMessage(`Opened Duo room ${pairCode} in your browser.`)
-    } catch {
-      setMessage(`Share or open ${invite} in a WebRTC-capable browser to join room ${pairCode}.`)
-    }
+      const result = await api.pairCompanion(pairCode)
+      setSnapshot(result.snapshot)
+      setPairCode('')
+      setEnded(false)
+      setShowFullAnswer(false)
+      onCompanionChange(result.companionId)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not pair with the desktop session.')
+    } finally { setBusy(false) }
   }
+
+  const disconnect = async () => {
+    if (!companionId || busy) return
+    setBusy(true); setError('')
+    try {
+      await api.endCompanion(companionId)
+      onCompanionChange('')
+      setSnapshot(null); setEnded(false)
+      setNotice('Phone companion stopped. The latest shared hint has been deleted.')
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.status === 404) {
+        onCompanionChange('')
+        setSnapshot(null); setEnded(true)
+        setNotice('The desktop companion had already ended.')
+      } else setError(cause instanceof Error ? cause.message : 'Could not stop the phone companion. Retry.')
+    } finally { setBusy(false) }
+  }
+
+  const hint = snapshot?.hint
+  const answer = hint?.fullAnswer || ''
   return <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
-    <Header eyebrow="SECOND DEVICE" title="MockMate Duo" subtitle="Share a room link with a helper or launch a desktop Duo room in your mobile browser." />
-    <View style={styles.card}><Text style={styles.step}>1  Open Duo on MockMate desktop and create a room</Text><Text style={styles.step}>2  Enter the 6-character room code below</Text><Text style={styles.step}>3  Share the invite link or open the browser room</Text></View>
-    <View style={styles.consentCard}><Text style={styles.cardTitle}>Room capabilities</Text><SettingRow title="Live transcript & audio" value="Via browser WebRTC" /><SettingRow title="Private AI co-pilot" value="Candidate only" /><SettingRow title="Screen share" value="Explicit opt-in" last /></View>
-    <Field label="Enter a Duo room code" value={pairCode} onChangeText={v => { setPairCode(normalizePairCode(v)); setMessage('') }} placeholder="AB12CD" autoCapitalize="characters" />
-    <PrimaryButton label="Share Duo invitation" onPress={async () => { await Share.share({ title: 'Join my MockMate Duo session', message: `Join my MockMate Duo session: ${invite}` }) }} />
-    <PrimaryButton variant="secondary" label="Open Duo room in browser" disabled={!isValidPairCode(pairCode)} onPress={openDuoWebRoom} />
-    {!!message && <Banner text={message} />}
+    <Header eyebrow="PHONE COMPANION" title={companionId ? 'Live interview hints' : 'Pair with desktop Live'} subtitle="Keep Zoom, Teams, or Meet on the computer. The desktop captures the permitted audio source; this phone receives private text hints and never captures another app’s call audio." />
+
+    {!companionId ? <>
+      <View style={styles.consentCard}>
+        <Text style={styles.cardTitle}>How pairing works</Text>
+        <Text style={styles.muted}>1  Start Live on desktop and tap Phone → Create pairing code.</Text>
+        <Text style={styles.muted}>2  Sign in to the same hosted MockMate account here and enter the one-time code.</Text>
+        <Text style={styles.muted}>3  Keep this screen open to see each current question and its private hint.</Text>
+      </View>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Privacy by design</Text>
+        <Text style={styles.muted}>Only the latest interviewer question and allowlisted AI hint fields are relayed over the authenticated HTTPS API. No meeting audio, full transcript, résumé, profile, or screen capture is sent to this phone. The relay is deleted when desktop Live ends, you tap Stop here, or the account is deleted; it expires after two hours if cleanup cannot reach the server.</Text>
+      </View>
+      <Field label="12-character desktop code" value={pairCode} onChangeText={value => { setPairCode(normalizeCompanionCode(value)); setError(''); setEnded(false) }} placeholder="ABCD-EFGH-JK23" autoCapitalize="characters" autoCorrect={false} maxLength={14} />
+      <PrimaryButton label="Pair phone" onPress={pair} busy={busy} disabled={!isValidCompanionCode(pairCode)} />
+      {!!error && <Text style={styles.error}>{error}</Text>}
+      {!!pollError && <Banner text={pollError} />}
+      {!!notice && <Banner text={notice} />}
+      {ended && !pollError && <Banner text="The previous desktop companion has ended. Enter a new code to connect again." />}
+    </> : <>
+      <View style={styles.consentCard}>
+        <View style={styles.rowBetween}><Text style={styles.cardTitle}>Private companion</Text><Pill label={foreground ? 'CONNECTED' : 'PAUSED'} /></View>
+        <Text style={styles.muted}>{foreground ? 'Live hints refresh while MockMate is open on this phone.' : 'Hint refresh pauses while this app is in the background.'}</Text>
+      </View>
+      {!snapshot && <Empty title="Waiting for the next question" body="Your computer is paired. When desktop Live commits an interviewer question, the latest hint will appear here." />}
+      {snapshot && <View style={styles.sessionCard}>
+        <View style={styles.rowBetween}><Pill label={snapshot.status === 'thinking' ? 'THINKING' : snapshot.status === 'failed' ? 'RETRY ON DESKTOP' : snapshot.status === 'ready' ? 'HINT READY' : 'LISTENING'} /><Text style={styles.sessionDate}>{snapshot.updatedAt ? new Date(snapshot.updatedAt).toLocaleTimeString() : ''}</Text></View>
+        <Text style={styles.label}>CURRENT QUESTION</Text>
+        <Text selectable style={styles.companionQuestion}>{snapshot.question}</Text>
+        {snapshot.status === 'thinking' && <View style={styles.companionStatus}><ActivityIndicator color={T.accent} /><Text style={styles.muted}>Generating hint on desktop…</Text></View>}
+        {snapshot.status === 'waiting' && <Text style={styles.muted}>Waiting for a hint from desktop.</Text>}
+        {snapshot.status === 'failed' && <Banner text="The desktop could not complete this hint. Retry the question from the computer." />}
+        {!!hint?.opener && <View style={styles.companionSection}><Text style={styles.label}>SUGGESTED OPENER</Text><Text selectable style={styles.companionText}>{hint.opener}</Text></View>}
+        {!!hint?.keyPoints?.length && <View style={styles.companionSection}><Text style={styles.label}>KEY POINTS</Text>{hint.keyPoints.map((point, index) => <Text key={`${index}-${point}`} selectable style={styles.companionBullet}>•  {point}</Text>)}</View>}
+        {!!hint?.watchOut && <View style={styles.companionWatch}><Text style={styles.label}>WATCH OUT</Text><Text selectable style={styles.companionText}>{hint.watchOut}</Text></View>}
+        {!!answer && <>
+          <Pressable accessibilityRole="button" accessibilityState={{ expanded: showFullAnswer }} onPress={() => setShowFullAnswer(value => !value)}><Text style={styles.inlineAction}>{showFullAnswer ? 'Hide full suggestion' : 'Show full suggestion'}</Text></Pressable>
+          {showFullAnswer && <Text selectable style={styles.companionFullAnswer}>{answer}{hint?.incomplete ? '\n\nIncomplete — verify on desktop.' : ''}</Text>}
+        </>}
+      </View>}
+      {!!pollError && <Banner text={pollError} />}
+      {!!error && <Text style={styles.error}>{error}</Text>}
+      <PrimaryButton variant="secondary" label="Stop phone companion and delete shared hint" onPress={disconnect} busy={busy} />
+    </>}
   </ScrollView>
 }
 
@@ -370,7 +486,7 @@ const styles = StyleSheet.create({
   advancedHeader: { flexDirection: 'row', justifyContent: 'space-between', backgroundColor: T.surface, borderColor: T.border, borderWidth: 1, borderRadius: T.controlRadius, padding: 17 }, card: { backgroundColor: T.surface, borderColor: T.border, borderWidth: 1, borderRadius: T.radius, padding: 18, gap: 2 }, consentCard: { backgroundColor: 'rgba(20,184,166,0.07)', borderColor: 'rgba(20,184,166,0.25)', borderWidth: 1, borderRadius: T.radius, padding: 18, gap: 4 }, cardTitle: { color: T.text, fontSize: 17, fontWeight: '800' }, muted: { color: T.muted, fontSize: 14, lineHeight: 20 }, error: { color: T.danger, fontSize: 14 },
   playbookCard: { backgroundColor: 'rgba(20,184,166,0.07)', borderColor: 'rgba(20,184,166,0.28)', borderWidth: 1, borderRadius: T.radius, padding: 18, gap: 13 }, playbookHeading: { flexDirection: 'row', alignItems: 'center', gap: 9 }, playbookPreview: { color: T.text, fontSize: 14, lineHeight: 21, backgroundColor: 'rgba(0,0,0,0.18)', padding: 13, borderRadius: 11 }, playbookInput: { minHeight: 210, lineHeight: 21 }, charCount: { color: T.subtle, fontSize: 12 }, inlineActions: { flexDirection: 'row', gap: 18 }, inlineAction: { color: T.accent, fontWeight: '800' }, inlineMuted: { color: T.muted, fontWeight: '700' }, saveDefault: { color: T.accent, fontWeight: '800', paddingVertical: 3 }, responseStyles: { flexDirection: 'row', gap: 8 }, styleChip: { flex: 1, alignItems: 'center', borderRadius: 999, borderColor: T.borderStrong, borderWidth: 1, paddingVertical: 9 }, styleChipSelected: { borderColor: T.accent, backgroundColor: 'rgba(20,184,166,0.13)' }, styleChipText: { color: T.muted, fontWeight: '700', fontSize: 12 },
   setting: { paddingVertical: 13, borderBottomWidth: 1, borderBottomColor: T.border }, settingLast: { borderBottomWidth: 0 }, settingTitle: { color: T.text, fontSize: 15, fontWeight: '700' }, step: { color: T.text, fontSize: 15, lineHeight: 28 },
-  sessionCard: { backgroundColor: T.surface, borderColor: T.border, borderWidth: 1, borderRadius: T.radius, padding: 18, gap: 8 }, rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 }, sessionDate: { color: T.subtle, fontSize: 12 }, pill: { borderRadius: 999, borderColor: T.accentDeep, borderWidth: 1, paddingHorizontal: 10, paddingVertical: 4, alignSelf: 'flex-start', backgroundColor: 'rgba(20,184,166,0.10)' }, pillText: { color: T.accent, fontSize: 11, fontWeight: '800', letterSpacing: 1 },
+  sessionCard: { backgroundColor: T.surface, borderColor: T.border, borderWidth: 1, borderRadius: T.radius, padding: 18, gap: 8 }, companionQuestion: { color: T.text, fontSize: 19, fontWeight: '700', lineHeight: 27 }, companionStatus: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6 }, companionSection: { gap: 7, marginTop: 6 }, companionText: { color: T.text, fontSize: 15, lineHeight: 23 }, companionBullet: { color: T.text, fontSize: 15, lineHeight: 22, paddingLeft: 2 }, companionWatch: { gap: 7, marginTop: 6, padding: 12, borderRadius: 10, backgroundColor: 'rgba(245,158,11,0.10)', borderColor: 'rgba(245,158,11,0.28)', borderWidth: 1 }, companionFullAnswer: { color: T.text, fontSize: 15, lineHeight: 23, padding: 12, backgroundColor: 'rgba(0,0,0,0.18)', borderRadius: 10 }, rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 }, sessionDate: { color: T.subtle, fontSize: 12 }, pill: { borderRadius: 999, borderColor: T.accentDeep, borderWidth: 1, paddingHorizontal: 10, paddingVertical: 4, alignSelf: 'flex-start', backgroundColor: 'rgba(20,184,166,0.10)' }, pillText: { color: T.accent, fontSize: 11, fontWeight: '800', letterSpacing: 1 },
   profileCard: { flexDirection: 'row', alignItems: 'center', gap: 14, backgroundColor: T.surface, borderColor: T.border, borderWidth: 1, borderRadius: T.radius, padding: 18 }, avatar: { width: 58, height: 58, borderRadius: 18, backgroundColor: T.accentDeep, alignItems: 'center', justifyContent: 'center' }, avatarText: { color: T.text, fontSize: 26, fontWeight: '800' }, metric: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 12, borderBottomColor: T.border, borderBottomWidth: 1 }, metricValue: { color: T.text, fontWeight: '800' },
   banner: { backgroundColor: 'rgba(245,158,11,0.10)', borderColor: 'rgba(245,158,11,0.30)', borderWidth: 1, borderRadius: T.controlRadius, padding: 13 }, bannerText: { color: '#FCD34D', lineHeight: 20 }, empty: { backgroundColor: T.surface, borderColor: T.border, borderWidth: 1, borderRadius: T.radius, padding: 24, gap: 7, alignItems: 'center' },
   tabBar: { position: 'absolute', left: 0, right: 0, bottom: 0, flexDirection: 'row', backgroundColor: 'rgba(8,8,12,0.98)', borderTopColor: T.border, borderTopWidth: 1, paddingTop: 9, paddingBottom: Platform.OS === 'ios' ? 10 : 12 }, tab: { flex: 1, alignItems: 'center', gap: 2 }, tabIcon: { color: T.subtle, fontSize: 23 }, tabLabel: { color: T.subtle, fontSize: 10, fontWeight: '700' }, tabActive: { color: T.accent },

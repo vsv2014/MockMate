@@ -181,14 +181,14 @@ The backend PI store is currently dormant with no production bridge. Any future 
 The Expo/React Native client currently supports:
 
 - hosted auth and secure token persistence;
-- Prepare / History / Duo / Account;
+- Prepare / History / Companion / Account;
 - selected hosted text documents;
 - text mock / Answer Assist sessions;
 - microphone recording with explicit consent/state;
 - authenticated `/transcribe` upload flow;
 - synced session/history/account usage contracts.
 
-The repository contains a hosted PDF/DOCX upload path. Store distribution, physical-device upload/extraction, actual Duo pairing, interruption recovery and same-device capture claims still need verification. [Mobile beta](MOBILE_BETA.md)
+The repository contains a hosted PDF/DOCX upload path and an authenticated HTTPS companion relay to desktop Live that stores only the latest allowlisted question/hint snapshot. Store distribution, physical-device upload/extraction and companion round trips, interruption recovery, and same-device capture claims still need verification. Desktop Duo remains a separate LiveKit flow. [Mobile beta](MOBILE_BETA.md)
 
 ## 11. Security boundaries
 
