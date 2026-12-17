@@ -1,5 +1,7 @@
 # Local session recording (P0)
 
+This page describes the current implementation and privacy boundary. The phased product, QA, privacy, release and scale plan is in the [recording roadmap](RECORDING_ROADMAP.md).
+
 ## Scope and privacy boundary
 
 P0 is Windows-first and remains source-only; it is not in the published v1.7.0 installer. Before starting, the MockMate user must tell everyone on the call, obtain their agreement, and confirm the interview rules and applicable law permit recording. The checkbox is the local user's attestation; MockMate cannot verify other participants' consent. **MockMate does not send a recording notification to participants or the meeting service.** Its REC state is shown in the recorder's MockMate UI (including the collapsed overlay); platform and OS indicators can vary. Never assume capture is undetectable, and do not use the feature for covert recording.
