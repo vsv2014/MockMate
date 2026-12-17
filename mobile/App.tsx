@@ -16,6 +16,7 @@ import {
   View,
 } from 'react-native'
 import { ApiError, api, apiConfigured, setUnauthorizedHandler, type Account, type LiveCompanionSnapshot, type SyncedSession } from './src/api'
+import { stopAndClearCompanion, type CompanionCleanupResult } from './src/domain/companionSession'
 import { DocumentSetup } from './src/components/DocumentSetup'
 import { InterviewSession } from './src/components/InterviewSession'
 import { LocalRecordingLibrary } from './src/components/LocalRecordingLibrary'
@@ -88,7 +89,12 @@ export default function App() {
       <Text style={styles.brand}>Connection interrupted</Text>
       <Text style={styles.tagline}>{bootError}</Text>
       <PrimaryButton label="Retry connection" onPress={() => { setBooting(true); loadAccount().finally(() => setBooting(false)) }} />
-      <PrimaryButton variant="secondary" label="Sign out on this device" onPress={async () => { await api.logout(); setBootError(''); setAuthenticated(false) }} />
+      <PrimaryButton variant="secondary" label="Sign out on this device" onPress={async () => {
+        const cleanup = await api.logout()
+        setBootError('')
+        setAuthenticated(false)
+        if (!cleanup.relayStopped || !cleanup.companionIdCleared) Alert.alert('Signed out; companion cleanup incomplete', 'MockMate attempted relay deletion before clearing this device’s saved pairing. If a desktop session is still sharing, end Live there; any unreachable relay expires within two hours.')
+      }} />
     </View>
   </SafeAreaView>
   if (!authenticated) return <AuthScreen onAuthenticated={async () => { await loadAccount() }} />
@@ -131,12 +137,63 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: () => Promise<void> 
 }
 
 function MainApp({ account, onAccount, onSignedOut }: { account: Account | null; onAccount: (a: Account | null) => void; onSignedOut: () => void }) {
+  const ownerId = account?.user.id || ''
   const [tab, setTab] = useState<Tab>('prepare')
   const [activeSession, setActiveSession] = useState<{ session: SyncedSession; draft: SessionDraft } | null>(null)
   const [companionId, setCompanionId] = useState('')
+  const [companionRestored, setCompanionRestored] = useState(false)
+  const [companionRestoreError, setCompanionRestoreError] = useState('')
   const [sessions, setSessions] = useState<SyncedSession[]>([])
   const [loadingHistory, setLoadingHistory] = useState(false)
   const [historyError, setHistoryError] = useState('')
+
+  useEffect(() => {
+    let active = true
+    setCompanionId('')
+    setCompanionRestored(false)
+    setCompanionRestoreError('')
+    if (!ownerId) {
+      setCompanionRestored(true)
+      return () => { active = false }
+    }
+    void api.storedCompanionId(ownerId)
+      .then(id => { if (active) setCompanionId(id) })
+      .catch(error => {
+        if (active) setCompanionRestoreError(error instanceof Error ? error.message : 'Could not restore the phone companion on this device.')
+      })
+      .finally(() => { if (active) setCompanionRestored(true) })
+    return () => { active = false }
+  }, [ownerId])
+
+  const onCompanionChange = useCallback(async (id: string): Promise<boolean> => {
+    if (id) {
+      if (!ownerId) throw new ApiError('Sign in again before pairing a phone companion.')
+      await api.rememberCompanionId(ownerId, id)
+      setCompanionRestoreError('')
+      setCompanionId(id)
+      return true
+    }
+    setCompanionId('')
+    setCompanionRestoreError('')
+    const cleared = ownerId ? await api.forgetCompanionId(ownerId) : true
+    if (!cleared) setCompanionRestoreError('The relay ended, but this device could not clear its saved phone-companion ID.')
+    return cleared
+  }, [ownerId])
+
+  const handleSignOut = useCallback(async (): Promise<CompanionCleanupResult> => {
+    const cleanup = await api.logout(ownerId, companionId)
+    setCompanionId('')
+    setCompanionRestoreError('')
+    onSignedOut()
+    return cleanup
+  }, [companionId, onSignedOut, ownerId])
+
+  const handleAccountDeleted = useCallback(async (): Promise<boolean> => {
+    const cleared = ownerId ? await api.forgetCompanionId(ownerId) : true
+    setCompanionId('')
+    onSignedOut()
+    return cleared
+  }, [onSignedOut, ownerId])
 
   const loadHistory = useCallback(async () => {
     setLoadingHistory(true); setHistoryError('')
@@ -154,8 +211,10 @@ function MainApp({ account, onAccount, onSignedOut }: { account: Account | null;
     <View style={styles.app}>
       {tab === 'prepare' && <PrepareScreen account={account} onAccount={onAccount} onCreated={(session, draft) => { setSessions(old => [session, ...old]); setActiveSession({ session, draft }) }} />}
       {tab === 'history' && <HistoryScreen sessions={sessions} loading={loadingHistory} error={historyError} onRefresh={loadHistory} />}
-      {tab === 'companion' && <CompanionScreen companionId={companionId} onCompanionChange={setCompanionId} />}
-      {tab === 'account' && <AccountScreen account={account} onRefresh={async () => { const a = await api.account(); onAccount(a) }} onSignedOut={onSignedOut} />}
+      {tab === 'companion' && (!companionRestored
+        ? <Centered><ActivityIndicator color={T.accent} /><Text style={styles.muted}>Restoring your phone companion…</Text></Centered>
+        : <CompanionScreen companionId={companionId} onCompanionChange={onCompanionChange} restoreError={companionRestoreError} />)}
+      {tab === 'account' && <AccountScreen account={account} onRefresh={async () => { const a = await api.account(); onAccount(a) }} onSignOut={handleSignOut} onAccountDeleted={handleAccountDeleted} />}
       <View style={styles.tabBar}>{tabs.map(item => <Pressable key={item.key} accessibilityRole="tab" accessibilityState={{ selected: tab === item.key }} onPress={() => setTab(item.key)} style={styles.tab}>
         <Text style={[styles.tabIcon, tab === item.key && styles.tabActive]}>{item.icon}</Text>
         <Text style={[styles.tabLabel, tab === item.key && styles.tabActive]}>{item.label}</Text>
@@ -269,7 +328,7 @@ function HistoryScreen({ sessions, loading, error, onRefresh }: { sessions: Sync
   </ScrollView>
 }
 
-function CompanionScreen({ companionId, onCompanionChange }: { companionId: string; onCompanionChange: (id: string) => void }) {
+function CompanionScreen({ companionId, onCompanionChange, restoreError }: { companionId: string; onCompanionChange: (id: string) => Promise<boolean>; restoreError: string }) {
   const [pairCode, setPairCode] = useState('')
   const [snapshot, setSnapshot] = useState<LiveCompanionSnapshot | null>(null)
   const [foreground, setForeground] = useState(AppState.currentState === 'active')
@@ -300,7 +359,7 @@ function CompanionScreen({ companionId, onCompanionChange }: { companionId: stri
           endedByServer = true
           setEnded(true)
           setPollError('This phone-companion code expired before it was paired. Create a fresh code on desktop.')
-          onCompanionChange('')
+          void onCompanionChange('')
           return
         }
         setSnapshot(next.snapshot)
@@ -312,7 +371,7 @@ function CompanionScreen({ companionId, onCompanionChange }: { companionId: stri
           setEnded(true)
           setSnapshot(null)
           setPollError('The desktop companion ended or expired. Pair again when the next Live session starts.')
-          onCompanionChange('')
+          void onCompanionChange('')
           return
         }
         setPollError(cause instanceof Error ? cause.message : 'Live hints are temporarily unavailable. Reconnecting…')
@@ -336,11 +395,27 @@ function CompanionScreen({ companionId, onCompanionChange }: { companionId: stri
     setBusy(true); setError(''); setPollError(''); setNotice('')
     try {
       const result = await api.pairCompanion(pairCode)
-      setSnapshot(result.snapshot)
       setPairCode('')
+      try {
+        await onCompanionChange(result.companionId)
+      } catch {
+        let relayStopped = false
+        try { await api.endCompanion(result.companionId); relayStopped = true }
+        catch (cleanupError) { relayStopped = cleanupError instanceof ApiError && cleanupError.status === 404 }
+        let localIdCleared = false
+        try { localIdCleared = await onCompanionChange('') } catch {}
+        setSnapshot(null)
+        const cleanupMessage = relayStopped
+          ? 'The relay was stopped.'
+          : 'Stop sharing on desktop; an unreachable relay expires within two hours.'
+        const storageMessage = localIdCleared
+          ? ''
+          : ' This device could not clear a possibly saved ID, which may reappear after relaunch.'
+        throw new Error(`This phone could not securely save the pairing. ${cleanupMessage}${storageMessage} Check device secure storage and create a fresh desktop code.`)
+      }
+      setSnapshot(result.snapshot)
       setEnded(false)
       setShowFullAnswer(false)
-      onCompanionChange(result.companionId)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not pair with the desktop session.')
     } finally { setBusy(false) }
@@ -348,18 +423,19 @@ function CompanionScreen({ companionId, onCompanionChange }: { companionId: stri
 
   const disconnect = async () => {
     if (!companionId || busy) return
-    setBusy(true); setError('')
+    setBusy(true); setError(''); setNotice('')
     try {
-      await api.endCompanion(companionId)
-      onCompanionChange('')
+      const cleanup = await stopAndClearCompanion(companionId, api.endCompanion, () => onCompanionChange(''))
       setSnapshot(null); setEnded(false)
-      setNotice('Phone companion stopped. The latest shared hint has been deleted.')
-    } catch (cause) {
-      if (cause instanceof ApiError && cause.status === 404) {
-        onCompanionChange('')
-        setSnapshot(null); setEnded(true)
-        setNotice('The desktop companion had already ended.')
-      } else setError(cause instanceof Error ? cause.message : 'Could not stop the phone companion. Retry.')
+      if (cleanup.relayStopped && cleanup.companionIdCleared) {
+        setNotice('Phone companion stopped. The latest shared hint was deleted and this device’s saved pairing was cleared.')
+      } else if (!cleanup.relayStopped && cleanup.companionIdCleared) {
+        setError('This phone was disconnected, but MockMate could not confirm relay deletion. Stop sharing on desktop; an unreachable relay expires within two hours.')
+      } else if (cleanup.relayStopped) {
+        setError('The relay ended, but secure storage could not clear the saved pairing ID. It may reappear after relaunch; MockMate will detect if the relay has already ended.')
+      } else {
+        setError('This phone was disconnected, but MockMate could not confirm relay deletion or clear the saved pairing ID. Stop sharing on desktop; an unreachable relay expires within two hours.')
+      }
     } finally { setBusy(false) }
   }
 
@@ -367,6 +443,7 @@ function CompanionScreen({ companionId, onCompanionChange }: { companionId: stri
   const answer = hint?.fullAnswer || ''
   return <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
     <Header eyebrow="PHONE COMPANION" title={companionId ? 'Live interview hints' : 'Pair with desktop Live'} subtitle="Keep Zoom, Teams, or Meet on the computer. The desktop captures the permitted audio source; this phone receives private text hints and never captures another app’s call audio." />
+    {!!restoreError && <Banner text={`${restoreError} If an earlier pairing is still active, stop it on desktop; the relay expires within two hours.`} />}
 
     {!companionId ? <>
       <View style={styles.consentCard}>
@@ -413,7 +490,7 @@ function CompanionScreen({ companionId, onCompanionChange }: { companionId: stri
   </ScrollView>
 }
 
-function AccountScreen({ account, onRefresh, onSignedOut }: { account: Account | null; onRefresh: () => Promise<void>; onSignedOut: () => void }) {
+function AccountScreen({ account, onRefresh, onSignOut, onAccountDeleted }: { account: Account | null; onRefresh: () => Promise<void>; onSignOut: () => Promise<CompanionCleanupResult>; onAccountDeleted: () => Promise<boolean> }) {
   const [busy, setBusy] = useState(false)
   const seconds = account?.usage?.sttSeconds || 0
   const cap = account?.limits?.sttSeconds
@@ -427,10 +504,16 @@ function AccountScreen({ account, onRefresh, onSignedOut }: { account: Account |
     </View>
     {account?.user.id && <LocalRecordingLibrary ownerId={account.user.id} language={account.user.language} />}
     <PrimaryButton variant="secondary" label="Refresh account" onPress={async () => { setBusy(true); try { await onRefresh() } finally { setBusy(false) } }} busy={busy} />
-    <PrimaryButton variant="danger" label="Sign out" onPress={async () => { setBusy(true); try { await api.logout(); onSignedOut() } finally { setBusy(false) } }} />
+    <PrimaryButton variant="danger" label="Sign out" onPress={async () => {
+      setBusy(true)
+      try {
+        const cleanup = await onSignOut()
+        if (!cleanup.relayStopped || !cleanup.companionIdCleared) Alert.alert('Signed out; companion cleanup incomplete', 'MockMate attempted relay deletion before clearing this device’s saved pairing. If a desktop session is still sharing, end Live there; any unreachable relay expires within two hours.')
+      } finally { setBusy(false) }
+    }} busy={busy} />
     <Pressable accessibilityRole="button" onPress={() => Alert.alert(
       'Permanently delete account?',
-      'Your account, hosted documents, session history, and this account’s recordings in MockMate local storage will be deleted. Any OS-level backup copy is controlled by your device settings. This cannot be undone.',
+      'Your account, hosted documents, session history, active phone-companion relays, and this account’s recordings in MockMate local storage will be deleted. Any OS-level backup copy is controlled by your device settings. This cannot be undone.',
       [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Delete account', style: 'destructive', onPress: async () => {
@@ -442,8 +525,12 @@ function AccountScreen({ account, onRefresh, onSignedOut }: { account: Account |
               try { await localRecordingStore.deleteAll(account.user.id) }
               catch { localRecordingsRemoved = false }
             }
-            onSignedOut()
-            if (!localRecordingsRemoved) Alert.alert('Account deleted; local cleanup incomplete', 'The hosted account was deleted, but MockMate could not remove every local audio file. Clear MockMate app storage through device settings before another account uses this installation. Device backup copies, if any, remain governed by your OS settings.')
+            const companionIdRemoved = await onAccountDeleted()
+            const localCleanupWarnings = [
+              !localRecordingsRemoved && 'MockMate could not remove every local audio file. Clear MockMate app storage through device settings before another account uses this installation.',
+              !companionIdRemoved && 'MockMate could not clear the saved phone-companion ID from secure storage.',
+            ].filter(Boolean)
+            if (localCleanupWarnings.length) Alert.alert('Account deleted; local cleanup incomplete', `${localCleanupWarnings.join(' ')} Device backup copies, if any, remain governed by your OS settings.`)
           } catch (error) { Alert.alert('Could not delete account', error instanceof Error ? error.message : 'Please try again.') }
           finally { setBusy(false) }
         } },
