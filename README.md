@@ -61,4 +61,4 @@ The workspace can boot without AI keys. Configure your provider in Settings or u
 
 ## License
 
-MIT
+The public core in this repository is MIT-licensed; see [LICENSE](LICENSE). Third-party dependencies retain their own terms. Commercial skill materials are not included here and are distributed separately; see the [public-core/commercial boundary](docs/PUBLIC_CORE_COMMERCIAL_BOUNDARY.md).

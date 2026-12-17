@@ -40,7 +40,9 @@
     "verify:dev-tooling": "node scripts/verify-dev-tooling.mjs",
     "verify:auth-config": "node scripts/verify-auth-config-majors.mjs",
     "verify:express5": "node scripts/verify-express5.mjs",
-    "verify:composio-sdk": "node scripts/verify-composio-sdk.mjs"
+    "verify:composio-sdk": "node scripts/verify-composio-sdk.mjs",
+    "verify:public-boundary": "node scripts/verify-public-boundary.mjs",
+    "provenance:sbom": "node scripts/generate-provenance.mjs"
   },
   "build": {
     "appId": "com.mockmate.app",
@@ -61,6 +63,7 @@
       "server-entry.cjs",
       "setup.html",
       "package.json",
+      "LICENSE",
       "node_modules/**/*",
       "!node_modules/electron/**/*",
       "!node_modules/.cache/**/*"
@@ -202,6 +205,7 @@
       "argparse": "3.0.2"
     },
     "proxy-addr": "2.0.8",
-    "shell-quote": "1.12.0"
+    "shell-quote": "1.12.0",
+    "semver": "7.8.6"
   }
 }

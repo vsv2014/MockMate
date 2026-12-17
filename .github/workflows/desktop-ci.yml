@@ -33,13 +33,28 @@ jobs:
         with:
           node-version: 24.21.0
       - run: npm run verify:platform
+      - run: npm run verify:public-boundary
       - run: npm run verify:react19
       - run: npm run verify:vitest5
       - run: npm run verify:dev-tooling
       - run: npm run verify:auth-config
       - run: npm run verify:express5
       - run: npm ci
+      - name: Generate dependency SBOM and source-input record
+        run: npm run provenance:sbom
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mockmate-provenance-${{ github.sha }}
+          path: artifacts/mockmate*.json
+          if-no-files-found: error
+          retention-days: 30
       - run: npm --prefix backend ci
+      - name: Install Electron runtime for Node/Electron SDK compatibility check
+        run: node node_modules/electron/install.js
       - run: npm run verify:composio-sdk
       - name: Require zero production dependency advisories
         shell: bash
@@ -69,6 +84,7 @@ jobs:
           grep -Fxq '/server-entry.cjs' /tmp/mockmate-asar.txt
           grep -Fxq '/backend/server-entry.cjs' /tmp/mockmate-asar.txt
           grep -Fxq '/api/_lib/core.js' /tmp/mockmate-asar.txt
+          grep -Fxq '/LICENSE' /tmp/mockmate-asar.txt
       - name: Smoke packaged Mongo-mode routes
         run: node scripts/packaged-mongo-routes-smoke.mjs release/linux-unpacked/mockmate release/linux-unpacked/resources/app.asar
       # The disposable Ubuntu runner restricts unprivileged user namespaces.
@@ -107,6 +123,7 @@ jobs:
         with:
           node-version: 24.21.0
       - run: npm run verify:platform
+      - run: npm run verify:public-boundary
       - run: npm run verify:react19
       - run: npm run verify:vitest5
       - run: npm run verify:dev-tooling
@@ -114,6 +131,8 @@ jobs:
       - run: npm run verify:express5
       - run: npm ci
       - run: npm --prefix backend ci
+      - name: Install Electron runtime for Node/Electron SDK compatibility check
+        run: node node_modules/electron/install.js
       - run: npm run verify:composio-sdk
       - run: npm test
       - run: npm run smoke:api

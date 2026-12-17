@@ -9,8 +9,9 @@ import { applyArchReasoningPolicy, isProviderFailureError, OPERATION_BY_PATH } f
 import { errorPayload, setRetryAfterHeader } from './_lib/http.js'
 import { recordArchMetric } from '../backend/src/arch.js'
 import { withRequestTrace } from './_lib/traceContext.js'
+import { hasStagedGradingRequest } from '../shared/rehearsal/request.js'
 
-export function postHandler(fn, key, { cancelOnDisconnect = false } = {}) {
+export function postHandler(fn, key, { cancelOnDisconnect = false, requireManagedStageMetering = false } = {}) {
   return async function handler(req, res) {
     return withRequestTrace(req, async () => {
       if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' })
@@ -25,6 +26,12 @@ export function postHandler(fn, key, { cancelOnDisconnect = false } = {}) {
       }
       try {
         const rawBody = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {})
+        if (requireManagedStageMetering && hasStagedGradingRequest(rawBody)) {
+          return res.status(403).json({
+            error: 'Staged grading requires authenticated server-owned quota metering.',
+            code: 'staged_grading_requires_managed_metering',
+          })
+        }
         const body = applyArchReasoningPolicy(routePath, rawBody)
         const out = await fn(controller ? { ...body, signal: controller.signal } : body)
         if (controller?.signal.aborted) return

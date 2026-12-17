@@ -1,9 +1,13 @@
+import { rehearsalOperation } from '../../shared/rehearsal/request.js'
+
 // Managed-AI plan caps. BYOK bypasses these because the user pays the provider directly.
 export const PLAN_LIMITS = {
   free: { llmCalls: 40, sttSeconds: 30 * 60, maxInputChars: 80_000 },
   pro: { llmCalls: 100000, sttSeconds: 500 * 60 * 60, maxInputChars: 320_000 },
   max: { llmCalls: 100000, sttSeconds: 500 * 60 * 60, maxInputChars: 320_000 },
 }
+
+export { rehearsalOperation }
 
 // Single source of truth for multi-call (multi-stage LLM) route metering
 // (blast-radius review: previously duplicated in meter.js, which let the two copies
@@ -25,14 +29,6 @@ export function limitFor(plan) {
 export function measureInputChars(body) {
   if (!body || typeof body !== 'object') return 0
   try { return JSON.stringify(body).length } catch { return 0 }
-}
-
-// Match evaluateSolo dispatch precedence. The server owns the budget.
-export function rehearsalOperation(body, path) {
-  if (path !== '/api/evaluate') return null
-  if (body?.config?.rehearsalClarification !== undefined) return 'clarification'
-  if (body?.config?.rehearsal !== undefined) return 'comparison'
-  return null
 }
 
 export function estimateLlmUnits(body = {}, path = '') {
