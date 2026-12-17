@@ -1,0 +1,116 @@
+name: iOS simulator startup validation (no signing or publication)
+on:
+  push:
+    branches: [ci/ios-simulator-20261217]
+    paths: ['.github/workflows/mobile-ios-simulator.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  simulator:
+    if: github.repository == 'vsv2014/MockMate'
+    runs-on: macos-latest
+    timeout-minutes: 65
+    env:
+      CI: 'true'
+      EXPO_PUBLIC_API_BASE: ''
+    defaults:
+      run:
+        shell: bash
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Verify mobile source
+        run: |
+          npm ci
+          npm audit --audit-level=low
+          npm run typecheck
+          npm test
+      - name: Generate native iOS project and install pods
+        run: |
+          xcodebuild -version
+          npx --no-install expo prebuild --platform ios --no-install
+          cd ios
+          pod install
+      - name: Build unsigned release for iOS Simulator
+        run: |
+          set -euo pipefail
+          diag="$GITHUB_WORKSPACE/artifacts/ios-simulator"
+          mkdir -p "$diag"
+          xcrun simctl list devices available -j > "$diag/simulator-devices.json"
+          udid="$(python3 - "$diag/simulator-devices.json" <<'PY'
+          import json,sys
+          devices=json.load(open(sys.argv[1]))['devices']
+          for runtime in reversed(list(devices)):
+              for d in devices[runtime]:
+                  if d.get('isAvailable') and d['name'].startswith('iPhone'):
+                      print(d['udid']); sys.exit(0)
+          sys.exit('No available iPhone simulator')
+          PY
+          )"
+          printf '%s\n' "$udid" > "$diag/simulator-id.txt"
+          workspace="$(find ios -maxdepth 1 -name '*.xcworkspace' -print | head -1)"
+          test -d "$workspace"
+          xcodebuild -list -workspace "$workspace"
+          SOURCEMAP_FILE="$diag/ios-exact-release.map" xcodebuild -workspace "$workspace" -scheme MockMate -configuration Release -destination "id=$udid" -derivedDataPath "$RUNNER_TEMP/mockmate-ios" CODE_SIGNING_ALLOWED=NO build | tee "$diag/xcodebuild.txt"
+          app="$RUNNER_TEMP/mockmate-ios/Build/Products/Release-iphonesimulator/MockMate.app"
+          test -d "$app"
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.mockmate.mobile
+          test -s "$app/main.jsbundle"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$diag/MockMate-iOS-1.5.1-SIMULATOR.zip"
+          echo 'Simulator only: not a signed IPA; cannot install on an iPhone.' > "$diag/NOTICE.txt"
+          (cd "$diag" && shasum -a 256 MockMate-iOS-1.5.1-SIMULATOR.zip > SHA256SUMS.txt)
+      - name: Install and launch the release simulator app
+        run: |
+          set -euo pipefail
+          diag="$GITHUB_WORKSPACE/artifacts/ios-simulator"
+          udid="$(cat "$diag/simulator-id.txt")"
+          pkg=com.mockmate.mobile
+          capture() {
+            xcrun simctl spawn "$udid" log show --last 5m --style compact --predicate 'process == "MockMate"' > "$diag/runtime-log.txt" 2>&1 || true
+            xcrun simctl spawn "$udid" launchctl list > "$diag/process-list.txt" 2>&1 || true
+            xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
+          }
+          trap capture EXIT
+          xcrun simctl boot "$udid" || true
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl install "$udid" "$RUNNER_TEMP/mockmate-ios/Build/Products/Release-iphonesimulator/MockMate.app"
+          for label in cold-launch relaunch; do
+            result="$(xcrun simctl launch --terminate-running-process "$udid" "$pkg")"
+            echo "$result"
+            pid="$(echo "$result" | awk 'END{print $NF}')"
+            [[ "$pid" =~ ^[0-9]+$ ]]
+            sleep 12
+            xcrun simctl spawn "$udid" launchctl list > "$diag/$label-process-list.txt"
+            awk -v pid="$pid" '$1==pid{found=1} END{exit !found}' "$diag/$label-process-list.txt"
+            xcrun simctl io "$udid" screenshot "$diag/$label.png"
+          done
+          xcrun simctl spawn "$udid" log show --last 5m --style compact --predicate 'process == "MockMate"' > "$diag/runtime-log.txt"
+          if grep -Ei 'runtime not ready|Unhandled JS Exception|JavascriptException|Terminating app due to uncaught exception' "$diag/runtime-log.txt"; then exit 1; fi
+          echo 'PASS: cold launch and relaunch process checks; visual inspection and physical iPhone acceptance still required.' > "$diag/RUNTIME-ACCEPTANCE.txt"
+      - name: Upload simulator validation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mockmate-ios-simulator-evidence
+          path: |
+            artifacts/ios-simulator/*.txt
+            artifacts/ios-simulator/*.json
+            artifacts/ios-simulator/*.png
+            artifacts/ios-simulator/*.map
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Upload successful simulator build (not for physical devices)
+        uses: actions/upload-artifact@v4
+        with:
+          name: mockmate-ios-simulator-1.5.1
+          path: |
+            artifacts/ios-simulator/MockMate-iOS-1.5.1-SIMULATOR.zip
+            artifacts/ios-simulator/SHA256SUMS.txt
+            artifacts/ios-simulator/NOTICE.txt
+            artifacts/ios-simulator/RUNTIME-ACCEPTANCE.txt
+          if-no-files-found: error
+          retention-days: 7
