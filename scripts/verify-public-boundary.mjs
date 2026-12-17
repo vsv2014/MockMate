@@ -28,7 +28,7 @@ function scan(directory) {
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 if (pkg.license !== 'MIT') violations.push('package.json must keep the public-core license as MIT')
 const licenseText = readFileSync(join(root, 'LICENSE'), 'utf8')
-if (!licenseText.startsWith('MIT License\n')) violations.push('LICENSE must contain the root MIT license')
+if (licenseText.split(/\r?\n/, 1)[0] !== 'MIT License') violations.push('LICENSE must contain the root MIT license')
 const buildSurface = JSON.stringify({
   files: pkg.build?.files,
   extraFiles: pkg.build?.extraFiles,
