@@ -20,7 +20,7 @@ import { stopAndClearCompanion, type CompanionCleanupResult } from './src/domain
 import { DocumentSetup } from './src/components/DocumentSetup'
 import { InterviewSession } from './src/components/InterviewSession'
 import { LocalRecordingLibrary } from './src/components/LocalRecordingLibrary'
-import { localRecordingStore } from './src/domain/localRecordings.native'
+import { localRecordingStore } from './src/domain/localRecordingAdapter'
 import {
   PLAYBOOK_LIMIT,
   RESPONSE_STYLES,
