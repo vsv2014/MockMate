@@ -4,6 +4,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, symlinkSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { validateSkill, buildSkill, packageSkill, parseFrontmatter } from './skill-package.mjs'
 
 const VALID_SKILL_MD = `---
@@ -193,7 +194,7 @@ describe('stale artifacts after version changes (review finding)', () => {
 })
 
 describe('marketplace manifests (review findings: Claude ownership metadata, Cursor plugin config)', () => {
-  const repoRoot = new URL('..', import.meta.url).pathname
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url))
   const readJson = rel => JSON.parse(readFileSync(join(repoRoot, rel), 'utf8'))
 
   it('Claude marketplace declares required name, owner, and plugins with resolvable sources', () => {
