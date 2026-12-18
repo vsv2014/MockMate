@@ -5,7 +5,7 @@ import {
   addDoc, listDocs, listKitDocs, removeDoc, removeKitDoc, removeKitDocs, inferDocType,
   getSelectedDocIds, getKitSelectedDocIds, setDocSelected, setKitDocSelected,
   setDocType, setKitDocType, filterDocsForRetrieve, DOC_TYPES,
-  sampleChunksForIndex, retrieveContext, canReuseSpeculativeRag,
+  sampleChunksForIndex, retrieveContext, canReuseSpeculativeRag, captureRetrievalSnapshot, matchesRetrievalSnapshot,
   documentIndexStatus, prepareDocumentIndex, warmDocs,
 } from './docs.js'
 
@@ -399,11 +399,13 @@ describe('long document indexing', () => {
     expect(result).toBe('')
   })
 
-  it('reuses speculative RAG when committed question shares significant terms and cancels aborted speculative requests', async () => {
+  it('reuses speculative RAG only for the exact committed query and cancels aborted speculative requests', async () => {
     expect(canReuseSpeculativeRag(
       'How did you implement Redis streams',
       'How did you implement Redis streams in production?',
-    )).toBe(true)
+    )).toBe(false)
+    expect(canReuseSpeculativeRag('How did you implement Redis streams?', 'How did you implement Redis streams?')).toBe(true)
+    expect(canReuseSpeculativeRag('Why use Redis instead of Kafka?', 'Why use Kafka instead of Redis?')).toBe(false)
     expect(canReuseSpeculativeRag(
       'How did you implement Redis streams',
       'Design a URL shortener with Postgres',
@@ -416,6 +418,39 @@ describe('long document indexing', () => {
     const cancelled = await retrieveContext('How did you implement Redis streams?', { docIds: [d.id], signal: ac.signal })
     expect(cancelled).toBe('')
     expect(apiFetchMock).not.toHaveBeenCalled()
+  })
+
+  it.each([[], [[0, 0]], [[1, null]], [[1, 0], [0, 1]]].map(vectors => ({ vectors })))('falls back to lexical evidence for malformed successful embedding response %j', async ({ vectors }) => {
+    const d = addDoc({ name: 'Redis notes', type: 'knowledge', text: 'Redis streams consumer groups support acknowledgement.' })
+    apiFetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ vectors }) })
+    const result = await retrieveContext('Redis streams consumer groups', { docIds: [d.id], minScore: 0.2 })
+    expect(result).toContain('support acknowledgement')
+    expect(apiFetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not persist a partial successful embedding index', async () => {
+    const d = addDoc({ name: 'Redis notes', type: 'knowledge', text: 'Redis streams consumer groups acknowledge messages. '.repeat(80) })
+    apiFetchMock.mockImplementation(async (_path, options) => ({
+      ok: true, json: async () => ({ vectors: [[1, 0]] }),
+    }))
+    const result = await retrieveContext('Redis streams consumer groups', { docIds: [d.id], minScore: 0.2 })
+    expect(result).toContain('acknowledge messages')
+    expect(documentIndexStatus(d.id).state).toBe('needs_indexing')
+  })
+
+  it('invalidates speculative evidence after selection, same-ID replacement, and Kit changes', () => {
+    const d = addDoc({ name: 'Resume', type: 'resume', text: 'Worked on Redis streams.' })
+    const opts = { docIds: [d.id] }
+    const snapshot = captureRetrievalSnapshot(opts)
+    expect(matchesRetrievalSnapshot(snapshot, opts)).toBe(true)
+    expect(matchesRetrievalSnapshot(snapshot, { ...opts, kitId: 'another-kit' })).toBe(false)
+    setDocSelected(d.id, false)
+    expect(matchesRetrievalSnapshot(snapshot, opts)).toBe(false)
+    setDocSelected(d.id, true)
+    addDoc({ name: 'Resume', type: 'resume', text: 'Worked on Kafka streams.' })
+    expect(matchesRetrievalSnapshot(snapshot, opts)).toBe(false)
+    removeDoc(d.id)
+    expect(matchesRetrievalSnapshot(snapshot, opts)).toBe(false)
   })
 
   it('invalidates cached and persisted vectors when the embedding provider/model changes even if dimensions match', async () => {

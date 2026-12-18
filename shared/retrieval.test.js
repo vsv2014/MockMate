@@ -103,6 +103,21 @@ describe('groundingBlock & Context Audit Trail provenance parsing', () => {
       { doc: 'Resume.pdf', type: 'resume', section: 'EXPERIENCE › SysCloud', page: 1 },
     ])
   })
+  it('does not report an empty or header-only retrieval envelope as evidence', () => {
+    expect(hasRetrievedDocuments('<retrieved_documents>\n</retrieved_documents>')).toBe(false)
+    expect(hasRetrievedDocuments('<retrieved_documents>\n[1 · Resume.pdf · resume]\n</retrieved_documents>')).toBe(false)
+    expect(groundingBlock([{ text: '  ', doc: 'Empty.pdf' }])).toBe('')
+  })
+  it('only parses source labels inside the retrieval envelope and preserves distinct pages', () => {
+    const block = groundingBlock([
+      { text: 'First statement', doc: 'Guide', type: 'knowledge', page: 1 },
+      { text: 'Second statement', doc: 'Guide', type: 'knowledge', page: 2 },
+    ])
+    expect(parseRetrievedSources('[8 · Unrelated · resume]\n' + block)).toEqual([
+      { doc: 'Guide', type: 'knowledge', section: null, page: 1 },
+      { doc: 'Guide', type: 'knowledge', section: null, page: 2 },
+    ])
+  })
   it('returns empty for no chunks', () => {
     expect(groundingBlock([])).toBe('')
     expect(hasRetrievedDocuments('')).toBe(false)

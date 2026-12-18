@@ -28,7 +28,7 @@ import SoloFeedback from './SoloFeedback'
 import { T, overlayTheme } from './auth/tokens'
 import { isManaged } from './lib/aiMode'
 import { getAutoSkip, getAnswerStyle, setAnswerStyle as persistAnswerStyle } from './lib/aiSettings'
-import { retrieveContext, warmDocs, getSelectedDocIds, getKitSelectedDocIds, canReuseSpeculativeRag } from './lib/docs'
+import { retrieveContext, warmDocs, getSelectedDocIds, getKitSelectedDocIds, canReuseSpeculativeRag, captureRetrievalSnapshot, matchesRetrievalSnapshot } from './lib/docs'
 import { buildInterviewConfig } from './lib/interviewConfig'
 import { OverlayPanel } from './components/OverlayPanel.jsx'
 import { LocalRecordingControls, formatDuration as formatRecordingDuration } from './components/LocalRecordingControls.jsx'
@@ -303,12 +303,12 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
     clearTimeout(ragSpec.current?.timer)
     if (ragSpec.current) ragSpec.current.timer = null
     if (!text) return
-    // Reuse existing speculative request if it already covers the same question/prefix
-    if (ragSpec.current?.p && canReuseSpeculativeRag(ragSpec.current.q, text)) return
+    // Reuse only the exact query and still-current selected source snapshot.
+    if (ragSpec.current?.p && canReuseSpeculativeRag(ragSpec.current.q, text) && matchesRetrievalSnapshot(ragSpec.current.snapshot, liveRagOpts(null, interviewConfigRef.current))) return
 
     const launch = () => {
       if (!sessionActiveRef.current) return
-      if (ragSpec.current?.p && canReuseSpeculativeRag(ragSpec.current.q, text)) return
+      if (ragSpec.current?.p && canReuseSpeculativeRag(ragSpec.current.q, text) && matchesRetrievalSnapshot(ragSpec.current.snapshot, liveRagOpts(null, interviewConfigRef.current))) return
       const peek = classifyTurn({
         question: text,
         profile: profileRef.current,
@@ -322,6 +322,7 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
       const opts = { ...liveRagOpts(peek, interviewConfigRef.current, 600), signal: ac.signal }
       ragSpec.current = {
         q: text,
+        snapshot: captureRetrievalSnapshot(opts),
         ac,
         timer: null,
         p: retrieveContext(text, opts).catch(() => ''),
@@ -882,12 +883,13 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
       if (shouldRetrieveDocs(plan.classification)) {
         // Share the retrieval generateHint will reuse so both bodies get identical context.
         let spec = ragSpec.current
-        if (!(spec?.p && canReuseSpeculativeRag(spec.q, text))) {
+        if (!(spec?.p && canReuseSpeculativeRag(spec.q, text) && matchesRetrievalSnapshot(spec.snapshot, liveRagOpts(null, interviewConfigRef.current)))) {
           startSpeculativeRag(text, { immediate: true })
           spec = ragSpec.current
         }
-        if (!(spec?.p && canReuseSpeculativeRag(spec.q, text))) { early.abandon(ticket, 'retrieval_unavailable'); return }
+        if (!(spec?.p && canReuseSpeculativeRag(spec.q, text) && matchesRetrievalSnapshot(spec.snapshot, liveRagOpts(null, interviewConfigRef.current)))) { early.abandon(ticket, 'retrieval_unavailable'); return }
         ragContext = await spec.p.catch(() => '')
+        if (!matchesRetrievalSnapshot(spec.snapshot, liveRagOpts(null, interviewConfigRef.current))) { early.abandon(ticket, 'retrieval_changed'); return }
       }
       // Re-read history after the await: an earlier answer may have completed meanwhile.
       const history = interviewStateRef.current.getLlmHistory({ limit: 12, includeLastAnswer: true, pendingInterviewerText: text })
@@ -1196,8 +1198,12 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
     if (shouldRetrieveDocs(classification)) {
       const spec = ragSpec.current
       const opts = liveRagOpts(classification, interviewConfigRef.current, 600)
-      if (spec?.p && canReuseSpeculativeRag(spec.q, question)) {
+      if (spec?.p && canReuseSpeculativeRag(spec.q, question) && matchesRetrievalSnapshot(spec.snapshot, opts)) {
         ragContext = await spec.p.catch(() => '')
+        if (!isCurrent()) return
+        if (!matchesRetrievalSnapshot(spec.snapshot, liveRagOpts(classification, interviewConfigRef.current))) {
+          ragContext = await retrieveContext(question, liveRagOpts(classification, interviewConfigRef.current)).catch(() => '')
+        }
       } else {
         try { spec?.ac?.abort() } catch {}
         ragContext = await retrieveContext(question, opts).catch(() => '')
