@@ -1,3 +1,5 @@
+import { cancelResponse } from './transport/httpCore.js'
+
 // ── Company career-page adapters (the RIGHT way to "go to all career pages") ──
 // Scraping arbitrary career pages is a trap: hundreds of ATS vendors, constant
 // DOM churn, ToS violations and IP bans. Instead we read the PUBLIC JSON board
@@ -30,46 +32,50 @@ export function detectBoard(url = '') {
 
 async function fetchGreenhouse(org, fetchImpl) {
   const r = await fetchImpl(`https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(org)}/jobs?content=true`)
-  if (!r.ok) { const e = new Error(`Greenhouse board returned ${r.status}`); e.status = 502; throw e }
-  const d = await r.json()
-  return (Array.isArray(d.jobs) ? d.jobs : []).slice(0, 60).map(j => ({
-    id: `gh_${j.id}`,
-    title: j.title || 'Role',
-    company: d.name || org,
-    location: j.location?.name || '',
-    jobType: '',
-    category: '',
-    url: j.absolute_url || '',
-    tags: [],
-    salary: '',
-    salaryNum: 0,
-    postedTs: j.updated_at ? (Date.parse(j.updated_at) || 0) : 0,
-    snippet: stripHtml(j.content || '').slice(0, 600),
-    source: 'company',
-    sourceName: 'Company board',
-  }))
+  try {
+    if (!r.ok) { const e = new Error(`Greenhouse board returned ${r.status}`); e.status = 502; throw e }
+    const d = await r.json()
+    return (Array.isArray(d.jobs) ? d.jobs : []).slice(0, 60).map(j => ({
+      id: `gh_${j.id}`,
+      title: j.title || 'Role',
+      company: d.name || org,
+      location: j.location?.name || '',
+      jobType: '',
+      category: '',
+      url: j.absolute_url || '',
+      tags: [],
+      salary: '',
+      salaryNum: 0,
+      postedTs: j.updated_at ? (Date.parse(j.updated_at) || 0) : 0,
+      snippet: stripHtml(j.content || '').slice(0, 600),
+      source: 'company',
+      sourceName: 'Company board',
+    }))
+  } finally { await cancelResponse(r) }
 }
 
 async function fetchLever(org, fetchImpl) {
   const r = await fetchImpl(`https://api.lever.co/v0/postings/${encodeURIComponent(org)}?mode=json`)
-  if (!r.ok) { const e = new Error(`Lever board returned ${r.status}`); e.status = 502; throw e }
-  const d = await r.json()
-  return (Array.isArray(d) ? d : []).slice(0, 60).map(j => ({
-    id: `lv_${j.id}`,
-    title: j.text || 'Role',
-    company: org,
-    location: [j.categories?.location, j.categories?.workplace].filter(Boolean).join(' · '),
-    jobType: j.categories?.employment || '',
-    category: j.categories?.team || '',
-    url: j.hostedUrl || '',
-    tags: [],
-    salary: '',
-    salaryNum: 0,
-    postedTs: Number(j.createdAt) || 0,
-    snippet: stripHtml(j.description || '').slice(0, 600),
-    source: 'company',
-    sourceName: 'Company board',
-  }))
+  try {
+    if (!r.ok) { const e = new Error(`Lever board returned ${r.status}`); e.status = 502; throw e }
+    const d = await r.json()
+    return (Array.isArray(d) ? d : []).slice(0, 60).map(j => ({
+      id: `lv_${j.id}`,
+      title: j.text || 'Role',
+      company: org,
+      location: [j.categories?.location, j.categories?.workplace].filter(Boolean).join(' · '),
+      jobType: j.categories?.employment || '',
+      category: j.categories?.team || '',
+      url: j.hostedUrl || '',
+      tags: [],
+      salary: '',
+      salaryNum: 0,
+      postedTs: Number(j.createdAt) || 0,
+      snippet: stripHtml(j.description || '').slice(0, 600),
+      source: 'company',
+      sourceName: 'Company board',
+    }))
+  } finally { await cancelResponse(r) }
 }
 
 // Normalized postings from a company career URL; [] when the ATS isn't supported

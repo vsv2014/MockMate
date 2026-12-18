@@ -145,6 +145,15 @@ describe('explicit Live screen capture', () => {
     }))
   })
 
+  it('rejects a destroyed sender frame before acquiring another capture', async () => {
+    const h = harness()
+    h.start()
+    h.frame.isDestroyed = () => true
+    expect(h.update({ action: 'invalidate', runId: 'run-first', generation: 2 })).toEqual({ ok: false })
+    expect(await h.invoke()).toEqual({ ok: false })
+    expect(h.getSources).not.toHaveBeenCalled()
+  })
+
   it('rejects delayed button actions carrying an old run or dismissed generation', async () => {
     const h = harness()
     h.start()

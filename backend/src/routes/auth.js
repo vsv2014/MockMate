@@ -89,17 +89,9 @@ router.post('/verify-email', recoveryLimiter, async (req, res) => {
   try {
     const { token } = req.body || {}
     if (!token) return res.status(400).json({ error: 'This verification link is invalid or has expired.' })
-    const user = await store().findUserByVerifyToken?.(sha256(token))
-    if (!user || !user.verifyTokenExp || user.verifyTokenExp < Date.now()) {
-      return res.status(400).json({ error: 'This verification link is invalid or has expired.' })
-    }
-    const updated = await store().updateUser(user.id, {
-      emailVerified: true,
-      verifyTokenHash: null,
-      verifyTokenExp: null,
-      lastLogin: new Date().toISOString(),
-    })
-    res.json({ ok: true, token: signToken(user.id, user.tokenVersion || 0), user: toSafeUser(updated || user) })
+    const updated = await store().consumeVerifyToken(sha256(token))
+    if (!updated) return res.status(400).json({ error: 'This verification link is invalid or has expired.' })
+    res.json({ ok: true, token: signToken(updated.id, updated.tokenVersion || 0), user: toSafeUser(updated) })
   } catch { res.status(500).json({ error: 'Could not verify your email. Please try again.' }) }
 })
 
@@ -168,12 +160,16 @@ router.post('/reset-password', recoveryLimiter, async (req, res) => {
     if (!token) return res.status(400).json({ error: 'This reset link is invalid or has expired. Request a new one.' })
     const pError = passwordError(password)
     if (pError) return res.status(400).json({ error: pError })
-    const user = await store().findUserByResetToken(sha256(token))
+    const tokenHash = sha256(token)
+    const user = await store().findUserByResetToken(tokenHash)
     if (!user || !user.resetTokenExp || user.resetTokenExp < Date.now()) return res.status(400).json({ error: 'This reset link is invalid or has expired. Request a new one.' })
     const passwordHash = await bcrypt.hash(password, 12)
-    const tokenVersion = (user.tokenVersion || 0) + 1
-    const updated = await store().updateUser(user.id, { passwordHash, tokenVersion, resetTokenHash: null, resetTokenExp: null, lastLogin: new Date().toISOString() })
-    res.json({ ok: true, token: signToken(user.id, tokenVersion), user: toSafeUser(updated) })
+    // The store rechecks the token and increments the version in one atomic
+    // operation. A concurrent reset or a newer token must make this request fail
+    // instead of issuing a second valid session from the same link.
+    const updated = await store().resetPassword(tokenHash, { passwordHash, lastLogin: new Date().toISOString() })
+    if (!updated) return res.status(400).json({ error: 'This reset link is invalid or has expired. Request a new one.' })
+    res.json({ ok: true, token: signToken(updated.id, updated.tokenVersion || 0), user: toSafeUser(updated) })
   } catch { res.status(500).json({ error: 'Could not reset your password. Please try again.' }) }
 })
 

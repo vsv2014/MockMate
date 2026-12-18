@@ -26,6 +26,7 @@ function applyKeysHarness({ ensurePortFree = vi.fn(async () => {}), stopServiceA
   const child = fakeService()
   const dependencies = {
     path, isProd: false, quitDrainStarted: false, setupWindow: null,
+    isTrustedAppSender: () => true,
     diagnostics: null, DEV_URL: 'http://localhost:5174', PROD_URL: 'http://localhost:3002',
     attachRequiredServiceLifecycle, ensurePortFree, stopServiceAndWait,
     makeOwnedLoopbackProbe: () => () => false,

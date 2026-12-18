@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, httpError } from './errors.js'
-import { fetchWithDeadline, releaseResponse } from './httpCore.js'
+import { cancelResponse, fetchWithDeadline, releaseResponse } from './httpCore.js'
+import { createStalledResponse } from '../../scripts/test-utils/stalledResponse.js'
 
 afterEach(() => {
   vi.useRealTimers()
@@ -146,5 +147,30 @@ describe('response-lifetime fetch deadlines', () => {
     })
     releaseResponse(response)
     expect(clearTimeoutFn).toHaveBeenCalled()
+  })
+
+  it('cancels a stalled abandoned body and cleans up its deadline', async () => {
+    vi.useFakeTimers()
+    const { response: raw, cancel } = createStalledResponse(503)
+    let requestSignal
+    const clearTimeoutFn = vi.fn(id => clearTimeout(id))
+    const response = await fetchWithDeadline('https://mockmate.test/jobs', {
+      fetchImpl: async (_url, options) => {
+        requestSignal = options.signal
+        return raw
+      },
+      timeoutMs: 1000,
+      clearTimeoutFn,
+    })
+
+    await cancelResponse(response, 'provider abandoned')
+    await Promise.resolve()
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(cancel).toHaveBeenCalledWith('provider abandoned')
+    expect(clearTimeoutFn).toHaveBeenCalled()
+
+    // A released deadline must not later abort an already-cancelled request.
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(requestSignal.aborted).toBe(false)
   })
 })

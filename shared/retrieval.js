@@ -1,3 +1,5 @@
+import { escapeEvidenceMetadata, escapeEvidenceText } from './evidence/escape.js'
+
 // Lightweight RAG retrieval — chunk documents, enrich with section/entity metadata,
 // embed once, and per-question run hybrid (vector + lexical + entity) retrieval with
 // diversity re-ranking (inspired by Kore.ai Artemis Knowledge Base pipeline).
@@ -226,9 +228,10 @@ export function groundingBlock(chunks) {
       const meta = enrichChunkMetadata(c.text)
       const sec = c.section || meta.section
       const page = c.page || meta.page
-      const src = [c.doc, c.type, sec ? `§${sec}` : null, page ? `p.${page}` : null].filter(Boolean).join(' · ')
+      const src = [c.doc, c.type, sec ? `§${sec}` : null, page ? `p.${page}` : null]
+        .filter(Boolean).map(value => escapeEvidenceMetadata(value, { provenanceDelimiter: true })).join(' · ')
       const prefix = src ? `[${i + 1} · ${src}] ` : `[${i + 1}] `
-      return prefix + c.text.replace(/<\/?retrieved_documents>/gi, tag => tag.replace('<', '&lt;').replace('>', '&gt;'))
+      return prefix + escapeEvidenceText(c.text, { envelopeTag: 'retrieved_documents', lineLabels: 'provenance' })
     }).join('\n\n')
     + '\n</retrieved_documents>'
 }

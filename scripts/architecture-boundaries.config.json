@@ -146,6 +146,20 @@
           "patterns": ["retentionDays: 30", "const RETENTION_MS", "const MAX_FUTURE_SKEW_MS"]
         }
       ]
+    },
+    {
+      "contract": "shared/evidence/escape.js",
+      "consumers": ["backend/src/documentDraft.js", "shared/retrieval.js"],
+      "forbidden": [
+        {
+          "file": "backend/src/documentDraft.js",
+          "patterns": ["function escapeDocumentMetadata", "function escapeDocumentText"]
+        },
+        {
+          "file": "shared/retrieval.js",
+          "patterns": ["function escapeRetrievalMetadata", "function escapeRetrievalText"]
+        }
+      ]
     }
   ],
   "privileged": {
