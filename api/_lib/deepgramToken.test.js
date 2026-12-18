@@ -6,7 +6,7 @@ vi.mock('./http.js', () => ({
 
 import { fetchWithTimeout } from './http.js'
 import { deepgramToken } from './core.js'
-import { RELEASE_RESPONSE } from '../../shared/transport/httpCore.js'
+import { createStalledDeadlineResponse, expectStalledBodyCleanedUp } from '../../scripts/test-utils/stalledResponse.js'
 
 describe('deepgramToken key-fallback policy', () => {
   const prev = {
@@ -46,28 +46,30 @@ describe('deepgramToken key-fallback policy', () => {
     expect(out.fallback).toBeUndefined()
   })
 
-  it('releases terminal responses after provider errors and body failures', async () => {
-    const providerRelease = vi.fn()
-    vi.mocked(fetchWithTimeout).mockResolvedValue({
-      ok: false, status: 429, headers: new Headers(), [RELEASE_RESPONSE]: providerRelease,
-    })
+  it('cancels a stalled body and cleans up its deadline after provider errors', async () => {
+    const fixture = await createStalledDeadlineResponse(429)
+    vi.mocked(fetchWithTimeout).mockResolvedValue(fixture.response)
     await expect(deepgramToken({ allowApiKeyFallback: true })).rejects.toMatchObject({ code: 'deepgram_rate_limit' })
-    expect(providerRelease).toHaveBeenCalledOnce()
-
-    const bodyRelease = vi.fn()
-    vi.mocked(fetchWithTimeout).mockResolvedValue({
-      ok: true, json: async () => { throw new Error('invalid grant JSON') }, [RELEASE_RESPONSE]: bodyRelease,
-    })
-    await expect(deepgramToken()).rejects.toThrow('invalid grant JSON')
-    expect(bodyRelease).toHaveBeenCalledOnce()
+    await expectStalledBodyCleanedUp(fixture)
   })
 
-  it('allows raw-key fallback on local (incl. when caller opts in)', async () => {
-    vi.mocked(fetchWithTimeout).mockResolvedValue({ ok: false, status: 403 })
+  it('cancels an unread stalled body when grant JSON parsing fails', async () => {
+    const fixture = await createStalledDeadlineResponse(200, {
+      jsonImpl: async () => { throw new Error('invalid grant JSON') },
+    })
+    vi.mocked(fetchWithTimeout).mockResolvedValue(fixture.response)
+    await expect(deepgramToken()).rejects.toThrow('invalid grant JSON')
+    await expectStalledBodyCleanedUp(fixture)
+  })
+
+  it('cancels a stalled body on the local raw-key fallback path', async () => {
+    const fixture = await createStalledDeadlineResponse(403)
+    vi.mocked(fetchWithTimeout).mockResolvedValue(fixture.response)
     const out = await deepgramToken({ allowApiKeyFallback: true })
     expect(out.access_token).toBe('dg-secret')
     expect(out.fallback).toBe('api_key')
     expect(out.localOnly).toBe(true)
+    await expectStalledBodyCleanedUp(fixture)
   })
 
   it('allows fallback under local MOCKMATE_MANAGED (Electron auth fork)', async () => {

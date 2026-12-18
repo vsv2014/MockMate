@@ -8,7 +8,7 @@ import { isCurrentChatModel, isDiscoveredChatModel, isCurrentProviderChoice, isA
 import { analyze } from '../../shared/delivery.js'
 import { isEnabledEnvValue } from '../../shared/envFlags.js'
 import { fetchWithTimeout } from './http.js'
-import { releaseResponse } from '../../shared/transport/httpCore.js'
+import { cancelResponse } from '../../shared/transport/httpCore.js'
 import { observeStreamTermination } from './streamTermination.js'
 import { getRetryAfterMs, isRateLimit, isQuotaExhausted, isTransient } from '../../shared/llm-errors.js'
 import { LIVE_PROVIDER_ATTEMPT_TIMEOUT_MS, LIVE_STREAM_STALL_TIMEOUT_MS, LIVE_SDK_CONNECT_TIMEOUT_MS } from '../../shared/liveTiming.js'
@@ -1769,8 +1769,9 @@ export async function deepgramToken(opts = {}) {
     if (retryAfterMs > 0) e.retryAfterMs = retryAfterMs
     throw e
   } finally {
-    // The proxy keeps the complete-body deadline armed until this terminal path.
-    releaseResponse(r)
+    // Non-OK and fallback paths abandon the body without consuming it. The
+    // canonical helper releases the deadline and best-effort cancels that body.
+    await cancelResponse(r)
   }
 }
 

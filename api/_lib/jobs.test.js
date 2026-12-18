@@ -11,7 +11,7 @@ vi.mock('./core.js', () => ({
 import { fetchWithTimeout } from './http.js'
 import { availableProviders, completeJSON } from './core.js'
 import { categoryFor, countryFor, cityFor, userRegionTokens, locationOk, findJobs, adzunaConfigured, rankHeuristic, normalizeRankedJobs } from './jobs.js'
-import { RELEASE_RESPONSE } from '../../shared/transport/httpCore.js'
+import { createStalledDeadlineResponse, expectStalledBodyCleanedUp } from '../../scripts/test-utils/stalledResponse.js'
 
 describe('categoryFor', () => {
   it('maps roles to Remotive categories', () => {
@@ -183,13 +183,30 @@ describe('findJobs provider/contract', () => {
     expect(out.jobs[0]).toMatchObject({ id: 41, title: 'Backend Engineer', score: 88 })
   })
 
-  it('releases job-source responses when every provider fails', async () => {
-    const release = vi.fn()
-    vi.mocked(fetchWithTimeout).mockImplementation(async () => ({
-      ok: false, status: 503, headers: new Headers(), [RELEASE_RESPONSE]: release,
-    }))
+  it('cancels a stalled Remotive error body when no provider results remain', async () => {
+    const fixture = await createStalledDeadlineResponse(503)
+    vi.mocked(fetchWithTimeout).mockImplementation(async url => {
+      if (String(url).includes('remotive.com')) return fixture.response
+      return { ok: false, status: 503 }
+    })
     await expect(findJobs({ resume: 'Backend Node engineer' })).rejects.toMatchObject({ status: 502 })
-    expect(release).toHaveBeenCalled()
+    await expectStalledBodyCleanedUp(fixture)
+  })
+
+  it('cancels a stalled Adzuna error body on the non-fatal fallback path', async () => {
+    process.env.ADZUNA_APP_ID = 'id'
+    process.env.ADZUNA_APP_KEY = 'key'
+    const fixture = await createStalledDeadlineResponse(503)
+    vi.mocked(fetchWithTimeout).mockImplementation(async url => {
+      if (String(url).includes('adzuna.com')) return fixture.response
+      if (String(url).includes('remotive.com')) {
+        return { ok: true, json: async () => ({ jobs: [] }) }
+      }
+      return { ok: false, status: 503 }
+    })
+    const out = await findJobs({ resume: 'Backend Node engineer', location: 'Hyderabad, India' })
+    expect(out.jobs).toEqual([])
+    await expectStalledBodyCleanedUp(fixture)
   })
 
   it('falls back to keyword when AI ranker throws', async () => {

@@ -1,4 +1,4 @@
-import { releaseResponse } from './transport/httpCore.js'
+import { cancelResponse } from './transport/httpCore.js'
 
 // ── Company career-page adapters (the RIGHT way to "go to all career pages") ──
 // Scraping arbitrary career pages is a trap: hundreds of ATS vendors, constant
@@ -51,7 +51,7 @@ async function fetchGreenhouse(org, fetchImpl) {
       source: 'company',
       sourceName: 'Company board',
     }))
-  } finally { releaseResponse(r) }
+  } finally { await cancelResponse(r) }
 }
 
 async function fetchLever(org, fetchImpl) {
@@ -75,7 +75,7 @@ async function fetchLever(org, fetchImpl) {
       source: 'company',
       sourceName: 'Company board',
     }))
-  } finally { releaseResponse(r) }
+  } finally { await cancelResponse(r) }
 }
 
 // Normalized postings from a company career URL; [] when the ATS isn't supported

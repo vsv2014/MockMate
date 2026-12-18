@@ -1,6 +1,6 @@
 import { completeJSON, availableProviders } from './core.js'
 import { fetchWithTimeout as fetchT } from './http.js'
-import { releaseResponse } from '../../shared/transport/httpCore.js'
+import { cancelResponse } from '../../shared/transport/httpCore.js'
 import { fetchCompanyBoard } from '../../shared/companyBoards.js'
 import { fetchYcJobs } from '../../shared/ycJobs.js'
 import { resumeFacts, bandForYears, titleBand, parseYearsExpInput } from '../../shared/resumeFacts.js'
@@ -87,7 +87,7 @@ async function fetchJobs({ category, query }, limit = 100) {
     try {
       if (!r.ok) { const e = new Error(`Job source returned ${r.status}`); e.status = 502; throw e }
       return (await r.json()).jobs || []
-    } finally { releaseResponse(r) }
+    } finally { await cancelResponse(r) }
   }
   let jobs = await get(`category=${encodeURIComponent(category)}`)
   if (!jobs.length && query) jobs = await get(`search=${encodeURIComponent(query)}`)
@@ -168,7 +168,7 @@ async function fetchAdzuna({ what, where, country }, limit = 50) {
       source: 'local',
       sourceName: 'Adzuna',
     }))
-  } finally { releaseResponse(r) }
+  } finally { await cancelResponse(r) }
 }
 
 // Keyword-overlap fallback (used when no LLM provider is configured). The pool is

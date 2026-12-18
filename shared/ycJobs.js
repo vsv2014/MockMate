@@ -1,4 +1,4 @@
-import { releaseResponse } from './transport/httpCore.js'
+import { cancelResponse } from './transport/httpCore.js'
 
 // ── YC startup jobs via the public HN "Who is hiring" pipeline ──────────────
 // Y Combinator publishes NO public jobs JSON API (their board would require
@@ -30,7 +30,7 @@ export async function findHiringStoryId(fetchImpl, when = new Date()) {
         const d = await r.json()
         const id = d?.hits?.[0]?.objectID
         if (id) return id
-      } finally { releaseResponse(r) }
+      } finally { await cancelResponse(r) }
     } catch { /* try previous month */ }
   }
   return null
@@ -93,5 +93,5 @@ export async function fetchYcJobs(fetchImpl = fetch, when = new Date()) {
       if (jobs.length >= 40) break
     }
     return jobs
-  } finally { releaseResponse(r) }
+  } finally { await cancelResponse(r) }
 }
