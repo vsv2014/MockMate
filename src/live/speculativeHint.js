@@ -14,6 +14,7 @@
  */
 import { apiFetch } from '../lib/apiClient.js'
 import { createDiagnosticRequestId } from '../lib/diagnostics.js'
+import { STREAM_HEADER_TIMEOUT_MS } from '../../shared/transport/stream.js'
 
 export const SPECULATIVE_HINT_MAX_AGE_MS = 8_000
 
@@ -63,6 +64,8 @@ export function createSpeculativeHint({
     const response = Promise.resolve().then(() => fetchImpl(path, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: bodyJson, signal: controller.signal,
       diagnosticRequestId: requestId,
+      timeoutMs: 0,
+      headerTimeoutMs: STREAM_HEADER_TIMEOUT_MS,
     }))
     response.catch(() => {})   // an aborted, unclaimed request must not surface as an unhandled rejection
     const entry = { key, bodyJson, controller, response, requestId, startedAt: now(), expiry: null }

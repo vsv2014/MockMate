@@ -22,6 +22,7 @@ const fetchMock = vi.fn()
 vi.stubGlobal('fetch', fetchMock)
 
 import { signup, login, logout, fetchMe, updateProfile, getToken, setToken, clearToken, refreshSession, setUnauthorizedHandler } from './api.js'
+import { verifyStalledJsonBodyTimeout } from '../../scripts/test-utils/stalledJsonBody.js'
 
 const jsonResponse = (status, body) => Promise.resolve({
   ok: status >= 200 && status < 300,
@@ -414,5 +415,22 @@ describe('sign-in and signup attempt ownership', () => {
     await expect(pending).rejects.toThrow('previous session')
     expect(await getToken()).toBeNull()
     expect(ss.has('mm-active-account-scope')).toBe(false)
+  })
+})
+
+describe('desktop auth response-lifetime deadlines', () => {
+  beforeEach(async () => {
+    fetchMock.mockReset()
+    await clearToken()
+    setUnauthorizedHandler(() => {})
+  })
+  afterEach(() => vi.useRealTimers())
+
+  it('keeps the request deadline armed during JSON body consumption after headers', async () => {
+    await verifyStalledJsonBodyTimeout({
+      fetchMock,
+      startRequest: () => fetchMe(),
+      message: 'MockMate took too long to respond. Please try again.',
+    })
   })
 })

@@ -3,6 +3,11 @@
 import { sqliteEnabled, sqliteRequest } from '../lib/desktopSessionStore'
 import { diagnostic, createDiagnosticRequestId } from '../lib/diagnostics'
 import { activeAccountScope, setActiveAccountScope, clearActiveAccountScope, purgeScopedStorage } from '../lib/accountScope'
+import { ApiError } from '../../shared/transport/errors.js'
+import { cancelResponse, fetchWithDeadline, releaseResponse } from '../../shared/transport/httpCore.js'
+import { createAuthenticationGeneration } from '../../shared/auth/sessionGeneration.js'
+
+export { ApiError }
 
 const electronAuth = typeof window !== 'undefined' ? window.electronAPI?.auth : null
 const API_BASE =
@@ -14,7 +19,7 @@ export const usesDeviceLocalAccounts = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)
 
 let memToken = null
 let credentialRevision = 0
-let authenticationRevision = 0
+const authenticationGeneration = createAuthenticationGeneration()
 let managedVerification = null
 export async function getToken() {
   if (electronAuth) { try { return await electronAuth.getToken() } catch { return null } }
@@ -123,13 +128,40 @@ async function request(path, { method = 'GET', body, auth = false, timeoutMs = 1
 
   let res
   diagnostic('auth', 'request_started', { requestId, path, method, authenticated: auth, timeoutMs })
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
-  const timer = controller && timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null
   try {
-    res = await fetch(`${API_BASE}${path}`, {
-      method, headers, body: body !== undefined ? JSON.stringify(body) : undefined, signal: controller?.signal,
+    res = await fetchWithDeadline(`${API_BASE}${path}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      timeoutMs,
+      fetchImpl: (...args) => fetch(...args),
     })
+
+    if (res.status === 401 && auth && invalidateCredential) {
+      // The fixed 401 result does not need the body. Cancel/release its deadline
+      // before native credential removal or account-scope work can await storage.
+      await cancelResponse(res)
+      // A slow request sent with account A's token must never clear account B's
+      // freshly authenticated session after a user switch.
+      if (!await handleUnauthorized(path, credential)) {
+        throw new ApiError('This request belongs to a previous session.', 401)
+      }
+      throw new ApiError('Your session expired. Please sign in again.', 401)
+    }
+
+    let data = null
+    try { data = await res.json() } catch (error) {
+      if (error?.name === 'AbortError') throw error
+      // Empty and non-JSON responses retain the existing null result.
+    }
+    if (!res.ok) {
+      diagnostic('auth', 'request_rejected', { requestId, path, method, status: res.status, durationMs: Math.round(performance.now() - startedAt) }, 'warn')
+      throw new ApiError(data?.error || 'Something went wrong. Please try again.', res.status)
+    }
+    diagnostic('auth', 'request_completed', { requestId, path, method, status: res.status, durationMs: Math.round(performance.now() - startedAt) })
+    return data
   } catch (err) {
+    if (err instanceof ApiError) throw err
     diagnostic('auth', 'request_failed', { requestId, path, method, durationMs: Math.round(performance.now() - startedAt), reason: err?.name === 'AbortError' ? 'timeout' : 'network' }, 'error')
     throw new ApiError(
       err?.name === 'AbortError'
@@ -140,38 +172,14 @@ async function request(path, { method = 'GET', body, auth = false, timeoutMs = 1
       0,
     )
   } finally {
-    if (timer) clearTimeout(timer)
+    releaseResponse(res)
   }
-
-  controller?.signal.throwIfAborted()
-  if (res.status === 401 && auth && invalidateCredential) {
-    // A slow request sent with account A's token must never clear account B's
-    // freshly authenticated session after a user switch.
-    if (!await handleUnauthorized(path, credential)) {
-      throw new ApiError('This request belongs to a previous session.', 401)
-    }
-    throw new ApiError('Your session expired. Please sign in again.', 401)
-  }
-
-  let data = null
-  try { data = await res.json() } catch {}
-  if (!res.ok) {
-    diagnostic('auth', 'request_rejected', { requestId, path, method, status: res.status, durationMs: Math.round(performance.now() - startedAt) }, 'warn')
-    throw new ApiError(data?.error || 'Something went wrong. Please try again.', res.status)
-  }
-  diagnostic('auth', 'request_completed', { requestId, path, method, status: res.status, durationMs: Math.round(performance.now() - startedAt) })
-  return data
-}
-
-export class ApiError extends Error {
-  constructor(message, status) { super(message); this.name = 'ApiError'; this.status = status }
 }
 
 function rememberUser(user) { if (user?.id) setActiveAccountScope(user.id); return user }
 
 function startAuthentication(canCommit = () => true) {
-  const attempt = ++authenticationRevision
-  return () => attempt === authenticationRevision && canCommit()
+  return authenticationGeneration.start(canCommit)
 }
 
 function assertAuthenticationCurrent(isCurrent) {
@@ -240,7 +248,7 @@ export async function updateProfile(patch) {
   return rememberUser(user)
 }
 export async function logout() {
-  authenticationRevision += 1
+  authenticationGeneration.invalidate()
   const credential = await getRequestCredential().catch(() => null)
   if (!credential) return false
   // The server endpoint acknowledges device sign-out without revoking its JWT.

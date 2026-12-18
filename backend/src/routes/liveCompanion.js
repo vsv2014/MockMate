@@ -4,6 +4,13 @@ import { rateLimit } from 'express-rate-limit'
 import mongoose from 'mongoose'
 import { LiveCompanion } from '../models/LiveCompanion.js'
 import { requireAuth } from '../middleware/auth.js'
+import {
+  COMPANION_CODE_ALPHABET,
+  formatCompanionCode as formatSharedCompanionCode,
+  isValidCompanionCode,
+  normalizeCompanionCode as normalizeSharedCompanionCode,
+  sanitizeCompanionSnapshot as sanitizeSharedCompanionSnapshot,
+} from '../../../shared/contracts/companion.js'
 
 const router = Router()
 // Pairing codes and live hint snapshots are sensitive transient data; never let
@@ -15,8 +22,7 @@ router.use((_req, res, next) => {
 
 const PAIR_CODE_TTL_MS = 10 * 60 * 1000
 const COMPANION_TTL_MS = 2 * 60 * 60 * 1000
-const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
-const SNAPSHOT_STATUSES = new Set(['waiting', 'thinking', 'ready', 'failed'])
+const CODE_ALPHABET = COMPANION_CODE_ALPHABET
 
 // Polling is intentionally modest (mobile polls every 1.5s only in foreground).
 router.use(rateLimit({
@@ -38,13 +44,14 @@ const pairCodeLimiter = rateLimit({
 })
 
 export function normalizeCompanionCode(value) {
-  const normalized = String(value || '').trim().toUpperCase().replace(/[\s-]/g, '')
-  return new RegExp(`^[${CODE_ALPHABET}]{12}$`).test(normalized) ? normalized : ''
+  // Hosted ingress has historically returned an empty string for invalid codes;
+  // mobile's editable-field adapter intentionally only canonicalizes text.
+  const normalized = normalizeSharedCompanionCode(value)
+  return isValidCompanionCode(normalized) ? normalized : ''
 }
 
 export function formatCompanionCode(value) {
-  const code = normalizeCompanionCode(value)
-  return code ? code.match(/.{4}/g).join('-') : ''
+  return formatSharedCompanionCode(value, { validate: true })
 }
 
 export function hashCompanionCode(value, secret = process.env.JWT_SECRET) {
@@ -58,43 +65,8 @@ export function makeCompanionCode() {
   return Array.from({ length: 12 }, () => CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)]).join('')
 }
 
-function clipText(value, max) {
-  return typeof value === 'string' ? value.trim().slice(0, max) : ''
-}
-
 export function sanitizeCompanionSnapshot(body = {}, now = new Date()) {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return { error: 'Snapshot must be an object.' }
-  const question = clipText(body.question, 2000)
-  const status = String(body.status || '')
-  if (!question) return { error: 'A current question is required.' }
-  if (!SNAPSHOT_STATUSES.has(status)) return { error: 'Snapshot status is invalid.' }
-
-  const source = body.hint && typeof body.hint === 'object' && !Array.isArray(body.hint) ? body.hint : null
-  let hint = null
-  if (source) {
-    const keyPoints = Array.isArray(source.keyPoints)
-      ? source.keyPoints.filter(value => typeof value === 'string').map(value => value.trim().slice(0, 500)).filter(Boolean).slice(0, 8)
-      : []
-    const safeHint = {
-      opener: clipText(source.opener, 1200),
-      keyPoints,
-      watchOut: clipText(source.watchOut, 600),
-      fullAnswer: clipText(source.fullAnswer, 8000),
-      confidence: clipText(source.confidence, 80),
-      incomplete: source.incomplete === true,
-    }
-    if (safeHint.opener || safeHint.keyPoints.length || safeHint.watchOut || safeHint.fullAnswer) hint = safeHint
-  }
-
-  return {
-    value: {
-      questionId: clipText(body.questionId, 120),
-      question,
-      status,
-      hint,
-      updatedAt: now,
-    },
-  }
+  return sanitizeSharedCompanionSnapshot(body, now)
 }
 
 router.post('/pairings', requireAuth, async (req, res) => {

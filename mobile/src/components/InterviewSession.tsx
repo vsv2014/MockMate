@@ -4,7 +4,7 @@ import { RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync, 
 import { api, type SyncedSession, type TranscriptTurn, type User } from '../api'
 import { LOCAL_RECORDING_LIMITS, type LocalRecording, type LocalRecordingPurpose } from '../domain/localRecordings'
 import { discardTemporaryRecording, localRecordingStore } from '../domain/localRecordingAdapter'
-import { sttLanguage, type SessionDraft } from '../domain/session'
+import { isGuidedPracticeMode, sttLanguage, type SessionDraft } from '../domain/session'
 import { theme as T } from '../theme'
 
 type PendingRecording = { uri: string; durationSeconds: number; purpose: LocalRecordingPurpose }
@@ -16,7 +16,10 @@ export function InterviewSession({ session, draft, user, onEnd }: {
   user: User
   onEnd: (updated: SyncedSession) => void
 }) {
-  const mockMode = draft.mode === 'mock'
+  // Solo and Mock both use guided question/answer practice. Live and Coding
+  // retain the answer-assist path; merely adding Solo to the mode union would
+  // otherwise silently route it to the wrong recorder and composer behavior.
+  const mockMode = isGuidedPracticeMode(draft.mode)
   const [turns, setTurns] = useState<TranscriptTurn[]>([])
   const turnsRef = useRef<TranscriptTurn[]>([])
   const [input, setInput] = useState('')
@@ -156,7 +159,7 @@ export function InterviewSession({ session, draft, user, onEnd }: {
       const query = [...current].reverse().find(turn => turn.role === 'interviewer')?.text || `${draft.company} ${draft.role} ${draft.objective}`
       const extraContext = await contextFor(query)
       const { turn } = await api.nextInterviewTurn({
-        config: { domainLabel: draft.role, roundLabel: 'Mobile mock', focus: draft.objective, followupDepth: 'normal', relentless: false },
+        config: { domainLabel: draft.role || 'General practice', roundLabel: draft.mode === 'solo' ? 'Mobile solo' : 'Mobile mock', focus: draft.objective, followupDepth: 'normal', relentless: false },
         transcript: current,
         profile,
         language: interviewLanguage,

@@ -5,6 +5,7 @@ import { isManaged } from './aiMode'
 import { getRequestCredential, verifyManagedAuthorization } from '../auth/api'
 import { diagnostic, createDiagnosticRequestId } from './diagnostics'
 import { activeAccountScope } from './accountScope.js'
+import { fetchWithDeadline } from '../../shared/transport/httpCore.js'
 
 function managedBase() {
   return (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE)
@@ -13,7 +14,7 @@ function managedBase() {
 }
 
 export async function apiFetch(path, opts = {}) {
-  const { localOnly = false, timeoutMs, signal: outerSignal, diagnosticRequestId, ...rest } = opts
+  const { localOnly = false, timeoutMs, headerTimeoutMs, signal: outerSignal, diagnosticRequestId, ...rest } = opts
   const base = !localOnly && isManaged() ? managedBase() : ''
   const requestId = diagnosticRequestId || createDiagnosticRequestId('api')
   const traceScope = { accountScope: activeAccountScope() }
@@ -22,22 +23,14 @@ export async function apiFetch(path, opts = {}) {
   const credential = base ? await getRequestCredential() : null
   if (credential?.token) headers.Authorization = `Bearer ${credential.token}`
 
-  let signal = outerSignal
-  let timer
-  if (timeoutMs > 0 && typeof AbortController !== 'undefined') {
-    // This bounds connection/headers because apiFetch returns the Response.
-    // Callers doing body work must pass a signal when that work is cancellable.
-    const ac = new AbortController()
-    timer = setTimeout(() => ac.abort(), timeoutMs)
-    // Fetch resolves at headers, but callers still need to cancel body reads.
-    // Native composition keeps cancellation connected for the response lifetime
-    // without retaining a manual listener past this function's cleanup.
-    signal = outerSignal ? AbortSignal.any([outerSignal, ac.signal]) : ac.signal
-  }
-
   diagnostic('api', 'request_started', { requestId, path, method: rest.method || 'GET', mode: base ? 'managed' : 'byok', timeoutMs: timeoutMs || 0 }, 'info', traceScope)
   try {
-    const response = await fetch(`${base}${path}`, { ...rest, headers, signal })
+    // The shared deadline stays armed until JSON/body consumption, direct stream
+    // EOF/cancel, explicit terminal-response release, or caller cancellation.
+    const response = await fetchWithDeadline(`${base}${path}`, {
+      ...rest, headers, signal: outerSignal, timeoutMs: timeoutMs || 0, headerTimeoutMs: headerTimeoutMs || 0,
+      fetchImpl: (...args) => fetch(...args),
+    })
     diagnostic('api', 'request_completed', {
       requestId, path, method: rest.method || 'GET', status: response.status,
       ok: response.ok, durationMs: Math.round(performance.now() - startedAt),
@@ -50,8 +43,6 @@ export async function apiFetch(path, opts = {}) {
       errorName: err?.name, reason: err?.name === 'AbortError' ? 'aborted_or_timeout' : 'network_error',
     }, 'error', traceScope)
     throw err
-  } finally {
-    if (timer) clearTimeout(timer)
   }
 }
 

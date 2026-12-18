@@ -1,13 +1,9 @@
-export const LOCAL_RECORDING_LIMITS = Object.freeze({
-  maxClipDurationSeconds: 120,
-  maxClipBytes: 5 * 1024 * 1024,
-  maxRecordingsPerAccount: 20,
-  maxStorageBytesPerAccount: 100 * 1024 * 1024,
-  retentionDays: 30,
-})
+import {
+  MOBILE_RECORDING_LIMITS,
+  isMobileRecordingExpired,
+} from '../../../shared/policy/recording.js'
 
-const RETENTION_MS = LOCAL_RECORDING_LIMITS.retentionDays * 24 * 60 * 60 * 1000
-const MAX_FUTURE_SKEW_MS = 5 * 60 * 1000
+export const LOCAL_RECORDING_LIMITS = MOBILE_RECORDING_LIMITS
 const RECORDING_ID = /^r-[a-z0-9-]{8,80}$/
 const RECORDING_FILE = /^r-[a-z0-9-]{8,80}\.m4a$/
 const RECORDING_MANIFEST = /^r-[a-z0-9-]{8,80}\.json$/
@@ -129,7 +125,7 @@ export class LocalRecordingStore {
       }
 
       const createdAt = Date.parse(manifest.createdAt)
-      if (createdAt > now + MAX_FUTURE_SKEW_MS || now - createdAt >= RETENTION_MS) {
+      if (isMobileRecordingExpired(createdAt, now)) {
         await this.removeRecordingFiles(directory, id)
         continue
       }

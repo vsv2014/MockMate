@@ -3,6 +3,11 @@ import mongoose from 'mongoose'
 import { store, toSafeUser, storeMode } from '../store.js'
 import { requireAuth } from '../middleware/auth.js'
 import { cancelUserSubscriptions } from './billing.js'
+import {
+  HOSTED_PREFERENCE_LIMITS,
+  PreferenceError,
+  mergeAccountPreferences,
+} from '../../../shared/preferences/index.js'
 
 const router = Router()
 const text = (value, max) => typeof value === 'string' ? value.trim().slice(0, max) : null
@@ -32,12 +37,17 @@ router.patch('/', requireAuth, async (req, res) => {
       if (!body.preferences || typeof body.preferences !== 'object' || Array.isArray(body.preferences)) return res.status(400).json({ error: 'preferences must be an object.' })
       const existing = await store().findUserById(req.userId)
       if (!existing) return res.status(404).json({ error: 'Account not found' })
-      const mergedPreferences = {
-        ...(existing.preferences && typeof existing.preferences === 'object' ? existing.preferences : {}),
-        ...body.preferences,
+      let mergedPreferences
+      try {
+        mergedPreferences = mergeAccountPreferences(existing.preferences, body.preferences)
+      } catch (error) {
+        if (error instanceof PreferenceError) return res.status(400).json({ error: error.message })
+        throw error
       }
       const encoded = JSON.stringify(mergedPreferences)
-      if (encoded.length > 32_000) return res.status(400).json({ error: 'preferences are too large.' })
+      if (!encoded || encoded.length > HOSTED_PREFERENCE_LIMITS.encodedPreferences) {
+        return res.status(400).json({ error: 'preferences are too large.' })
+      }
       update.preferences = mergedPreferences
     }
     const user = await store().updateUser(req.userId, update)

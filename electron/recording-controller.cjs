@@ -1,4 +1,5 @@
 const crypto = require('node:crypto')
+const { defaultDesktopRetentionPolicy } = require('../shared/policy/recording.js')
 
 const validateScope = value => {
   if (typeof value !== 'string' || !/^[a-zA-Z0-9._-]{1,160}$/.test(value)) {
@@ -241,7 +242,7 @@ class RecordingController {
         await assertAuthorization()
         let retentionPolicy = typeof this.store?.getRetentionPolicy === 'function'
           ? null
-          : security.available ? { mode: 'days', days: 30 } : null
+          : security.available ? defaultDesktopRetentionPolicy() : null
         let retentionError = null
         if (security.available && typeof this.store?.getRetentionPolicy === 'function') {
           try { retentionPolicy = await this.store.getRetentionPolicy(scope) }

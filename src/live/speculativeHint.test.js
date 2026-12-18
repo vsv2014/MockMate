@@ -30,7 +30,9 @@ describe('createSpeculativeHint', () => {
     await flush()
     expect(fetches).toHaveLength(1)
     expect(fetches[0].path).toBe('/api/hint-stream')
-    expect(fetches[0].init).toMatchObject({ method: 'POST', body: '{"q":1}' })
+    expect(fetches[0].init).toMatchObject({
+      method: 'POST', body: '{"q":1}', timeoutMs: 0, headerTimeoutMs: 15_000,
+    })
 
     const claimed = early.claim({ key: 'what is cap theorem', bodyJson: '{"q":1}' })
     expect(claimed).toBeTruthy()
