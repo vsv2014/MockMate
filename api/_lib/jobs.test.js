@@ -10,7 +10,8 @@ vi.mock('./core.js', () => ({
 
 import { fetchWithTimeout } from './http.js'
 import { availableProviders, completeJSON } from './core.js'
-import { categoryFor, countryFor, cityFor, userRegionTokens, locationOk, findJobs, adzunaConfigured, rankHeuristic } from './jobs.js'
+import { categoryFor, countryFor, cityFor, userRegionTokens, locationOk, findJobs, adzunaConfigured, rankHeuristic, normalizeRankedJobs } from './jobs.js'
+import { RELEASE_RESPONSE } from '../../shared/transport/httpCore.js'
 
 describe('categoryFor', () => {
   it('maps roles to Remotive categories', () => {
@@ -182,6 +183,15 @@ describe('findJobs provider/contract', () => {
     expect(out.jobs[0]).toMatchObject({ id: 41, title: 'Backend Engineer', score: 88 })
   })
 
+  it('releases job-source responses when every provider fails', async () => {
+    const release = vi.fn()
+    vi.mocked(fetchWithTimeout).mockImplementation(async () => ({
+      ok: false, status: 503, headers: new Headers(), [RELEASE_RESPONSE]: release,
+    }))
+    await expect(findJobs({ resume: 'Backend Node engineer' })).rejects.toMatchObject({ status: 502 })
+    expect(release).toHaveBeenCalled()
+  })
+
   it('falls back to keyword when AI ranker throws', async () => {
     vi.mocked(availableProviders).mockReturnValue([{ id: 'gemini', label: 'Gemini' }])
     vi.mocked(completeJSON).mockRejectedValue(new Error('LLM down'))
@@ -222,6 +232,48 @@ describe('cityFor', () => {
   it('returns empty for country-level locations so the whole country is searched', () => {
     expect(cityFor('India')).toBe('')
     expect(cityFor('')).toBe('')
+  })
+})
+
+describe('AI rank output validation', () => {
+  const jobs = [{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }]
+
+  it('keeps the first valid result per index and deterministic tie order', () => {
+    const out = normalizeRankedJobs([
+      null,
+      { index: 1, score: 70, reason: 'second job' },
+      { index: 0, score: 70, reason: 'first job' },
+      { index: 0, score: 99, reason: 'duplicate' },
+      { index: 'constructor', score: 100 },
+      { index: 2, score: 100 },
+      { index: -1, score: 100 },
+      { index: 1.5, score: 100 },
+    ], jobs, 10)
+    expect(out.map(job => job.id)).toEqual(['a', 'b'])
+    expect(out.map(job => job.reason)).toEqual(['first job', 'second job'])
+  })
+
+  it('rejects invalid scores without discarding a later valid duplicate', () => {
+    const out = normalizeRankedJobs([
+      { index: 0, score: NaN },
+      { index: 0, score: Infinity },
+      { index: 0, score: -1 },
+      { index: 0, score: 101 },
+      { index: 0, score: null },
+      { index: 0, score: true },
+      { index: 0, score: '' },
+      { index: 0, score: '88', reason: 'valid numeric score' },
+      { index: 1, score: 0 },
+    ], jobs, 10)
+    expect(out).toHaveLength(2)
+    expect(out.find(job => job.id === 'a')).toMatchObject({ score: 88, reason: 'valid numeric score' })
+    expect(out.find(job => job.id === 'b').score).toBe(0)
+  })
+
+  it('returns no AI records when every entry is malformed', () => {
+    expect(normalizeRankedJobs([null, { index: 0, score: 'bad' }, { index: 99, score: 100 }], jobs, 10)).toEqual([])
+    expect(normalizeRankedJobs([{ index: 0, score: 80 }], [null], 10)).toEqual([])
+    expect(normalizeRankedJobs([{ index: 0, score: 80 }], ['not a job'], 10)).toEqual([])
   })
 })
 

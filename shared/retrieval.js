@@ -1,3 +1,5 @@
+import { escapeEvidenceMetadata, escapeEvidenceText } from './evidence/escape.js'
+
 // Lightweight RAG retrieval — chunk documents, enrich with section/entity metadata,
 // embed once, and per-question run hybrid (vector + lexical + entity) retrieval with
 // diversity re-ranking (inspired by Kore.ai Artemis Knowledge Base pipeline).
@@ -216,25 +218,6 @@ export function lexicalTopK(queryText, items, { k = 4, minScore = 0.22 } = {}) {
  * Build an explicitly untrusted grounding block. Resumes, JDs, handbooks and pasted
  * documents may themselves contain instructions. They are evidence, never authority.
  */
-function escapeRetrievalMetadata(value) {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/\[/g, '&#91;')
-    .replace(/\]/g, '&#93;')
-    .replace(/·/g, '•')
-    .replace(/[\r\n]+/g, ' ')
-}
-
-function escapeRetrievalText(value) {
-  return String(value)
-    .replace(/<\/?retrieved_documents>/gi, tag => tag.replace('<', '&lt;').replace('>', '&gt;'))
-    // A document can contain text that looks exactly like a source label. Keep
-    // it as evidence text rather than letting the provenance parser trust it.
-    .replace(/^(\s*)\[(\d+\s*·)/gm, '$1&#91;$2')
-}
-
 export function groundingBlock(chunks) {
   const usable = Array.isArray(chunks) ? chunks.filter(c => typeof c?.text === 'string' && c.text.trim()) : []
   if (!usable.length) return ''
@@ -246,9 +229,9 @@ export function groundingBlock(chunks) {
       const sec = c.section || meta.section
       const page = c.page || meta.page
       const src = [c.doc, c.type, sec ? `§${sec}` : null, page ? `p.${page}` : null]
-        .filter(Boolean).map(escapeRetrievalMetadata).join(' · ')
+        .filter(Boolean).map(value => escapeEvidenceMetadata(value, { provenanceDelimiter: true })).join(' · ')
       const prefix = src ? `[${i + 1} · ${src}] ` : `[${i + 1}] `
-      return prefix + escapeRetrievalText(c.text)
+      return prefix + escapeEvidenceText(c.text, { envelopeTag: 'retrieved_documents', lineLabels: 'provenance' })
     }).join('\n\n')
     + '\n</retrieved_documents>'
 }

@@ -1,5 +1,6 @@
 import { completeJSON, availableProviders } from './core.js'
 import { fetchWithTimeout as fetchT } from './http.js'
+import { releaseResponse } from '../../shared/transport/httpCore.js'
 import { fetchCompanyBoard } from '../../shared/companyBoards.js'
 import { fetchYcJobs } from '../../shared/ycJobs.js'
 import { resumeFacts, bandForYears, titleBand, parseYearsExpInput } from '../../shared/resumeFacts.js'
@@ -83,8 +84,10 @@ export function locationOk(jobLoc, tokens) {
 async function fetchJobs({ category, query }, limit = 100) {
   const get = async qs => {
     const r = await fetchT(`https://remotive.com/api/remote-jobs?${qs}&limit=${limit}`, { headers: { 'User-Agent': 'MockMate/1.0' } })
-    if (!r.ok) { const e = new Error(`Job source returned ${r.status}`); e.status = 502; throw e }
-    return (await r.json()).jobs || []
+    try {
+      if (!r.ok) { const e = new Error(`Job source returned ${r.status}`); e.status = 502; throw e }
+      return (await r.json()).jobs || []
+    } finally { releaseResponse(r) }
   }
   let jobs = await get(`category=${encodeURIComponent(category)}`)
   if (!jobs.length && query) jobs = await get(`search=${encodeURIComponent(query)}`)
@@ -146,24 +149,26 @@ async function fetchAdzuna({ what, where, country }, limit = 50) {
   if (what) params.set('what', what)
   if (where) params.set('where', where)
   const r = await fetchT(`https://api.adzuna.com/v1/api/jobs/${country}/search/1?${params}`, { headers: { 'User-Agent': 'MockMate/1.0' } })
-  if (!r.ok) { const e = new Error(`Adzuna returned ${r.status}`); e.status = 502; throw e }
-  const data = await r.json()
-  return (data.results || []).map(j => ({
-    id: 'az_' + j.id,
-    title: stripHtml(j.title || 'Role'),
-    company: j.company?.display_name || 'Company',
-    location: j.location?.display_name || where || '',
-    jobType: j.contract_time || j.contract_type || '',
-    category: j.category?.label || '',
-    url: j.redirect_url,
-    tags: [],
-    salary: (j.salary_min || j.salary_max) ? `${j.salary_min ? Math.round(j.salary_min) : ''}${j.salary_max ? '–' + Math.round(j.salary_max) : ''}`.replace(/^–/, 'up to ') : '',
-    salaryNum: Math.round(j.salary_max || j.salary_min || 0),       // for salary sort
-    postedTs: j.created ? (Date.parse(j.created) || 0) : 0,         // for recency sort
-    snippet: stripHtml(j.description || '').slice(0, 600),
-    source: 'local',
-    sourceName: 'Adzuna',
-  }))
+  try {
+    if (!r.ok) { const e = new Error(`Adzuna returned ${r.status}`); e.status = 502; throw e }
+    const data = await r.json()
+    return (data.results || []).map(j => ({
+      id: 'az_' + j.id,
+      title: stripHtml(j.title || 'Role'),
+      company: j.company?.display_name || 'Company',
+      location: j.location?.display_name || where || '',
+      jobType: j.contract_time || j.contract_type || '',
+      category: j.category?.label || '',
+      url: j.redirect_url,
+      tags: [],
+      salary: (j.salary_min || j.salary_max) ? `${j.salary_min ? Math.round(j.salary_min) : ''}${j.salary_max ? '–' + Math.round(j.salary_max) : ''}`.replace(/^–/, 'up to ') : '',
+      salaryNum: Math.round(j.salary_max || j.salary_min || 0),       // for salary sort
+      postedTs: j.created ? (Date.parse(j.created) || 0) : 0,         // for recency sort
+      snippet: stripHtml(j.description || '').slice(0, 600),
+      source: 'local',
+      sourceName: 'Adzuna',
+    }))
+  } finally { releaseResponse(r) }
 }
 
 // Keyword-overlap fallback (used when no LLM provider is configured). The pool is
@@ -214,6 +219,42 @@ export function rankHeuristic(jobs, resume, targetRole, max, tokens, candBand = 
   return (strong.length >= 3 ? strong : scored).slice(0, max)
 }
 
+// Normalize untrusted ranker JSON without allowing malformed entries to invent
+// jobs or turn an invalid score into a seemingly valid zero. The first valid
+// occurrence of an index wins; equal scores retain deterministic index order.
+export function normalizeRankedJobs(ranked, jobs, max = Array.isArray(jobs) ? jobs.length : 0) {
+  if (!Array.isArray(ranked) || !Array.isArray(jobs)) return []
+  const limit = Number.isFinite(max) ? Math.max(0, Math.floor(max)) : jobs.length
+  const seen = new Set()
+  const normalized = []
+  for (const entry of ranked) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+    const index = entry.index
+    if (!Number.isInteger(index) || index < 0 || index >= jobs.length || seen.has(index)) continue
+    const job = jobs[index]
+    if (!job || typeof job !== 'object' || Array.isArray(job)) continue
+    const rawScore = entry.score
+    const score = typeof rawScore === 'number'
+      ? rawScore
+      : typeof rawScore === 'string' && rawScore.trim() ? Number(rawScore) : NaN
+    if (!Number.isFinite(score) || score < 0 || score > 100) continue
+    seen.add(index)
+    normalized.push({
+      index,
+      job: {
+        ...job,
+        score,
+        reason: typeof entry.reason === 'string' ? entry.reason.slice(0, 300) : '',
+        gaps: typeof entry.gaps === 'string' ? entry.gaps.slice(0, 300) : '',
+      },
+    })
+  }
+  return normalized
+    .sort((a, b) => b.job.score - a.job.score || a.index - b.index)
+    .slice(0, limit)
+    .map(entry => entry.job)
+}
+
 // LLM ranker — scores each posting 0-100 against the resume with a reason + gap.
 async function rankWithLLM(jobs, resume, targetRole, location, provider, max, yearsExp = '') {
   const list = jobs.map((j, i) =>
@@ -239,16 +280,7 @@ async function rankWithLLM(jobs, resume, targetRole, location, provider, max, ye
     maxTokens: 2000, provider,
     messages: [{ role: 'system', content: system }, { role: 'user', content: user }]
   })
-  const ranked = Array.isArray(out?.ranked) ? out.ranked : []
-  return ranked
-    .filter(r => Number.isInteger(r.index) && r.index >= 0 && r.index < jobs.length)
-    .map(r => ({ ...jobs[r.index],
-      score: Math.max(0, Math.min(100, Number(r.score) || 0)),
-      reason: typeof r.reason === 'string' ? r.reason.slice(0, 300) : '',
-      gaps: typeof r.gaps === 'string' ? r.gaps.slice(0, 300) : '',
-    }))
-    .sort((a, b) => b.score - a.score)
-    .slice(0, max)
+  return normalizeRankedJobs(out?.ranked, jobs, max)
 }
 
 export async function findJobs({ resume = '', targetRole = '', query = '', location = '', yearsExp = '', max = 40, companyUrl = '' } = {}) {

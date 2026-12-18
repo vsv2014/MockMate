@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { findHiringStoryId, parseHiringComment, fetchYcJobs } from './ycJobs.js'
+import { RELEASE_RESPONSE } from './transport/httpCore.js'
 
 describe('findHiringStoryId', () => {
   it('resolves the current month thread id', async () => {
@@ -10,6 +11,13 @@ describe('findHiringStoryId', () => {
     }
     expect(await findHiringStoryId(fetchImpl, when)).toBe('45100000')
   })
+  it('releases non-OK story responses before trying the previous month', async () => {
+    const release = vi.fn()
+    const fetchImpl = async () => ({ ok: false, status: 503, [RELEASE_RESPONSE]: release })
+    expect(await findHiringStoryId(fetchImpl, new Date(2026, 9, 2))).toBeNull()
+    expect(release).toHaveBeenCalledTimes(2)
+  })
+
   it('falls back to the previous month when current is missing', async () => {
     const when = new Date(2026, 9, 2) // October 2026
     let calls = 0

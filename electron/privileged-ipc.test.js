@@ -11,11 +11,19 @@ const helperEnd = mainSource.indexOf('\nfunction activeDisplayWorkArea', helperS
 if (helperStart < 0 || helperEnd < 0) throw new Error('trusted IPC sender helper not found')
 const helperSource = mainSource.slice(helperStart, helperEnd)
 
-function senderHarness() {
+function senderHarness({
+  appPath = process.platform === 'win32' ? 'C:\\Mock Mate#1\\setup & test' : '/tmp/Mock Mate#1/setup & test',
+  pathImpl = path,
+  fileUrl = pathToFileURL,
+} = {}) {
+  // Use the production URL construction instead of a POSIX-only fixture. This
+  // is what made the setup cases fail on Windows CI.
+  const setupUrl = fileUrl(pathImpl.join(appPath, 'setup.html')).href
+  const wrongSetupUrl = fileUrl(pathImpl.join(appPath, 'other.html')).href
   const trustedFrame = { url: 'http://localhost:5174/' }
   const trustedContents = { mainFrame: trustedFrame, isDestroyed: () => false }
   const trustedWindow = { webContents: trustedContents, isDestroyed: () => false }
-  const setupFrame = { url: 'file:///mock/setup.html' }
+  const setupFrame = { url: setupUrl }
   const setupContents = { mainFrame: setupFrame, isDestroyed: () => false }
   const setupWindow = { webContents: setupContents, isDestroyed: () => false }
   const scope = {
@@ -24,9 +32,9 @@ function senderHarness() {
     isProd: false,
     DEV_URL: 'http://localhost:5174',
     PROD_URL: 'http://localhost:3002',
-    app: { getAppPath: () => '/mock' },
-    path,
-    pathToFileURL,
+    app: { getAppPath: () => appPath },
+    path: pathImpl,
+    pathToFileURL: fileUrl,
     URL,
   }
   vm.runInNewContext(`${helperSource}\nglobalThis.guard = isTrustedAppSender`, scope)
@@ -36,11 +44,33 @@ function senderHarness() {
     guard: scope.guard,
     trustedEvent,
     setupEvent,
+    trustedFrame,
+    trustedContents,
+    trustedWindow,
+    setupFrame,
+    setupContents,
+    setupWindow,
+    setupUrl,
     untrustedEvent: { sender: {}, senderFrame: {} },
     subframeEvent: { sender: trustedContents, senderFrame: { ...trustedFrame } },
     wrongOriginEvent: { sender: trustedContents, senderFrame: { ...trustedFrame, url: 'http://localhost:5175/' } },
-    wrongSetupEvent: { sender: setupContents, senderFrame: { ...setupFrame, url: 'file:///mock/other.html' } },
+    foreignSetupEvent: { sender: setupContents, senderFrame: { ...setupFrame, url: 'https://example.test/setup.html' } },
+    wrongSetupEvent: { sender: setupContents, senderFrame: { ...setupFrame, url: wrongSetupUrl } },
   }
+}
+
+function windowsSenderHarness() {
+  // pathToFileURL uses the host platform. On POSIX, convert a win32 path to the
+  // equivalent absolute URL path so the same production guard can be exercised
+  // with drive letters, spaces, # and & without weakening its exact comparison.
+  const windowsFileUrl = value => pathToFileURL(
+    path.sep === '\\' ? value : `/${String(value).replaceAll('\\', '/')}`,
+  )
+  return senderHarness({
+    appPath: 'C:\\Mock Mate#1\\setup & test',
+    pathImpl: path.win32,
+    fileUrl: windowsFileUrl,
+  })
 }
 
 function bootstrapIpcHarness() {
@@ -93,6 +123,36 @@ describe('privileged desktop IPC sender boundaries', () => {
     expect(h.guard(h.subframeEvent)).toBe(false)
     expect(h.guard(h.wrongOriginEvent)).toBe(false)
     expect(h.guard(h.wrongSetupEvent, { allowSetup: true })).toBe(false)
+  })
+
+  it('uses production-equivalent setup URLs for host and Windows paths', () => {
+    for (const h of [senderHarness(), windowsSenderHarness()]) {
+      expect(h.setupUrl).toContain('%20')
+      expect(h.setupUrl).toContain('%23')
+      expect(h.setupUrl).not.toContain(' ')
+      expect(h.guard(h.setupEvent, { allowSetup: true })).toBe(true)
+      expect(h.guard(h.wrongSetupEvent, { allowSetup: true })).toBe(false)
+      expect(h.guard(h.foreignSetupEvent, { allowSetup: true })).toBe(false)
+    }
+    expect(windowsSenderHarness().setupUrl).toMatch(/^file:\/\/\/C:\/Mock%20Mate%231\//)
+  })
+
+  it('rejects destroyed windows, contents and frames without weakening trust', () => {
+    const h = senderHarness()
+    h.trustedWindow.isDestroyed = () => true
+    expect(h.guard(h.trustedEvent)).toBe(false)
+    h.trustedWindow.isDestroyed = () => false
+    h.trustedContents.isDestroyed = () => true
+    expect(h.guard(h.trustedEvent)).toBe(false)
+    h.trustedContents.isDestroyed = () => false
+    h.trustedFrame.isDestroyed = () => true
+    expect(h.guard(h.trustedEvent)).toBe(false)
+    delete h.trustedFrame.isDestroyed
+    h.setupWindow.isDestroyed = () => true
+    expect(h.guard(h.setupEvent, { allowSetup: true })).toBe(false)
+    h.setupWindow.isDestroyed = () => false
+    h.setupFrame.isDestroyed = () => true
+    expect(h.guard(h.setupEvent, { allowSetup: true })).toBe(false)
   })
 
   it('does not let an untrusted renderer relaunch the app', () => {
@@ -162,6 +222,43 @@ describe('privileged desktop IPC sender boundaries', () => {
     expect(install).not.toHaveBeenCalled()
     expect(await b.handlers.get('install-update')(h.trustedEvent)).toEqual({ ok: true })
     expect(install).toHaveBeenCalledOnce()
+  })
+
+  it('keeps renderer-only operations away from setup and untrusted frames', async () => {
+    const h = senderHarness()
+    const b = bootstrapIpcHarness()
+    b.scope.setTrustedSenderGuard?.(h.guard)
+    for (const channel of [
+      'install-update', 'download-update', 'get-update-status', 'check-updates-now',
+      'recordings', 'session-store', 'auth-get-token', 'auth-set-token', 'auth-clear-token',
+      'connector-request', 'connector-set-live', 'open-external', 'open-key-setup',
+    ]) {
+      const operation = vi.fn(() => ({ ok: true }))
+      b.ipcMain.handle(channel, operation)
+      expect(await b.handlers.get(channel)(h.untrustedEvent)).toEqual({ ok: false, code: 'untrusted_sender' })
+      expect(await b.handlers.get(channel)(h.setupEvent)).toEqual({ ok: false, code: 'untrusted_sender' })
+      expect(await b.handlers.get(channel)(h.trustedEvent)).toEqual({ ok: true })
+      expect(operation).toHaveBeenCalledOnce()
+    }
+  })
+
+  it('guards window-lifecycle listeners without exposing them to setup or untrusted frames', () => {
+    const h = senderHarness()
+    const b = bootstrapIpcHarness()
+    b.scope.setTrustedSenderGuard?.(h.guard)
+    for (const channel of ['hide-window', 'set-pin', 'set-window-mode', 'window-drag', 'window-resize', 'get-window-size']) {
+      const operation = vi.fn(event => { event.returnValue = { ok: true } })
+      b.ipcMain.on(channel, operation)
+      for (const event of [h.untrustedEvent, h.setupEvent]) {
+        const denied = { ...event }
+        b.listeners.get(channel)(denied)
+        expect(denied.returnValue).toBeNull()
+      }
+      const trusted = { ...h.trustedEvent }
+      b.listeners.get(channel)(trusted)
+      expect(trusted.returnValue).toEqual({ ok: true })
+      expect(operation).toHaveBeenCalledOnce()
+    }
   })
 
   it('guards synchronous listeners and preserves the exact setup key surface', async () => {

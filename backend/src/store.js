@@ -33,7 +33,8 @@ function makeFileBackend() {
   const dir = process.env.MOCKMATE_DATA_DIR || path.join(process.cwd(), '.data')
   const file = path.join(dir, 'auth-db.json')
   let db = { users: [], usage: [], sttTickets: [] }
-  let writeChain = Promise.resolve()
+  let mutationChain = Promise.resolve()
+  let activeMutation = null
 
   function load() {
     fs.mkdirSync(dir, { recursive: true })
@@ -51,21 +52,45 @@ function makeFileBackend() {
   }
 
   function persist() {
-    writeChain = writeChain.catch(() => {}).then(() => {
-      const tmp = file + '.tmp'
+    const tmp = file + '.tmp'
+    try {
       fs.mkdirSync(dir, { recursive: true })
       fs.writeFileSync(tmp, JSON.stringify(db, null, 2))
       fs.renameSync(tmp, file)
+    } catch (error) {
+      if (activeMutation) activeMutation.writeFailed = true
+      console.error('[store] persist failed:', error.message)
+      throw error
+    }
+  }
+
+  // Serialize the complete mutation, including its rollback. The original
+  // write-only queue allowed an older failure to restore stale nested state
+  // after a later mutation had already succeeded.
+  function mutate(operation) {
+    const run = mutationChain.then(async () => {
+      const before = structuredClone(db)
+      const context = { writeFailed: false }
+      activeMutation = context
+      try {
+        const result = await operation()
+        if (context.writeFailed) db = before
+        return result
+      } catch (error) {
+        db = before
+        throw error
+      } finally { activeMutation = null }
     })
-    return writeChain.catch(error => { console.error('[store] persist failed:', error.message); throw error })
+    mutationChain = run.catch(() => {})
+    return run
   }
 
   load()
 
-  return {
+  const backend = {
     async init() {},
     isReady() { return true },
-    async close() { try { await writeChain } catch {} },
+    async close() { await mutationChain },
     async findUserByEmail(email) { const e = (email || '').toLowerCase(); return db.users.find(u => u.email === e) || null },
     async findUserById(id) { return db.users.find(u => String(u.id) === String(id)) || null },
     async findUserByGoogleId(googleId) { return db.users.find(u => u.googleId === googleId) || null },
@@ -74,8 +99,7 @@ function makeFileBackend() {
     async findUserByStripeCustomerId(cid) { return db.users.find(u => u.stripeCustomerId && u.stripeCustomerId === cid) || null },
     async createUser(doc) {
       const email = (doc.email || '').toLowerCase()
-      // File mode has no DB unique index, so serialize the uniqueness check with writes.
-      await writeChain.catch(() => {})
+      // mutate() serializes the uniqueness check with every other write.
       if (db.users.some(u => u.email === email)) throw duplicateUserError()
       const now = new Date().toISOString()
       const user = {
@@ -194,6 +218,16 @@ function makeFileBackend() {
       return Number(record.expiresAt) > Number(at) ? record : null
     },
   }
+
+  for (const method of [
+    'createUser', 'updateUser', 'consumeVerifyToken', 'resetPassword', 'deleteUser',
+    'addUsage', 'reserveLlmUsage', 'releaseLlmUsage', 'reserveSttUsage', 'releaseSttUsage',
+    'issueSttTicket', 'consumeSttTicket',
+  ]) {
+    const operation = backend[method]
+    backend[method] = (...args) => mutate(() => operation.apply(backend, args))
+  }
+  return backend
 }
 
 async function makeMongoBackend() {

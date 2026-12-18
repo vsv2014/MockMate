@@ -1,3 +1,5 @@
+import { releaseResponse } from './transport/httpCore.js'
+
 // ── YC startup jobs via the public HN "Who is hiring" pipeline ──────────────
 // Y Combinator publishes NO public jobs JSON API (their board would require
 // scraping — we don't scrape). But every month "Ask HN: Who is hiring?" goes
@@ -23,10 +25,12 @@ export async function findHiringStoryId(fetchImpl, when = new Date()) {
     try {
       const q = encodeURIComponent(`"Ask HN: Who is hiring? (${label})"`)
       const r = await fetchImpl(`https://hn.algolia.com/api/v1/search?query=${q}&tags=story&hitsPerPage=1`)
-      if (!r.ok) continue
-      const d = await r.json()
-      const id = d?.hits?.[0]?.objectID
-      if (id) return id
+      try {
+        if (!r.ok) continue
+        const d = await r.json()
+        const id = d?.hits?.[0]?.objectID
+        if (id) return id
+      } finally { releaseResponse(r) }
     } catch { /* try previous month */ }
   }
   return null
@@ -78,14 +82,16 @@ export async function fetchYcJobs(fetchImpl = fetch, when = new Date()) {
   const storyId = await findHiringStoryId(fetchImpl, when)
   if (!storyId) return []
   const r = await fetchImpl(`https://hn.algolia.com/api/v1/items/${storyId}`)
-  if (!r.ok) { const e = new Error(`HN hiring thread returned ${r.status}`); e.status = 502; throw e }
-  const d = await r.json()
-  const comments = Array.isArray(d?.children) ? d.children : []
-  const jobs = []
-  for (const c of comments.slice(0, 500)) {
-    const j = parseHiringComment(c.text || '', c)
-    if (j) jobs.push(j)
-    if (jobs.length >= 40) break
-  }
-  return jobs
+  try {
+    if (!r.ok) { const e = new Error(`HN hiring thread returned ${r.status}`); e.status = 502; throw e }
+    const d = await r.json()
+    const comments = Array.isArray(d?.children) ? d.children : []
+    const jobs = []
+    for (const c of comments.slice(0, 500)) {
+      const j = parseHiringComment(c.text || '', c)
+      if (j) jobs.push(j)
+      if (jobs.length >= 40) break
+    }
+    return jobs
+  } finally { releaseResponse(r) }
 }

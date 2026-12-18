@@ -121,6 +121,7 @@ function isTrustedAppSender(event, { allowSetup = false } = {}) {
   try {
     const contents = event.sender
     if (typeof contents.isDestroyed === 'function' && contents.isDestroyed()) return false
+    if (typeof event.senderFrame.isDestroyed === 'function' && event.senderFrame.isDestroyed()) return false
     if (event.senderFrame !== contents.mainFrame) return false
     const frameUrl = new URL(event.senderFrame.url)
     if (mainWindow && !mainWindow.isDestroyed() && contents === mainWindow.webContents) {
@@ -703,6 +704,7 @@ function isScreenCaptureSender(event) {
   try {
     const contents = mainWindow.webContents
     return !contents.isDestroyed()
+      && !(typeof event.senderFrame.isDestroyed === 'function' && event.senderFrame.isDestroyed())
       && event.sender === contents && event.senderFrame === contents.mainFrame
       && new URL(event.senderFrame.url).origin === (isProd ? PROD_URL : DEV_URL)
   } catch { return false }

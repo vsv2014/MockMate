@@ -6,6 +6,7 @@ vi.mock('./http.js', () => ({
 
 import { fetchWithTimeout } from './http.js'
 import { deepgramToken } from './core.js'
+import { RELEASE_RESPONSE } from '../../shared/transport/httpCore.js'
 
 describe('deepgramToken key-fallback policy', () => {
   const prev = {
@@ -43,6 +44,22 @@ describe('deepgramToken key-fallback policy', () => {
     const out = await deepgramToken({ allowApiKeyFallback: true })
     expect(out.access_token).toBe('grant')
     expect(out.fallback).toBeUndefined()
+  })
+
+  it('releases terminal responses after provider errors and body failures', async () => {
+    const providerRelease = vi.fn()
+    vi.mocked(fetchWithTimeout).mockResolvedValue({
+      ok: false, status: 429, headers: new Headers(), [RELEASE_RESPONSE]: providerRelease,
+    })
+    await expect(deepgramToken({ allowApiKeyFallback: true })).rejects.toMatchObject({ code: 'deepgram_rate_limit' })
+    expect(providerRelease).toHaveBeenCalledOnce()
+
+    const bodyRelease = vi.fn()
+    vi.mocked(fetchWithTimeout).mockResolvedValue({
+      ok: true, json: async () => { throw new Error('invalid grant JSON') }, [RELEASE_RESPONSE]: bodyRelease,
+    })
+    await expect(deepgramToken()).rejects.toThrow('invalid grant JSON')
+    expect(bodyRelease).toHaveBeenCalledOnce()
   })
 
   it('allows raw-key fallback on local (incl. when caller opts in)', async () => {

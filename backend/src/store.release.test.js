@@ -33,6 +33,40 @@ describe('durable usage release', () => {
     expect(disk.usage[0].llmCalls).toBe(1)
   })
 
+  it('does not roll back a later successful mutation when an earlier write fails', async () => {
+    const user = await store().createUser({ email: 'rollback@example.test', passwordHash: 'old-hash' })
+    await store().updateUser(user.id, { name: 'before' })
+    const originalRename = fs.renameSync
+    vi.spyOn(fs, 'renameSync')
+      .mockImplementationOnce(() => { throw new Error('disk unavailable') })
+      .mockImplementation(originalRename)
+
+    const first = store().updateUser(user.id, { name: 'failed-name' })
+    const second = store().updateUser(user.id, { preferences: { mobilePlaybook: 'later-success' } })
+    const results = await Promise.allSettled([first, second])
+
+    expect(results[0].status).toBe('rejected')
+    expect(results[1].status).toBe('fulfilled')
+    const saved = await store().findUserById(user.id)
+    expect(saved.name).toBe('before')
+    expect(saved.preferences.mobilePlaybook).toBe('later-success')
+    const disk = JSON.parse(fs.readFileSync(path.join(dir, 'auth-db.json'), 'utf8'))
+    const row = disk.users.find(item => item.id === user.id)
+    expect(row.name).toBe('before')
+    expect(row.preferences.mobilePlaybook).toBe('later-success')
+  })
+
+  it('removes a newly created usage row when its first persist fails', async () => {
+    const originalRename = fs.renameSync
+    vi.spyOn(fs, 'renameSync')
+      .mockImplementationOnce(() => { throw new Error('disk unavailable') })
+      .mockImplementation(originalRename)
+
+    await expect(store().addUsage('new-user', '2026-11', { llmCalls: 2 })).rejects.toThrow('disk unavailable')
+    const disk = JSON.parse(fs.readFileSync(path.join(dir, 'auth-db.json'), 'utf8'))
+    expect(disk.usage.some(row => row.userId === 'new-user' && row.period === '2026-11')).toBe(false)
+  })
+
   it('persists only a ticket hash and consumes it exactly once across store restarts', async () => {
     const expiresAt = Date.now() + 30_000
     await store().issueSttTicket('sha256-ticket', 'u1', expiresAt)

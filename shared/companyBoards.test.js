@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { detectBoard, fetchCompanyBoard } from './companyBoards.js'
+import { RELEASE_RESPONSE } from './transport/httpCore.js'
 
 describe('detectBoard', () => {
   it('detects Greenhouse boards from career URLs', () => {
@@ -70,8 +71,11 @@ describe('fetchCompanyBoard', () => {
     expect(jobs).toEqual([])
   })
 
-  it('surfaces provider errors as 502 for the caller to handle', async () => {
-    await expect(fetchCompanyBoard('https://boards.greenhouse.io/zoom', async () => ({ ok: false, status: 429 })))
-      .rejects.toMatchObject({ status: 502 })
+  it('surfaces provider errors as 502 and releases the response', async () => {
+    const release = vi.fn()
+    await expect(fetchCompanyBoard('https://boards.greenhouse.io/zoom', async () => ({
+      ok: false, status: 429, [RELEASE_RESPONSE]: release,
+    }))).rejects.toMatchObject({ status: 502 })
+    expect(release).toHaveBeenCalledOnce()
   })
 })
