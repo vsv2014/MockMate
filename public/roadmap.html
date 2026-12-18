@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Roadmap — MockMate</title>
+<meta name="description" content="MockMate's honest roadmap: what is shipped today, what is in progress, and what is deliberately not claimed yet." />
+<link rel="icon" href="/icon.png" />
+<style>
+:root{--bg:#f4f0e9;--paper:#fbf9f4;--ink:#1c1a16;--muted:#6d685e;--faint:#a39d91;--border:rgba(28,26,22,.10);--border2:rgba(28,26,22,.16);--accent:#0d9488;--accent2:#0f766e;--soft:rgba(13,148,136,.10);--radius:18px}
+@media (prefers-color-scheme:dark){:root{--bg:#141311;--paper:#1f1d1a;--ink:#f2efe8;--muted:#a8a296;--faint:#78736a;--border:rgba(242,239,232,.12);--border2:rgba(242,239,232,.2);--soft:rgba(45,212,191,.12)}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+nav{position:sticky;top:0;z-index:50;display:flex;align-items:center;gap:18px;padding:12px 22px;background:var(--bg);border-bottom:1px solid var(--border)}
+nav .logo{display:flex;align-items:center;gap:9px;font-weight:800;font-size:17px;color:var(--ink);text-decoration:none}
+nav .spacer{flex:1}nav a.nl{color:var(--muted);text-decoration:none;font-size:14px;font-weight:600}nav a.nl:hover{color:var(--accent2)}
+.btn{display:inline-flex;align-items:center;padding:11px 18px;border-radius:12px;font-weight:700;font-size:14.5px;text-decoration:none;background:linear-gradient(150deg,var(--accent),var(--accent2));color:#fff}
+main{width:min(920px,100% - 40px);margin:0 auto;padding:44px 0 80px}
+h1{font-size:clamp(30px,4.5vw,42px);letter-spacing:-.03em;margin:10px 0 12px}
+.tag{display:inline-block;font-size:11.5px;font-weight:800;letter-spacing:.09em;text-transform:uppercase;color:var(--accent2);background:var(--soft);padding:5px 11px;border-radius:999px}
+.lede{color:var(--muted);max-width:740px}
+h2{font-size:22px;letter-spacing:-.02em;margin:38px 0 6px}
+.lane{background:var(--paper);border:1px solid var(--border);border-radius:14px;padding:18px 20px;margin-top:12px}
+.lane h3{margin:0 0 8px;font-size:16px}
+.lane ul{margin:0;padding-left:20px;color:var(--muted);font-size:14.5px}
+.lane li{margin:6px 0}
+.lane li b{color:var(--ink)}
+.st{display:inline-block;font-size:10.5px;font-weight:800;padding:2px 8px;border-radius:999px;letter-spacing:.06em;margin-left:6px;vertical-align:1px}
+.st-now{background:var(--soft);color:var(--accent2)}.st-next{background:rgba(161,98,7,.14);color:#a16207}.st-later{background:rgba(120,120,120,.14);color:var(--faint)}
+@media (prefers-color-scheme:dark){.st-next{color:#d97706}.st-later{color:#a8a296}}
+.note{margin-top:26px;border:1px dashed var(--border2);border-radius:14px;padding:14px 18px;font-size:14px;color:var(--muted)}
+footer{border-top:1px solid var(--border);padding:26px 22px;color:var(--faint);font-size:13px;text-align:center}
+footer a{color:var(--accent2)}
+</style>
+</head>
+<body>
+<nav>
+  <a class="logo" href="/"><img src="/icon.png" width="24" height="24" alt="" /><span>MockMate</span></a>
+  <span class="spacer"></span>
+  <a class="nl" href="/">Home</a>
+  <a class="nl" href="/skills.html">Skills</a>
+  <a class="nl" href="/download.html">Download</a>
+  <a class="nl" href="/pricing.html">Pricing</a>
+  <a class="btn" href="/investors.html">Investors</a>
+</nav>
+<main>
+  <span class="tag">Roadmap</span>
+  <h1>What's shipped, what's next, what's honestly later.</h1>
+  <p class="lede">Every line here maps to the repository's capability inventory and backlog — planned items are labeled planned, and nothing is shown as done until it has execution evidence at an exact commit.</p>
+
+  <h2>Shipped and verified <span class="st st-now">NOW</span></h2>
+  <div class="lane"><ul>
+    <li><b>Agent Skills bundle v1.0.0</b> — nine MIT skills with rubrics, evidence-grounded scoring, deterministic packaging, PR-gated CI, and a real install-execution job (passing on GitHub).</li>
+    <li><b>Desktop preview v1.7.0</b> (Windows x64, unsigned, disclosed) — kits, solo rehearsal, session history, BYOK + metered backend.</li>
+    <li><b>Website</b> — landing, skills hub with install-command generator, honest download page, zero-install guided demo, investor page.</li>
+    <li><b>Release engineering</b> — immutable skills-release workflow (staging → credential scan → checksums → attestations → manual approval).</li>
+    <li><b>1,975 automated tests / 213 files</b> green on Node 24.19.0 (2026-12-18).</li>
+  </ul></div>
+
+  <h2>In progress <span class="st st-now">NOW</span></h2>
+  <div class="lane"><ul>
+    <li><b>PR #194 review &amp; merge</b> — all six CI checks green; merge authorization received.</li>
+    <li><b>First skills-v1.0.0 release cut</b> — workflow ready; cutting the tag publishes the immutable release (authorization-gated).</li>
+    <li><b>Distribution submissions</b> — Agensi package prepared (not submitted); skills.sh listing activates via public usage; Angskills expansion researched (not submitted). Submissions are approval-gated.</li>
+    <li><b>Founder questionnaire §B</b> — founder answers privately; public drafts update only with approved answers.</li>
+  </ul></div>
+
+  <h2>Next <span class="st st-next">NEXT</span></h2>
+  <div class="lane"><ul>
+    <li><b>Signed installers</b> — Windows code-signing certificate + macOS notarization (requires purchased certs — external blocker, never bypassed; unsigned previews stay clearly marked).</li>
+    <li><b>macOS / Linux public installers</b> once signing exists; ARM64 Windows only after a real build + test evidence.</li>
+    <li><b>Pro tier &amp; commercial skill packs</b> — pricing hypotheses on /pricing.html; validation before build.</li>
+    <li><b>Agent-execution test harness</b> — automated skill runs through real agent CLIs beyond the install smoke test.</li>
+    <li><b>YC X27 application</b> — deadline Feb 15, 2027 (prepared, never submitted without approval).</li>
+  </ul></div>
+
+  <h2>Later <span class="st st-later">LATER</span></h2>
+  <div class="lane"><ul>
+    <li><b>Team readiness dashboards</b>, enterprise interview pipelines, developer-onboarding simulation — capability-inventory groups classified partial/missing today.</li>
+    <li><b>Android public release</b> — private beta now; store listing only after physical-device acceptance + signing.</li>
+    <li><b>Marketplace listings</b> (Claude plugin marketplace, Cursor registry) — schema-ready, awaiting authorization.</li>
+  </ul></div>
+
+  <div class="note">Full backlog with status labels: <a class="inline" href="https://github.com/vsv2014/MockMate/blob/main/docs/ROADMAP.md" target="_blank" rel="noopener">docs/ROADMAP.md</a> · capability matrix: <a class="inline" href="https://github.com/vsv2014/MockMate/blob/main/docs/CAPABILITY_INVENTORY.md" target="_blank" rel="noopener">docs/CAPABILITY_INVENTORY.md</a> · dated validation evidence: <a class="inline" href="https://github.com/vsv2014/MockMate/blob/main/docs/evidence/VALIDATION_STATUS.md" target="_blank" rel="noopener">VALIDATION_STATUS.md</a></div>
+</main>
+<footer>MockMate — AI-powered professional readiness and rehearsal. · <a href="/">Home</a> · <a href="/changelog.html">Changelog</a> · <a href="/trust.html">Trust</a> · <a href="/pricing.html">Pricing</a></footer>
+</body>
+</html>

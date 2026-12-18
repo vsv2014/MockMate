@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Changelog — MockMate</title>
+<meta name="description" content="MockMate release history: desktop preview v1.7.0, Agent Skills bundle v1.0.0, and the engineering milestones behind them — dated and sourced." />
+<link rel="icon" href="/icon.png" />
+<style>
+:root{--bg:#f4f0e9;--paper:#fbf9f4;--ink:#1c1a16;--muted:#6d685e;--faint:#a39d91;--border:rgba(28,26,22,.10);--border2:rgba(28,26,22,.16);--accent:#0d9488;--accent2:#0f766e;--soft:rgba(13,148,136,.10);--radius:18px}
+@media (prefers-color-scheme:dark){:root{--bg:#141311;--paper:#1f1d1a;--ink:#f2efe8;--muted:#a8a296;--faint:#78736a;--border:rgba(242,239,232,.12);--border2:rgba(242,239,232,.2);--soft:rgba(45,212,191,.12)}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+nav{position:sticky;top:0;z-index:50;display:flex;align-items:center;gap:18px;padding:12px 22px;background:var(--bg);border-bottom:1px solid var(--border)}
+nav .logo{display:flex;align-items:center;gap:9px;font-weight:800;font-size:17px;color:var(--ink);text-decoration:none}
+nav .spacer{flex:1}nav a.nl{color:var(--muted);text-decoration:none;font-size:14px;font-weight:600}nav a.nl:hover{color:var(--accent2)}
+.btn{display:inline-flex;align-items:center;padding:11px 18px;border-radius:12px;font-weight:700;font-size:14.5px;text-decoration:none;background:linear-gradient(150deg,var(--accent),var(--accent2));color:#fff}
+main{width:min(860px,100% - 40px);margin:0 auto;padding:44px 0 80px}
+h1{font-size:clamp(30px,4.5vw,42px);letter-spacing:-.03em;margin:10px 0 12px}
+.tag{display:inline-block;font-size:11.5px;font-weight:800;letter-spacing:.09em;text-transform:uppercase;color:var(--accent2);background:var(--soft);padding:5px 11px;border-radius:999px}
+.lede{color:var(--muted);max-width:720px}
+.rel{background:var(--paper);border:1px solid var(--border);border-radius:16px;padding:24px;margin-top:18px}
+.rel h2{margin:0 0 4px;font-size:21px;letter-spacing:-.02em}
+.rel .date{font-size:13px;color:var(--faint);font-weight:700;letter-spacing:.04em}
+.rel ul{margin:12px 0 0;padding-left:20px;color:var(--muted);font-size:14.5px}
+.rel li{margin:6px 0}.rel b{color:var(--ink)}
+.rel a{color:var(--accent2);font-weight:700;text-decoration:none}
+.badge{display:inline-block;font-size:10.5px;font-weight:800;padding:3px 9px;border-radius:999px;background:var(--soft);color:var(--accent2);letter-spacing:.06em;margin-left:8px;vertical-align:2px}
+footer{border-top:1px solid var(--border);padding:26px 22px;color:var(--faint);font-size:13px;text-align:center;margin-top:44px}
+footer a{color:var(--accent2)}
+</style>
+</head>
+<body>
+<nav>
+  <a class="logo" href="/"><img src="/icon.png" width="24" height="24" alt="" /><span>MockMate</span></a>
+  <span class="spacer"></span>
+  <a class="nl" href="/">Home</a>
+  <a class="nl" href="/skills.html">Skills</a>
+  <a class="nl" href="/download.html">Download</a>
+  <a class="nl" href="/roadmap.html">Roadmap</a>
+  <a class="btn" href="https://github.com/vsv2014/MockMate/releases" target="_blank" rel="noopener">Releases</a>
+</nav>
+<main>
+  <span class="tag">Changelog</span>
+  <h1>Every release, dated and real.</h1>
+  <p class="lede">Two independent version lines: the desktop application and the Agent Skills bundle. Full detail lives in GitHub Releases; this page is the honest summary.</p>
+
+  <div class="rel">
+    <h2>Agent Skills bundle v1.0.0 <span class="badge">SKILLS LINE</span></h2>
+    <div class="date">December 2026 · tag skills-v1.0.0 (release workflow ready; first cut authorization-gated)</div>
+    <ul>
+      <li><b>Nine MIT skills:</b> design rehearsal, HLD rehearsal, role-interview kit, coding practice, architecture critique, behavioral rehearsal, resume-gap, technical communication, professional readiness — each with example I/O, rubrics, and privacy contracts.</li>
+      <li><b>Evidence-grounded scoring contracts</b> across skills: quoted evidence, fabrication refusal, critical-violation caps, graceful degradation on missing info.</li>
+      <li><b>Deterministic packaging</b> with symlink rejection, MIT-license enforcement, stale-artifact cleanup, SHA-256 checksums, machine-readable manifest.</li>
+      <li><b>CI that executes, not just checks:</b> PR-gated validation + install smoke job running real installs into Claude Code, Codex, and Cursor (passing on GitHub).</li>
+      <li><b>Immutable release workflow</b> — staging, credential scan, provenance attestations, manual approval; PRs can never publish.</li>
+      <li><a href="https://github.com/vsv2014/MockMate/tree/main/skills" target="_blank" rel="noopener">Browse the skills →</a></li>
+    </ul>
+  </div>
+
+  <div class="rel">
+    <h2>Desktop Preview v1.7.0 <span class="badge">DESKTOP LINE</span></h2>
+    <div class="date">December 3, 2026 · tag v1.7.0 · Windows x64 · UNSIGNED PERSONAL PREVIEW</div>
+    <ul>
+      <li>Rehearsal modes (design, HLD, coding), role-specific kits, solo rehearsal, session history.</li>
+      <li>BYOK provider support + optional metered backend; manual updates (no auto-update in preview).</li>
+      <li>Real-time assistant with organizer-authorization policy — no concealment claims.</li>
+      <li><b>Disclosed limits:</b> unsigned build (SmartScreen warnings expected), no macOS/Linux public installer, no ARM64 build.</li>
+      <li><a href="https://github.com/vsv2014/MockMate/releases/tag/v1.7.0" target="_blank" rel="noopener">Release notes + checksums →</a></li>
+    </ul>
+  </div>
+
+  <div class="rel">
+    <h2>Engineering milestones <span class="badge">REPO</span></h2>
+    <div class="date">December 2026 · branch arena/79992db5-mockmate · PR #194</div>
+    <ul>
+      <li>Merged upstream main; 1,975 tests / 213 files green on Node 24.19.0 (2026-12-18).</li>
+      <li>Public-boundary gate, public-release consistency check, and skills metadata freshness check wired into CI.</li>
+      <li>Website: skills hub, honest download page, zero-install guided demo, investor page, roadmap/pricing/trust/changelog.</li>
+      <li>Fundraising drafts consolidated behind a founder questionnaire — zero unfilled placeholders in public docs.</li>
+      <li><a href="https://github.com/vsv2014/MockMate/blob/main/docs/COMPLETION_MATRIX.md" target="_blank" rel="noopener">Completion matrix →</a></li>
+    </ul>
+  </div>
+</main>
+<footer>MockMate — AI-powered professional readiness and rehearsal. · <a href="/">Home</a> · <a href="/trust.html">Trust</a> · <a href="/pricing.html">Pricing</a></footer>
+</body>
+</html>
