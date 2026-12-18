@@ -1,5 +1,4 @@
-const COMPANION_ID_PREFIX = 'mockmate.phone-companion.id'
-const OBJECT_ID = /^[a-f\d]{24}$/i
+import { companionStorageKey, isValidCompanionId } from '../../../shared/contracts/companion.js'
 
 export type CompanionIdStorage = {
   getItemAsync(key: string): Promise<string | null>
@@ -8,11 +7,7 @@ export type CompanionIdStorage = {
 }
 
 function storageKey(ownerId: string) {
-  const owner = String(ownerId || '').trim()
-  if (!owner || owner.length > 160 || /[\u0000-\u001f]/.test(owner)) {
-    throw new Error('A valid account is required to store a phone companion.')
-  }
-  return `${COMPANION_ID_PREFIX}.${encodeURIComponent(owner)}`
+  return companionStorageKey(ownerId)
 }
 
 /**
@@ -28,14 +23,14 @@ export class CompanionSessionStore {
     const value = await this.storage.getItemAsync(key)
     const id = String(value || '').trim()
     if (!id) return ''
-    if (OBJECT_ID.test(id)) return id
+    if (isValidCompanionId(id)) return id
     await this.storage.deleteItemAsync(key).catch(() => {})
     return ''
   }
 
   async save(ownerId: string, companionId: string): Promise<void> {
     const id = String(companionId || '').trim()
-    if (!OBJECT_ID.test(id)) throw new Error('Invalid phone-companion ID.')
+    if (!isValidCompanionId(id)) throw new Error('Invalid phone-companion ID.')
     await this.storage.setItemAsync(storageKey(ownerId), id)
   }
 
@@ -47,6 +42,8 @@ export class CompanionSessionStore {
 export type CompanionCleanupResult = {
   relayStopped: boolean
   companionIdCleared: boolean
+  /** Account logout also reports recovery-owner key removal; relay-only cleanup omits it. */
+  ownerIdCleared?: boolean
 }
 
 /**

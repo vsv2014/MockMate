@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { detectBoard, fetchCompanyBoard } from './companyBoards.js'
+import { createStalledDeadlineResponse, expectStalledBodyCleanedUp } from '../scripts/test-utils/stalledResponse.js'
 
 describe('detectBoard', () => {
   it('detects Greenhouse boards from career URLs', () => {
@@ -70,8 +71,12 @@ describe('fetchCompanyBoard', () => {
     expect(jobs).toEqual([])
   })
 
-  it('surfaces provider errors as 502 for the caller to handle', async () => {
-    await expect(fetchCompanyBoard('https://boards.greenhouse.io/zoom', async () => ({ ok: false, status: 429 })))
-      .rejects.toMatchObject({ status: 502 })
+  it.each([
+    ['Greenhouse', 'https://boards.greenhouse.io/zoom'],
+    ['Lever', 'https://jobs.lever.co/notion'],
+  ])('cancels a stalled %s error body and cleans up its deadline', async (_provider, url) => {
+    const fixture = await createStalledDeadlineResponse(429)
+    await expect(fetchCompanyBoard(url, async () => fixture.response)).rejects.toMatchObject({ status: 502 })
+    await expectStalledBodyCleanedUp(fixture)
   })
 })

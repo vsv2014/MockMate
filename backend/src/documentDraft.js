@@ -1,8 +1,11 @@
+import { escapeEvidenceMetadata, escapeEvidenceText } from '../../shared/evidence/escape.js'
+
 export const DOCUMENT_TYPES = ['resume', 'jd', 'knowledge', 'supporting', 'training', 'document']
 export const DOCUMENT_TEXT_LIMIT = 300_000
 export const DOCUMENT_CONTEXT_LIMIT = 6_000
 
 const clean = value => typeof value === 'string' ? value.trim() : ''
+
 const chunkCache = new Map()
 const MAX_CACHED_DOCUMENTS = 200
 
@@ -62,7 +65,9 @@ export function buildDocumentContext(question, documents = [], limit = DOCUMENT_
   const chosen = []
   let used = 0
   for (const chunk of matches.slice(0, 6)) {
-    const block = `[${chunk.type}: ${chunk.name}]\n${chunk.text}`
+    const block = `[${escapeEvidenceMetadata(chunk.type)}: ${escapeEvidenceMetadata(chunk.name)}]\n${escapeEvidenceText(chunk.text, {
+      envelopeTag: 'selected_documents', escapeAmpersand: true, normalizeNewlines: true, lineLabels: 'all',
+    })}`
     if (used + block.length > limit && chosen.length) break
     chosen.push(block.slice(0, Math.max(0, limit - used)))
     used += block.length + 2

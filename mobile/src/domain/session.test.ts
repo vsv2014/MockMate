@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   duoInviteUrl,
+  isGuidedPracticeMode,
   isValidCompanionCode,
   isValidPairCode,
   mergePreferences,
@@ -26,6 +27,16 @@ describe('mobile session setup', () => {
   it('allows mock and coding practice without a company', () => {
     expect(validateSessionDraft({ mode: 'mock', role: 'Frontend Engineer' }).valid).toBe(true)
     expect(validateSessionDraft({ mode: 'coding', role: 'SDE-2' }).valid).toBe(true)
+  })
+
+  it('routes Solo to guided practice with the hosted optional-role rule and exact mobile result shape', () => {
+    const result = validateSessionDraft({ mode: 'solo', objective: 'Practice an introduction' })
+    expect(result).toEqual({ draft: expect.objectContaining({ mode: 'solo' }), errors: {}, valid: true })
+    expect(Object.keys(result)).toEqual(['draft', 'errors', 'valid'])
+    expect(isGuidedPracticeMode('solo')).toBe(true)
+    expect(isGuidedPracticeMode('mock')).toBe(true)
+    expect(isGuidedPracticeMode('live')).toBe(false)
+    expect(isGuidedPracticeMode('coding')).toBe(false)
   })
 
   it('never defaults history cards to Untitled session', () => {

@@ -1,27 +1,35 @@
 import mongoose from 'mongoose'
+import {
+  RESPONSE_STYLES,
+  SESSION_LIMITS,
+  SESSION_MODES,
+  SESSION_SOURCES,
+  TRANSCRIPT_KINDS,
+  TRANSCRIPT_ROLES,
+} from '../../../shared/contracts/session.js'
 
 const transcriptTurnSchema = new mongoose.Schema({
-  role: { type: String, enum: ['interviewer', 'candidate', 'assistant'], required: true },
-  text: { type: String, default: '', maxlength: 8000 },
-  answer: { type: String, default: '', maxlength: 12000 },
+  role: { type: String, enum: TRANSCRIPT_ROLES, required: true },
+  text: { type: String, default: '', maxlength: SESSION_LIMITS.transcriptText },
+  answer: { type: String, default: '', maxlength: SESSION_LIMITS.transcriptAnswer },
   isQuestion: { type: Boolean },
-  kind: { type: String, enum: ['question', 'followup', 'answer'] },
+  kind: { type: String, enum: TRANSCRIPT_KINDS },
   ts: { type: Number },
 }, { _id: false })
 
 const sessionSchema = new mongoose.Schema({
   user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
-  mode: { type: String, enum: ['live', 'solo', 'mock', 'coding'], default: 'live' },
-  title: { type: String, default: '', trim: true, maxlength: 160 },
-  company: { type: String, default: '', trim: true, maxlength: 160 },
-  role: { type: String, default: '', trim: true, maxlength: 160 },
-  objective: { type: String, default: '', trim: true, maxlength: 1000 },
-  customInstructions: { type: String, default: '', trim: true, maxlength: 8000 },
-  responseStyle: { type: String, enum: ['concise', 'balanced', 'detailed'], default: 'concise' },
-  selectedDocumentIds: { type: [String], default: [], validate: v => Array.isArray(v) && v.length <= 50 },
-  source: { type: String, enum: ['desktop', 'mobile', 'web'], default: 'desktop' },
-  transcript: { type: [transcriptTurnSchema], default: [], validate: v => Array.isArray(v) && v.length <= 200 },
-  notes: { type: String, default: '', maxlength: 8000 },
+  mode: { type: String, enum: SESSION_MODES, default: 'live' },
+  title: { type: String, default: '', trim: true, maxlength: SESSION_LIMITS.title },
+  company: { type: String, default: '', trim: true, maxlength: SESSION_LIMITS.company },
+  role: { type: String, default: '', trim: true, maxlength: SESSION_LIMITS.role },
+  objective: { type: String, default: '', trim: true, maxlength: SESSION_LIMITS.objective },
+  customInstructions: { type: String, default: '', trim: true, maxlength: SESSION_LIMITS.customInstructions },
+  responseStyle: { type: String, enum: RESPONSE_STYLES, default: 'concise' },
+  selectedDocumentIds: { type: [String], default: [], validate: v => Array.isArray(v) && v.length <= SESSION_LIMITS.selectedDocumentIds },
+  source: { type: String, enum: SESSION_SOURCES, default: 'desktop' },
+  transcript: { type: [transcriptTurnSchema], default: [], validate: v => Array.isArray(v) && v.length <= SESSION_LIMITS.transcriptTurns },
+  notes: { type: String, default: '', maxlength: SESSION_LIMITS.notes },
   score: { type: mongoose.Schema.Types.Mixed, default: null },
   revision: { type: Number, default: 0, min: 0 },
 }, { timestamps: true })

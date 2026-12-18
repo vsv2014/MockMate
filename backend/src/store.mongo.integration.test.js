@@ -1,18 +1,44 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import crypto from 'node:crypto'
+import bcrypt from 'bcryptjs'
 import mongoose from 'mongoose'
 import { closeStore, initStore, store } from './store.js'
+import authRoutes from './routes/auth.js'
+import { createTestServer } from './test-utils/createTestServer.js'
 
 const mongoUri = String(process.env.MOCKMATE_MONGO_INTEGRATION_URI || '').trim()
 const describeMongo = mongoUri ? describe : describe.skip
+const digest = value => crypto.createHash('sha256').update(value).digest('hex')
+const withAuthServer = createTestServer('/auth', authRoutes)
+const postAuth = (base, route, body) => fetch(`${base}/auth${route}`, {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+})
+
+async function createAuthFixture(prefix) {
+  const resetRaw = crypto.randomBytes(32).toString('hex')
+  const verifyRaw = crypto.randomBytes(32).toString('hex')
+  const user = await store().createUser({
+    email: `${prefix}-${crypto.randomUUID()}@mongo-integration.invalid`,
+    passwordHash: 'old-password-hash',
+  })
+  await store().updateUser(user.id, {
+    resetTokenHash: digest(resetRaw), resetTokenExp: Date.now() + 60_000,
+    verifyTokenHash: digest(verifyRaw), verifyTokenExp: Date.now() + 60_000,
+    emailVerified: false, tokenVersion: 0,
+  })
+  return { user, resetRaw, verifyRaw, resetHash: digest(resetRaw), verifyHash: digest(verifyRaw) }
+}
 
 describeMongo('real Mongo managed STT ticket contract', () => {
   let oldMongoUri
+  let oldJwtSecret
   let SttTicket
 
   beforeAll(async () => {
     oldMongoUri = process.env.MONGO_URI
+    oldJwtSecret = process.env.JWT_SECRET
     process.env.MONGO_URI = mongoUri
+    process.env.JWT_SECRET = 'mongo-integration-jwt-secret'.repeat(4)
     await initStore()
     SttTicket = mongoose.models.SttTicket
     await Promise.all([SttTicket.syncIndexes(), mongoose.models.User.syncIndexes(), mongoose.models.Usage.syncIndexes()])
@@ -29,6 +55,8 @@ describeMongo('real Mongo managed STT ticket contract', () => {
     await closeStore()
     if (oldMongoUri === undefined) delete process.env.MONGO_URI
     else process.env.MONGO_URI = oldMongoUri
+    if (oldJwtSecret === undefined) delete process.env.JWT_SECRET
+    else process.env.JWT_SECRET = oldJwtSecret
   })
 
   it('retains account identity, updated document semantics, uniqueness and deletion', async () => {
@@ -122,5 +150,117 @@ describeMongo('real Mongo managed STT ticket contract', () => {
 
     await expect(store().deleteUser(user.id)).resolves.toBe(true)
     await expect(SttTicket.countDocuments({ tokenHash })).resolves.toBe(0)
+  })
+
+  it('consumes a reset token once through real routes and persists one password version', async () => {
+    const fixture = await createAuthFixture('reset-race')
+    try {
+      await withAuthServer(async base => {
+        const passwords = ['first-password-123', 'second-password-123']
+        const responses = await Promise.all(passwords.map(password => postAuth(base, '/reset-password', {
+          token: fixture.resetRaw, password,
+        })))
+        expect(responses.map(response => response.status).sort()).toEqual([200, 400])
+        const bodies = await Promise.all(responses.map(response => response.json()))
+        const winner = responses.findIndex(response => response.status === 200)
+        expect(bodies[winner].token).toEqual(expect.any(String))
+        expect(bodies[winner].user).toMatchObject({ id: fixture.user.id })
+
+        const saved = await store().findUserById(fixture.user.id)
+        expect(saved.tokenVersion).toBe(1)
+        expect(saved.resetTokenHash).toBeNull()
+        expect(await bcrypt.compare(passwords[winner], saved.passwordHash)).toBe(true)
+        expect(await bcrypt.compare(passwords[1 - winner], saved.passwordHash)).toBe(false)
+
+        const replay = await postAuth(base, '/reset-password', {
+          token: fixture.resetRaw, password: 'replay-password-123',
+        })
+        expect(replay.status).toBe(400)
+        expect((await store().findUserById(fixture.user.id)).tokenVersion).toBe(1)
+      })
+    } finally { await store().deleteUser(fixture.user.id) }
+  })
+
+  it('consumes an email verification token once through real routes', async () => {
+    const fixture = await createAuthFixture('verify-race')
+    try {
+      await withAuthServer(async base => {
+        const responses = await Promise.all([
+          postAuth(base, '/verify-email', { token: fixture.verifyRaw }),
+          postAuth(base, '/verify-email', { token: fixture.verifyRaw }),
+        ])
+        expect(responses.map(response => response.status).sort()).toEqual([200, 400])
+        const bodies = await Promise.all(responses.map(response => response.json()))
+        const winner = responses.findIndex(response => response.status === 200)
+        expect(bodies[winner].token).toEqual(expect.any(String))
+        expect(bodies[winner].user).toMatchObject({ id: fixture.user.id, emailVerified: true })
+
+        const saved = await store().findUserById(fixture.user.id)
+        expect(saved.emailVerified).toBe(true)
+        expect(saved.verifyTokenHash).toBeNull()
+        const replay = await postAuth(base, '/verify-email', { token: fixture.verifyRaw })
+        expect(replay.status).toBe(400)
+      })
+    } finally { await store().deleteUser(fixture.user.id) }
+  })
+
+  it('rejects replaced and expired reset and verification tokens without changing account state', async () => {
+    const fixture = await createAuthFixture('token-rules')
+    const expired = await createAuthFixture('expired-rules')
+    try {
+      const replacementReset = crypto.randomBytes(32).toString('hex')
+      await store().updateUser(fixture.user.id, {
+        resetTokenHash: digest(replacementReset), resetTokenExp: Date.now() + 60_000,
+      })
+      await expect(store().resetPassword(fixture.resetHash, { passwordHash: 'old-token-attempt' })).resolves.toBeNull()
+      const reset = await store().resetPassword(digest(replacementReset), { passwordHash: 'new-password-hash' })
+      expect(reset).toMatchObject({ tokenVersion: 1, passwordHash: 'new-password-hash' })
+
+      const replacementVerify = crypto.randomBytes(32).toString('hex')
+      await store().updateUser(fixture.user.id, {
+        verifyTokenHash: digest(replacementVerify), verifyTokenExp: Date.now() + 60_000,
+      })
+      await expect(store().consumeVerifyToken(fixture.verifyHash)).resolves.toBeNull()
+      await expect(store().consumeVerifyToken(digest(replacementVerify))).resolves.toMatchObject({ emailVerified: true })
+
+      await store().updateUser(expired.user.id, {
+        resetTokenExp: Date.now() - 1, verifyTokenExp: Date.now() - 1,
+      })
+      const before = await store().findUserById(expired.user.id)
+      await expect(store().resetPassword(expired.resetHash, { passwordHash: 'expired-password' })).resolves.toBeNull()
+      await expect(store().consumeVerifyToken(expired.verifyHash)).resolves.toBeNull()
+      const after = await store().findUserById(expired.user.id)
+      expect(after.passwordHash).toBe(before.passwordHash)
+      expect(after.tokenVersion).toBe(before.tokenVersion)
+      expect(after.emailVerified).toBe(false)
+    } finally {
+      await Promise.all([store().deleteUser(fixture.user.id), store().deleteUser(expired.user.id)])
+    }
+  })
+
+  it('leaves tokens and password version unchanged when Mongo rejects persistence', async () => {
+    const fixture = await createAuthFixture('persistence-failure')
+    const User = mongoose.models.User
+    const collection = User.collection.name
+    const targetId = new mongoose.Types.ObjectId(fixture.user.id)
+    let validatorInstalled = false
+    try {
+      await mongoose.connection.db.command({
+        collMod: collection,
+        validator: { _id: { $ne: targetId } },
+        validationLevel: 'strict',
+      })
+      validatorInstalled = true
+      await expect(store().resetPassword(fixture.resetHash, { passwordHash: 'new-password-hash' })).rejects.toThrow()
+      await expect(store().consumeVerifyToken(fixture.verifyHash)).rejects.toThrow()
+      const saved = await store().findUserById(fixture.user.id)
+      expect(saved).toMatchObject({
+        passwordHash: 'old-password-hash', tokenVersion: 0, emailVerified: false,
+        resetTokenHash: fixture.resetHash, verifyTokenHash: fixture.verifyHash,
+      })
+    } finally {
+      if (validatorInstalled) await mongoose.connection.db.command({ collMod: collection, validator: {} })
+      await store().deleteUser(fixture.user.id)
+    }
   })
 })

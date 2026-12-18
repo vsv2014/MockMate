@@ -7,6 +7,16 @@ on:
   pull_request:
     paths:
       - 'mobile/**'
+      - 'shared/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'scripts/architecture-boundaries.config.json'
+      - 'scripts/verify-architecture-boundaries.mjs'
+      - 'scripts/verify-architecture-boundaries.test.js'
+      - 'scripts/duplication-budget.config.json'
+      - 'scripts/verify-duplication.mjs'
+      - 'scripts/verify-duplication.test.js'
+      - 'scripts/test-utils/**'
       - '.github/workflows/mobile-beta.yml'
   workflow_dispatch:
     inputs:
@@ -32,10 +42,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
       - uses: actions/setup-node@v6
         with:
           node-version: 24
+      - name: Assert exact head and fetch duplication base
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          base="${GITHUB_BASE_REF:-main}"
+          git fetch --no-tags origin "+refs/heads/${base}:refs/remotes/origin/${base}"
       - run: npm ci
+      - run: npm run verify:architecture
+      - run: npm run verify:duplication
       - run: npm --prefix backend ci
       - run: npm --prefix mobile ci
       - name: Fail on any mobile dependency advisory

@@ -82,6 +82,22 @@ describe('session-report', () => {
     expect(text).toMatch(/timed out: stall 1/)
   })
 
+  it('reports stage latency and p99 without treating absent stage samples as zero', () => {
+    const { rows } = parseDiagnostics([
+      at(0, { component: 'session', event: 'session_start', ...S }),
+      at(1, { component: 'session', event: 'ttft', ms: 100, preparationMs: 20, retrievalMs: 80, triggerToFirstMs: 200, ...S }),
+      at(2, { component: 'session', event: 'ttft', ms: 300, preparationMs: 40, retrievalMs: 160, triggerToFirstMs: 500, ...S }),
+      at(3, { component: 'session', event: 'ttft', ms: 200, ...S }),
+      at(4, { component: 'session', event: 'session_end', ...S }),
+    ].join('\n'))
+    const [r] = buildSessionReports(rows)
+    expect(r.answers.stages.preparationMs).toMatchObject({ count: 2, p50: 20, p99: 40 })
+    expect(r.answers.stages.retrievalMs).toMatchObject({ count: 2, p99: 160 })
+    expect(r.answers.stages.triggerToFirstMs).toMatchObject({ count: 2, p99: 500 })
+    expect(r.answers.ttftFromCommitMs).toMatchObject({ count: 3, p99: 300 })
+    expect(formatReport({ reports: [r] })).toContain('p99 500ms')
+  })
+
   it('uses nearest-rank percentiles', () => {
     expect(percentile([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 50)).toBe(5)
     expect(percentile([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 95)).toBe(10)

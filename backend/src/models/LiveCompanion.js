@@ -1,18 +1,19 @@
 import mongoose from 'mongoose'
+import { COMPANION_LIMITS, COMPANION_STATUSES } from '../../../shared/contracts/companion.js'
 
 const hintSchema = new mongoose.Schema({
-  opener: { type: String, default: '', maxlength: 1200 },
-  keyPoints: { type: [String], default: [], validate: value => Array.isArray(value) && value.length <= 8 },
-  watchOut: { type: String, default: '', maxlength: 600 },
-  fullAnswer: { type: String, default: '', maxlength: 8000 },
-  confidence: { type: String, default: '' },
+  opener: { type: String, default: '', maxlength: COMPANION_LIMITS.opener },
+  keyPoints: { type: [String], default: [], validate: value => Array.isArray(value) && value.length <= COMPANION_LIMITS.keyPoints },
+  watchOut: { type: String, default: '', maxlength: COMPANION_LIMITS.watchOut },
+  fullAnswer: { type: String, default: '', maxlength: COMPANION_LIMITS.fullAnswer },
+  confidence: { type: String, default: '', maxlength: COMPANION_LIMITS.confidence },
   incomplete: { type: Boolean, default: false },
 }, { _id: false })
 
 const snapshotSchema = new mongoose.Schema({
-  questionId: { type: String, default: '', maxlength: 120 },
-  question: { type: String, required: true, maxlength: 2000 },
-  status: { type: String, enum: ['waiting', 'thinking', 'ready', 'failed'], required: true },
+  questionId: { type: String, default: '', maxlength: COMPANION_LIMITS.questionId },
+  question: { type: String, required: true, maxlength: COMPANION_LIMITS.question },
+  status: { type: String, enum: COMPANION_STATUSES, required: true },
   hint: { type: hintSchema, default: null },
   updatedAt: { type: Date, required: true },
 }, { _id: false })

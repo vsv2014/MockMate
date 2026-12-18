@@ -52,6 +52,7 @@ const stats = values => {
     count: v.length,
     p50: percentile(v, 50),
     p95: percentile(v, 95),
+    p99: percentile(v, 99),
     max: v.length ? Math.max(...v) : null,
   }
 }
@@ -146,7 +147,14 @@ function summarizeSession(win, rows) {
       captureLatencyMs: stats(commits.map(r => r.captureLatencyMs)),
     },
     answers: {
+      // Legacy key retained for downstream users; ms starts after preparation.
       ttftFromCommitMs: stats(ttft.map(r => r.ms)),
+      stages: {
+        preparationMs: stats(ttft.map(r => r.preparationMs)),
+        retrievalMs: stats(ttft.map(r => r.retrievalMs)),
+        triggerToFirstMs: stats(ttft.map(r => r.triggerToFirstMs)),
+        captureToFirstMs: stats(ttft.map(r => r.captureToFirstMs)),
+      },
       incompleteStreams: ev('incomplete_stream').length,
       streamFallbacks: ev('stream_fallback').length,
       skips: ev('skip').length,
@@ -197,7 +205,7 @@ export function buildSessionReports(rows, { sessionId = null } = {}) {
     .map(win => summarizeSession(win, rows))
 }
 
-const fmtStats = (s, unit = 'ms') => (s?.count ? `p50 ${s.p50}${unit} · p95 ${s.p95}${unit} · max ${s.max}${unit} (n=${s.count})` : 'n/a')
+const fmtStats = (s, unit = 'ms') => (s?.count ? `p50 ${s.p50}${unit} · p95 ${s.p95}${unit} · p99 ${s.p99}${unit} · max ${s.max}${unit} (n=${s.count})` : 'n/a')
 const fmtCounts = obj => (Object.keys(obj || {}).length ? Object.entries(obj).map(([k, v]) => `${k} ${v}`).join(', ') : 'none')
 
 export function formatReport({ header, reports, invalid = 0 }) {
@@ -209,7 +217,12 @@ export function formatReport({ header, reports, invalid = 0 }) {
     lines.push('', `Session ${r.sessionId} · ${r.kind || 'unknown'} · ${r.startedAt} · ${r.durationMin} min${r.ended ? '' : ' · no session_end (crashed or still running?)'}`)
     lines.push(`  Questions: ${r.questions.committed} committed; rejected: ${fmtCounts(r.questions.rejectedByReason)}`)
     lines.push(`  Capture wait (first words heard → commit): ${fmtStats(r.questions.captureLatencyMs)}`)
-    lines.push(`  First answer token after commit: ${fmtStats(r.answers.ttftFromCommitMs)}`)
+    lines.push(`  First answer content after preparation: ${fmtStats(r.answers.ttftFromCommitMs)}`)
+    if (r.answers.stages) {
+      const stages = r.answers.stages
+      lines.push(`  Preparation: ${fmtStats(stages.preparationMs)} · retrieval: ${fmtStats(stages.retrievalMs)}`)
+      lines.push(`  Trigger to first content: ${fmtStats(stages.triggerToFirstMs)} · capture to first content: ${fmtStats(stages.captureToFirstMs)}`)
+    }
     lines.push(`  Incomplete answers ${r.answers.incompleteStreams} · stream fallbacks ${r.answers.streamFallbacks} · skips ${r.answers.skips} · cancelled ${r.answers.cancelledGenerations} · errors: ${fmtCounts(r.answers.errorsByCode)}`)
     lines.push(`  Provider attempts ${r.providers.attempts} (fallbacks ${r.providers.fallbacks}, failed ${r.providers.failed}, cancelled ${r.providers.cancelled}, timed out: ${fmtCounts(r.providers.timedOutByKind)}); models: ${fmtCounts(r.providers.byModel)}`)
     lines.push(`  Provider TTFT: ${fmtStats(r.providers.ttftMs)} · request size: ${fmtStats(r.providers.contextChars, ' chars')}`)

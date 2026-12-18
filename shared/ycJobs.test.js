@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { findHiringStoryId, parseHiringComment, fetchYcJobs } from './ycJobs.js'
+import { createStalledDeadlineResponse, expectStalledBodyCleanedUp } from '../scripts/test-utils/stalledResponse.js'
 
 describe('findHiringStoryId', () => {
   it('resolves the current month thread id', async () => {
@@ -10,6 +11,16 @@ describe('findHiringStoryId', () => {
     }
     expect(await findHiringStoryId(fetchImpl, when)).toBe('45100000')
   })
+  it('cancels stalled non-OK story bodies before trying the previous month', async () => {
+    const current = await createStalledDeadlineResponse(503)
+    const previous = await createStalledDeadlineResponse(503)
+    let calls = 0
+    const fetchImpl = async () => (++calls === 1 ? current.response : previous.response)
+    expect(await findHiringStoryId(fetchImpl, new Date(2026, 9, 2))).toBeNull()
+    await expectStalledBodyCleanedUp(current)
+    await expectStalledBodyCleanedUp(previous)
+  })
+
   it('falls back to the previous month when current is missing', async () => {
     const when = new Date(2026, 9, 2) // October 2026
     let calls = 0
@@ -71,5 +82,16 @@ describe('fetchYcJobs', () => {
   it('returns [] when no story is found', async () => {
     const fetchImpl = async () => ({ ok: true, json: async () => ({ hits: [] }) })
     expect(await fetchYcJobs(fetchImpl, new Date(2026, 8, 10))).toEqual([])
+  })
+  it('cancels a stalled HN thread error body and cleans up its deadline', async () => {
+    const fixture = await createStalledDeadlineResponse(503)
+    const fetchImpl = async url => {
+      if (String(url).includes('/search?')) {
+        return { ok: true, json: async () => ({ hits: [{ objectID: 'S1' }] }) }
+      }
+      return fixture.response
+    }
+    await expect(fetchYcJobs(fetchImpl, new Date(2026, 8, 10))).rejects.toMatchObject({ status: 502 })
+    await expectStalledBodyCleanedUp(fixture)
   })
 })

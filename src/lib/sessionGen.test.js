@@ -1,28 +1,11 @@
 import { describe, it, expect } from 'vitest'
+import { createGeneration as canonicalCreateGeneration } from '../../shared/auth/sessionGeneration.js'
 import { createGeneration, hasEnoughAnswerLength, createSessionId } from './sessionGen.js'
 import { shouldTriggerHint } from '../useSystemAudio.js'
 
-describe('createGeneration (stale finalize soak)', () => {
-  it('bumped generation invalidates prior async work', () => {
-    const hintGen = createGeneration('hint')
-    const g1 = hintGen.bump()
-    expect(hintGen.isCurrent(g1)).toBe(true)
-
-    // Q2 / Retry supersedes Q1
-    const g2 = hintGen.bump()
-    expect(hintGen.isCurrent(g1)).toBe(false)
-    expect(hintGen.isCurrent(g2)).toBe(true)
-
-    // Late Q1 final token must not mutate
-    const mutations = []
-    const isCurrent = (g) => hintGen.isCurrent(g)
-    const finalize = (g, answer) => {
-      if (!isCurrent(g)) return
-      mutations.push(answer)
-    }
-    finalize(g1, 'stale Q1 answer')
-    finalize(g2, 'fresh Q2 answer')
-    expect(mutations).toEqual(['fresh Q2 answer'])
+describe('sessionGen compatibility surface', () => {
+  it('re-exports the canonical generation owner', () => {
+    expect(createGeneration).toBe(canonicalCreateGeneration)
   })
 
   it('createSessionId is unique-ish', () => {
@@ -30,29 +13,6 @@ describe('createGeneration (stale finalize soak)', () => {
     const b = createSessionId()
     expect(a).not.toBe(b)
     expect(a.startsWith('s_')).toBe(true)
-  })
-
-  it('aborts superseded requests and ignores cleanup from a stale request', () => {
-    const lane = createGeneration('turn')
-    const first = lane.start()
-    const second = lane.start()
-    expect(first.signal.aborted).toBe(true)
-    expect(first.isCurrent()).toBe(false)
-    expect(second.isCurrent()).toBe(true)
-
-    first.finish()
-    lane.bump()
-    expect(second.signal.aborted).toBe(true)
-    expect(second.isCurrent()).toBe(false)
-  })
-
-  it('releases a completed request when its lane is invalidated', () => {
-    const lane = createGeneration('turn')
-    const turn = lane.start()
-    turn.finish()
-    lane.bump()
-    expect(turn.signal.aborted).toBe(false)
-    expect(turn.isCurrent()).toBe(false)
   })
 })
 

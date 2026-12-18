@@ -1,9 +1,26 @@
-export const SESSION_MODES = ['live', 'mock', 'coding'] as const
-export type SessionMode = typeof SESSION_MODES[number]
+import {
+  SESSION_MODES as SHARED_SESSION_MODES,
+  RESPONSE_STYLES as SHARED_RESPONSE_STYLES,
+  PLAYBOOK_LIMIT as SHARED_PLAYBOOK_LIMIT,
+  normalizeSessionDraft as normalizeSharedSessionDraft,
+  validateSessionDraft as validateSharedSessionDraft,
+  sessionTitle as sharedSessionTitle,
+  isGuidedPracticeMode,
+  type SessionMode,
+  type ResponseStyle,
+  type SessionDraft,
+} from '../../../shared/contracts/session.js'
+import {
+  normalizeCompanionCode as normalizeSharedCompanionCode,
+  isValidCompanionCode as isSharedCompanionCodeValid,
+} from '../../../shared/contracts/companion.js'
+import { mergePreferences as mergeSharedPreferences } from '../../../shared/preferences/index.js'
 
-export const RESPONSE_STYLES = ['concise', 'balanced', 'detailed'] as const
-export type ResponseStyle = typeof RESPONSE_STYLES[number]
-export const PLAYBOOK_LIMIT = 8000
+export const SESSION_MODES = SHARED_SESSION_MODES
+export const RESPONSE_STYLES = SHARED_RESPONSE_STYLES
+export const PLAYBOOK_LIMIT = SHARED_PLAYBOOK_LIMIT
+export type { SessionMode, ResponseStyle, SessionDraft }
+export { isGuidedPracticeMode }
 
 export const STARTER_PLAYBOOK = `Answer the exact current question first.
 Use natural first-person spoken English.
@@ -12,49 +29,22 @@ Use my selected documents as evidence and never invent experience, ownership, me
 If the question is materially unclear, ask one short clarification.
 If the interviewer interrupts or corrects the question, stop and adapt.`
 
-export type SessionDraft = {
-  mode: SessionMode
-  company: string
-  role: string
-  objective: string
-  customInstructions: string
-  responseStyle: ResponseStyle
-  selectedDocumentIds: string[]
-}
-
 export function normalizeSessionDraft(input: Partial<SessionDraft> = {}): SessionDraft {
-  const mode = SESSION_MODES.includes(input.mode as SessionMode) ? input.mode as SessionMode : 'mock'
-  return {
-    mode,
-    company: String(input.company || '').trim(),
-    role: String(input.role || '').trim(),
-    objective: String(input.objective || '').trim(),
-    customInstructions: String(input.customInstructions || '').trim().slice(0, PLAYBOOK_LIMIT),
-    responseStyle: RESPONSE_STYLES.includes(input.responseStyle as ResponseStyle)
-      ? input.responseStyle as ResponseStyle
-      : 'concise',
-    selectedDocumentIds: Array.from(new Set(
-      (Array.isArray(input.selectedDocumentIds) ? input.selectedDocumentIds : [])
-        .map(String).map(id => id.trim()).filter(Boolean).slice(0, 50),
-    )),
-  }
+  return normalizeSharedSessionDraft(input)
 }
 
 export function validateSessionDraft(input: Partial<SessionDraft> = {}) {
-  const draft = normalizeSessionDraft(input)
-  const errors: Partial<Record<'role' | 'company', string>> = {}
-  if (!draft.role) errors.role = 'Add the role you are preparing for.'
-  if (draft.mode === 'live' && !draft.company) errors.company = 'Add a company for a live session.'
-  return { draft, errors, valid: Object.keys(errors).length === 0 }
+  const result = validateSharedSessionDraft(input)
+  // Preserve the established mobile helper shape exactly: draft/errors/valid.
+  return {
+    draft: result.draft,
+    errors: result.errors as Partial<Record<'role' | 'company', string>>,
+    valid: result.valid,
+  }
 }
 
 export function sessionTitle(input: { mode?: string; company?: string; role?: string } = {}) {
-  const company = String(input.company || '').trim()
-  const role = String(input.role || '').trim()
-  const rawMode = String(input.mode || 'mock')
-  if (company && role) return `${company} · ${role}`
-  if (role || company) return role || company
-  return `${rawMode[0]?.toUpperCase() || 'M'}${rawMode.slice(1)} practice`
+  return sharedSessionTitle(input)
 }
 
 export function normalizePairCode(value = '') {
@@ -70,12 +60,13 @@ export function isValidPairCode(value = '') {
   return code.length >= 6 && code.length <= 8
 }
 
-const COMPANION_CODE = /^[A-HJ-NP-Z2-9]{12}$/
+// Editable mobile field: canonicalize only. Hosted ingress separately rejects
+// invalid codes; validation remains explicit at the point of use.
 export function normalizeCompanionCode(value = '') {
-  return String(value || '').trim().toUpperCase().replace(/[\s-]/g, '')
+  return normalizeSharedCompanionCode(value)
 }
 export function isValidCompanionCode(value = '') {
-  return COMPANION_CODE.test(normalizeCompanionCode(value))
+  return isSharedCompanionCodeValid(value)
 }
 
 export function duoInviteUrl(code = '', baseUrl = 'https://app.mockmate.ai') {
@@ -96,6 +87,7 @@ export function sttLanguage(value?: string) {
   return map[raw.toLowerCase()] || 'en'
 }
 
+/** Local/optimistic merge helper; hosted writes use the backend allowlist. */
 export function mergePreferences<T extends Record<string, unknown>>(existing: T | undefined | null, patch: Partial<T>): T {
-  return { ...(existing && typeof existing === 'object' ? existing : {} as T), ...patch }
+  return mergeSharedPreferences(existing, patch)
 }

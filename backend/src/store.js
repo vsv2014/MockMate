@@ -3,6 +3,7 @@
 import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
+import { hostedPreferences } from '../../shared/preferences/index.js'
 
 const useMongo = () => Boolean(String(process.env.MONGO_URI || '').trim())
 
@@ -18,7 +19,7 @@ export function toSafeUser(u) {
     emailVerified: Boolean(u.emailVerified ?? Boolean(u.googleId)),
     targetRole: u.targetRole || '', yearsExp: u.yearsExp || '', currentRole: u.currentRole || '',
     language: u.language || 'English', hasResume: !!u.resume,
-    preferences: u.preferences && typeof u.preferences === 'object' ? u.preferences : {}, createdAt: u.createdAt,
+    preferences: hostedPreferences(u.preferences), createdAt: u.createdAt,
   }
 }
 
@@ -32,7 +33,8 @@ function makeFileBackend() {
   const dir = process.env.MOCKMATE_DATA_DIR || path.join(process.cwd(), '.data')
   const file = path.join(dir, 'auth-db.json')
   let db = { users: [], usage: [], sttTickets: [] }
-  let writeChain = Promise.resolve()
+  let mutationChain = Promise.resolve()
+  let activeMutation = null
 
   function load() {
     fs.mkdirSync(dir, { recursive: true })
@@ -50,21 +52,45 @@ function makeFileBackend() {
   }
 
   function persist() {
-    writeChain = writeChain.catch(() => {}).then(() => {
-      const tmp = file + '.tmp'
+    const tmp = file + '.tmp'
+    try {
       fs.mkdirSync(dir, { recursive: true })
       fs.writeFileSync(tmp, JSON.stringify(db, null, 2))
       fs.renameSync(tmp, file)
+    } catch (error) {
+      if (activeMutation) activeMutation.writeFailed = true
+      console.error('[store] persist failed:', error.message)
+      throw error
+    }
+  }
+
+  // Serialize the complete mutation, including its rollback. The original
+  // write-only queue allowed an older failure to restore stale nested state
+  // after a later mutation had already succeeded.
+  function mutate(operation) {
+    const run = mutationChain.then(async () => {
+      const before = structuredClone(db)
+      const context = { writeFailed: false }
+      activeMutation = context
+      try {
+        const result = await operation()
+        if (context.writeFailed) db = before
+        return result
+      } catch (error) {
+        db = before
+        throw error
+      } finally { activeMutation = null }
     })
-    return writeChain.catch(error => { console.error('[store] persist failed:', error.message); throw error })
+    mutationChain = run.catch(() => {})
+    return run
   }
 
   load()
 
-  return {
+  const backend = {
     async init() {},
     isReady() { return true },
-    async close() { try { await writeChain } catch {} },
+    async close() { await mutationChain },
     async findUserByEmail(email) { const e = (email || '').toLowerCase(); return db.users.find(u => u.email === e) || null },
     async findUserById(id) { return db.users.find(u => String(u.id) === String(id)) || null },
     async findUserByGoogleId(googleId) { return db.users.find(u => u.googleId === googleId) || null },
@@ -73,8 +99,7 @@ function makeFileBackend() {
     async findUserByStripeCustomerId(cid) { return db.users.find(u => u.stripeCustomerId && u.stripeCustomerId === cid) || null },
     async createUser(doc) {
       const email = (doc.email || '').toLowerCase()
-      // File mode has no DB unique index, so serialize the uniqueness check with writes.
-      await writeChain.catch(() => {})
+      // mutate() serializes the uniqueness check with every other write.
       if (db.users.some(u => u.email === email)) throw duplicateUserError()
       const now = new Date().toISOString()
       const user = {
@@ -93,6 +118,35 @@ function makeFileBackend() {
     async updateUser(id, patch) {
       const u = db.users.find(x => String(x.id) === String(id)); if (!u) return null
       const before = { ...u }; Object.assign(u, patch)
+      try { await persist(); return u } catch (error) { Object.assign(u, before); throw error }
+    },
+    async consumeVerifyToken(tokenHash) {
+      const u = db.users.find(user => user.verifyTokenHash === tokenHash
+        && user.verifyTokenExp && user.verifyTokenExp > Date.now())
+      if (!u) return null
+      const before = { ...u }
+      // Consume synchronously before the first await so concurrent verifications
+      // cannot both issue a session from the same link.
+      Object.assign(u, {
+        emailVerified: true,
+        verifyTokenHash: null,
+        verifyTokenExp: null,
+        lastLogin: new Date().toISOString(),
+      })
+      try { await persist(); return u } catch (error) { Object.assign(u, before); throw error }
+    },
+    async resetPassword(tokenHash, { passwordHash, lastLogin } = {}) {
+      const u = db.users.find(user => user.resetTokenHash === tokenHash
+        && user.resetTokenExp && user.resetTokenExp > Date.now())
+      if (!u || typeof passwordHash !== 'string' || !passwordHash) return null
+      const before = { ...u }
+      // Check and consume the token before the first await. Concurrent resets in
+      // this process therefore cannot both pass the same token snapshot.
+      Object.assign(u, {
+        passwordHash, lastLogin: lastLogin || new Date().toISOString(),
+        resetTokenHash: null, resetTokenExp: null,
+        tokenVersion: (u.tokenVersion || 0) + 1,
+      })
       try { await persist(); return u } catch (error) { Object.assign(u, before); throw error }
     },
     async deleteUser(id) {
@@ -164,6 +218,16 @@ function makeFileBackend() {
       return Number(record.expiresAt) > Number(at) ? record : null
     },
   }
+
+  for (const method of [
+    'createUser', 'updateUser', 'consumeVerifyToken', 'resetPassword', 'deleteUser',
+    'addUsage', 'reserveLlmUsage', 'releaseLlmUsage', 'reserveSttUsage', 'releaseSttUsage',
+    'issueSttTicket', 'consumeSttTicket',
+  ]) {
+    const operation = backend[method]
+    backend[method] = (...args) => mutate(() => operation.apply(backend, args))
+  }
+  return backend
 }
 
 async function makeMongoBackend() {
@@ -217,6 +281,38 @@ async function makeMongoBackend() {
       catch (error) { if (error?.code === 11000) throw duplicateUserError(); throw error }
     },
     async updateUser(id, patch, { session } = {}) { return lean(await User.findByIdAndUpdate(id, patch, { returnDocument: 'after', session })) },
+    async consumeVerifyToken(tokenHash) {
+      const updated = await User.findOneAndUpdate({
+        verifyTokenHash: tokenHash,
+        verifyTokenExp: { $gt: Date.now() },
+      }, {
+        $set: {
+          emailVerified: true,
+          verifyTokenHash: null,
+          verifyTokenExp: null,
+          lastLogin: new Date(),
+        },
+      }, { returnDocument: 'after', runValidators: true })
+      return lean(updated)
+    },
+    async resetPassword(tokenHash, { passwordHash, lastLogin } = {}) {
+      if (typeof passwordHash !== 'string' || !passwordHash) return null
+      // The token predicate and version increment are one Mongo operation, so
+      // concurrent requests cannot both consume the same reset link.
+      const updated = await User.findOneAndUpdate({
+        resetTokenHash: tokenHash,
+        resetTokenExp: { $gt: Date.now() },
+      }, {
+        $set: {
+          passwordHash,
+          lastLogin: lastLogin || new Date(),
+          resetTokenHash: null,
+          resetTokenExp: null,
+        },
+        $inc: { tokenVersion: 1 },
+      }, { returnDocument: 'after', runValidators: true })
+      return lean(updated)
+    },
     async deleteUser(id, { session } = {}) {
       const [result] = await Promise.all([
         User.deleteOne({ _id: id }, { session }),

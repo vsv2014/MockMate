@@ -289,6 +289,8 @@ function loadPersistedIndexEntry(docId, sig, expectedEmbeddingModel = null) {
       entry.sig === sig &&
       Array.isArray(entry.chunks) &&
       entry.dimensions > 0 &&
+      entry.chunks[0]?.vector?.length === entry.dimensions &&
+      validVectors(entry.chunks.map(c => c?.vector)) &&
       entry.embeddingModel &&
       (!expectedEmbeddingModel || entry.embeddingModel === expectedEmbeddingModel)
     ) {
@@ -347,6 +349,14 @@ function buildLexicalItems(docs) {
   return out
 }
 
+function validVectors(vectors) {
+  const dimensions = vectors[0]?.length
+  return Number.isInteger(dimensions) && dimensions > 0 && vectors.every(vector =>
+    Array.isArray(vector) && vector.length === dimensions &&
+    vector.every(value => typeof value === 'number' && Number.isFinite(value)) &&
+    vector.some(value => value !== 0))
+}
+
 async function embed(texts, signal) {
   const startedAt = performance.now(); const inputCount = Array.isArray(texts) ? texts.length : 0
   const r = await apiFetch('/api/embed', {
@@ -356,7 +366,12 @@ async function embed(texts, signal) {
     diagnostic('rag', 'embedding_failed', { status: r.status, inputCount, durationMs: Math.round(performance.now() - startedAt) }, 'warn')
     throw new Error(`embed ${r.status}`)
   }
-  const payload = await r.json(); const vectors = payload.vectors || []
+  const payload = await r.json(); const vectors = payload?.vectors
+  // HTTP success is not evidence of a complete, usable embedding result.
+  if (!Array.isArray(vectors) || vectors.length !== inputCount || !validVectors(vectors)) {
+    diagnostic('rag', 'embedding_invalid_response', { inputCount, vectorCount: Array.isArray(vectors) ? vectors.length : 0 }, 'warn')
+    throw new Error('Invalid embedding response')
+  }
   const embeddingModel = resolvePayloadEmbeddingModel(payload)
   Object.defineProperty(vectors, 'embeddingModel', { value: embeddingModel, enumerable: false })
   diagnostic('rag', 'embedding_completed', { inputCount, vectorCount: vectors.length, dimensions: vectors[0]?.length || 0, embeddingModel, durationMs: Math.round(performance.now() - startedAt) })
@@ -375,7 +390,7 @@ export function documentIndexStatus(documentId, { kitId = null } = {}) {
   const signature = documentSignature(doc.text)
   const entry = loadPersistedIndexEntry(doc.id, signature)
   if (!entry || !entry.chunks.length ||
-      entry.chunks.some(c => !Array.isArray(c.vector) || c.vector.length !== entry.dimensions)) {
+      !validVectors(entry.chunks.map(c => c?.vector))) {
     return { state: 'needs_indexing', documentId, documentRevision: signature }
   }
   return {
@@ -508,36 +523,34 @@ async function ensureIndexed(docs, { signal, force = false, expectedEmbeddingMod
   return all
 }
 
-const SPEC_STOP_WORDS = new Set([
-  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'your', 'you', 'are', 'was', 'were',
-  'what', 'how', 'why', 'when', 'where', 'who', 'which', 'can', 'could', 'would', 'should',
-  'tell', 'about', 'explain', 'describe', 'walk', 'through', 'have', 'has', 'had', 'into', 'please',
-  'did', 'does', 'in', 'on', 'at', 'to', 'of', 'by', 'as', 'is', 'it', 'or', 'be', 'do', 'an', 'so',
-])
-
-function significantWords(text = '') {
-  return String(text || '')
-    .toLowerCase()
-    .match(/[a-z0-9+#._-]{2,}/g)
-    ?.filter(w => !SPEC_STOP_WORDS.has(w)) || []
+/** Speculative results are preparation, not authoritative evidence for a revised query. */
+export function canReuseSpeculativeRag(specQuery = '', committedQuery = '') {
+  const a = String(specQuery || '').trim()
+  const b = String(committedQuery || '').trim()
+  return Boolean(a && a === b)
 }
 
-/**
- * Determine whether a speculative RAG result pre-warmed for `specQuery` can be reused
- * for `committedQuery` without issuing a second `/api/embed` request.
- */
-export function canReuseSpeculativeRag(specQuery = '', committedQuery = '') {
-  const a = String(specQuery || '').trim().toLowerCase().replace(/[?.!,;:]+$/g, '')
-  const b = String(committedQuery || '').trim().toLowerCase().replace(/[?.!,;:]+$/g, '')
-  if (!a || !b) return false
-  if (a === b) return true
-  const wordsA = significantWords(a)
-  const wordsB = significantWords(b)
-  if (wordsA.length < 2 || wordsB.length < 2) return false
-  const setA = new Set(wordsA)
-  const overlap = wordsB.filter(w => setA.has(w)).length
-  if (b.startsWith(a) && wordsB.length - wordsA.length <= 3) return true
-  return overlap / wordsB.length >= 0.7
+/** In-memory exact snapshot; never log or persist the selected document content. */
+export function captureRetrievalSnapshot({ docIds, types, kitId } = {}) {
+  const owner = ensureCurrentScope()
+  const docs = filterDocs(load(), { docIds, types, kitId, scope: kitId ? 'kit' : 'shared' })
+  return {
+    owner, kitId: kitId || null, threshold: getDocThreshold(),
+    docs: docs.map(({ id, text, name, type }) => ({ id, text, name, type })),
+  }
+}
+
+export function matchesRetrievalSnapshot(snapshot, opts) {
+  if (!snapshot) return false
+  const current = captureRetrievalSnapshot(opts)
+  return snapshot.owner.scope === current.owner.scope
+    && snapshot.owner.epoch === current.owner.epoch
+    && snapshot.kitId === current.kitId && snapshot.threshold === current.threshold
+    && snapshot.docs.length === current.docs.length
+    && snapshot.docs.every((doc, i) => {
+      const next = current.docs[i]
+      return doc.id === next.id && doc.text === next.text && doc.name === next.name && doc.type === next.type
+    })
 }
 
 export async function retrieveContext(question, { k = 4, minScore, budgetMs = DEFAULT_RETRIEVAL_BUDGET_MS, docIds, types, kitId, signal: externalSignal } = {}) {
@@ -569,7 +582,8 @@ export async function retrieveContext(question, { k = 4, minScore, budgetMs = DE
     assertCurrentScope(origin)
     const [qv] = qvList || []
     const queryEmbeddingModel = qvList?.embeddingModel || 'default'
-    if (!qv?.length || externalSignal?.aborted) return ''
+    if (externalSignal?.aborted) return ''
+    if (!qv?.length) return lexicalFallback()
     let sources = currentDocs()
     if (!sources.length) return ''
     let items = await ensureIndexed(sources, { signal: ac.signal, expectedEmbeddingModel: queryEmbeddingModel })
@@ -582,7 +596,7 @@ export async function retrieveContext(question, { k = 4, minScore, budgetMs = DE
     }
     if (!items.length || items.some(item => item.vector?.length && (item.vector.length !== qv.length || item.embeddingModel !== queryEmbeddingModel))) {
       diagnostic('rag', 'retrieval_dimension_mismatch', { queryDimensions: qv.length, queryEmbeddingModel, documentCount: docs.length }, 'warn')
-      return ''
+      return lexicalFallback()
     }
     const indexedDocs = new Map(sources.map(doc => [doc.id, doc]))
     const currentIds = new Set(currentDocs().filter(doc => {
@@ -591,7 +605,7 @@ export async function retrieveContext(question, { k = 4, minScore, budgetMs = DE
     }).map(doc => doc.id))
     const chunks = topK(qv, items.filter(item => currentIds.has(item.docId)), { k, minScore: threshold, queryText: question })
     diagnostic('rag', 'retrieval_completed', { documentCount: docs.length, indexedChunkCount: items.length, hitCount: chunks.length, maxScore: chunks.length ? Number(Math.max(...chunks.map(c => c.score)).toFixed(3)) : 0, minScore: chunks.length ? Number(Math.min(...chunks.map(c => c.score)).toFixed(3)) : 0, durationMs: Math.round(performance.now() - startedAt) })
-    return groundingBlock(chunks)
+    return chunks.length ? groundingBlock(chunks) : lexicalFallback()
   })().catch(e => {
     if (externalSignal?.aborted || activeAccountScope() !== origin.scope) return ''
     if (e?.name !== 'AbortError') diagnostic('rag', 'retrieval_failed', { reason: e?.name || 'error', durationMs: Math.round(performance.now() - startedAt) }, 'warn')

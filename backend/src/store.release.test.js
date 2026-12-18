@@ -33,6 +33,40 @@ describe('durable usage release', () => {
     expect(disk.usage[0].llmCalls).toBe(1)
   })
 
+  it('does not roll back a later successful mutation when an earlier write fails', async () => {
+    const user = await store().createUser({ email: 'rollback@example.test', passwordHash: 'old-hash' })
+    await store().updateUser(user.id, { name: 'before' })
+    const originalRename = fs.renameSync
+    vi.spyOn(fs, 'renameSync')
+      .mockImplementationOnce(() => { throw new Error('disk unavailable') })
+      .mockImplementation(originalRename)
+
+    const first = store().updateUser(user.id, { name: 'failed-name' })
+    const second = store().updateUser(user.id, { preferences: { mobilePlaybook: 'later-success' } })
+    const results = await Promise.allSettled([first, second])
+
+    expect(results[0].status).toBe('rejected')
+    expect(results[1].status).toBe('fulfilled')
+    const saved = await store().findUserById(user.id)
+    expect(saved.name).toBe('before')
+    expect(saved.preferences.mobilePlaybook).toBe('later-success')
+    const disk = JSON.parse(fs.readFileSync(path.join(dir, 'auth-db.json'), 'utf8'))
+    const row = disk.users.find(item => item.id === user.id)
+    expect(row.name).toBe('before')
+    expect(row.preferences.mobilePlaybook).toBe('later-success')
+  })
+
+  it('removes a newly created usage row when its first persist fails', async () => {
+    const originalRename = fs.renameSync
+    vi.spyOn(fs, 'renameSync')
+      .mockImplementationOnce(() => { throw new Error('disk unavailable') })
+      .mockImplementation(originalRename)
+
+    await expect(store().addUsage('new-user', '2026-11', { llmCalls: 2 })).rejects.toThrow('disk unavailable')
+    const disk = JSON.parse(fs.readFileSync(path.join(dir, 'auth-db.json'), 'utf8'))
+    expect(disk.usage.some(row => row.userId === 'new-user' && row.period === '2026-11')).toBe(false)
+  })
+
   it('persists only a ticket hash and consumes it exactly once across store restarts', async () => {
     const expiresAt = Date.now() + 30_000
     await store().issueSttTicket('sha256-ticket', 'u1', expiresAt)
@@ -49,6 +83,40 @@ describe('durable usage release', () => {
     await expect(store().consumeSttTicket('expired-ticket', 101)).resolves.toBeNull()
     const disk = JSON.parse(fs.readFileSync(path.join(dir, 'auth-db.json'), 'utf8'))
     expect(disk.sttTickets).toEqual([])
+  })
+
+  it('consumes a password reset token once across concurrent callers', async () => {
+    const user = await store().createUser({ email: 'reset@example.test', passwordHash: 'old-hash' })
+    await store().updateUser(user.id, { resetTokenHash: 'reset-hash', resetTokenExp: Date.now() + 60_000 })
+
+    const results = await Promise.all([
+      store().resetPassword('reset-hash', { passwordHash: 'first-hash' }),
+      store().resetPassword('reset-hash', { passwordHash: 'second-hash' }),
+    ])
+
+    expect(results.filter(Boolean)).toHaveLength(1)
+    const saved = await store().findUserById(user.id)
+    expect(saved.tokenVersion).toBe(1)
+    expect(saved.resetTokenHash).toBeNull()
+    const disk = JSON.parse(fs.readFileSync(path.join(dir, 'auth-db.json'), 'utf8'))
+    expect(disk.users.find(row => row.id === user.id).resetTokenHash).toBeNull()
+  })
+
+  it('consumes an email verification token once across concurrent callers', async () => {
+    const user = await store().createUser({ email: 'verify@example.test', passwordHash: 'old-hash' })
+    await store().updateUser(user.id, { verifyTokenHash: 'verify-hash', verifyTokenExp: Date.now() + 60_000 })
+
+    const results = await Promise.all([
+      store().consumeVerifyToken('verify-hash'),
+      store().consumeVerifyToken('verify-hash'),
+    ])
+
+    expect(results.filter(Boolean)).toHaveLength(1)
+    const saved = await store().findUserById(user.id)
+    expect(saved.emailVerified).toBe(true)
+    expect(saved.verifyTokenHash).toBeNull()
+    const disk = JSON.parse(fs.readFileSync(path.join(dir, 'auth-db.json'), 'utf8'))
+    expect(disk.users.find(row => row.id === user.id).verifyTokenHash).toBeNull()
   })
 })
 
@@ -99,5 +167,30 @@ describe('Mongo identity lookup failure semantics', () => {
       tokenHash: 'ticket-hash', userId: String(userId), expiresAt,
     })
     expect(findOneAndDelete).toHaveBeenCalledWith({ tokenHash: 'ticket-hash' })
+  })
+
+  it('uses one conditional Mongo update to consume a reset token', async () => {
+    const update = vi.spyOn(mongoose.models.User, 'findOneAndUpdate').mockResolvedValue(null)
+    await expect(store().resetPassword('reset-hash', { passwordHash: 'new-hash' })).resolves.toBeNull()
+    expect(update).toHaveBeenCalledWith(
+      { resetTokenHash: 'reset-hash', resetTokenExp: { $gt: expect.any(Number) } },
+      {
+        $set: expect.objectContaining({ passwordHash: 'new-hash', resetTokenHash: null, resetTokenExp: null }),
+        $inc: { tokenVersion: 1 },
+      },
+      { returnDocument: 'after', runValidators: true },
+    )
+  })
+
+  it('uses one conditional Mongo update to consume a verification token', async () => {
+    const update = vi.spyOn(mongoose.models.User, 'findOneAndUpdate').mockResolvedValue(null)
+    await expect(store().consumeVerifyToken('verify-hash')).resolves.toBeNull()
+    expect(update).toHaveBeenCalledWith(
+      { verifyTokenHash: 'verify-hash', verifyTokenExp: { $gt: expect.any(Number) } },
+      {
+        $set: expect.objectContaining({ emailVerified: true, verifyTokenHash: null, verifyTokenExp: null }),
+      },
+      { returnDocument: 'after', runValidators: true },
+    )
   })
 })

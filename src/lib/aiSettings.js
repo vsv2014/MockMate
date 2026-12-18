@@ -1,25 +1,40 @@
-// Account-scoped AI answer preferences shared by Settings, Live and screenshot analysis.
+// Account-scoped, device-local AI preferences shared by Settings, Live and
+// screenshot analysis. Hosted mobile preferences have a separate explicit boundary.
 import { getScopedItem, setScopedItem } from './accountScope'
+import {
+  PREFERENCE_DEFAULTS,
+  PREFERENCE_STORAGE_KEYS,
+  RESPONSE_STYLE_VALUES,
+  normalizeAnswerStyle,
+  normalizeAutoSkip,
+  normalizeDocThreshold,
+  normalizeScreenshotSpeed,
+} from '../../shared/preferences/index.js'
 
 const get = (k, d) => getScopedItem(k, d)
 const set = (k, v) => setScopedItem(k, v)
 
-export const ANSWER_STYLE_KEY = 'mm-answer-style'
-export const ANSWER_STYLE_DEFAULT = 'concise'
-export const getAnswerStyle = () => {
-  const v = get(ANSWER_STYLE_KEY, ANSWER_STYLE_DEFAULT)
-  return (v === 'balanced' || v === 'concise' || v === 'detailed') ? v : ANSWER_STYLE_DEFAULT
-}
+export const ANSWER_STYLE_KEY = PREFERENCE_STORAGE_KEYS.answerStyle
+export const ANSWER_STYLE_DEFAULT = PREFERENCE_DEFAULTS.answerStyle
+export const getAnswerStyle = () => normalizeAnswerStyle(get(ANSWER_STYLE_KEY, ANSWER_STYLE_DEFAULT))
 export const setAnswerStyle = v => {
-  if (v === 'balanced' || v === 'concise' || v === 'detailed') set(ANSWER_STYLE_KEY, v)
+  if (RESPONSE_STYLE_VALUES.includes(v)) set(ANSWER_STYLE_KEY, v)
 }
 
-export const getScreenshotSpeed = () => get('mm-screenshot-speed', 'quality')
-export const setScreenshotSpeed = v => set('mm-screenshot-speed', v)
+export const getScreenshotSpeed = () => normalizeScreenshotSpeed(
+  get(PREFERENCE_STORAGE_KEYS.screenshotSpeed, PREFERENCE_DEFAULTS.screenshotSpeed),
+)
+export const setScreenshotSpeed = v => {
+  if (['fast', 'quality'].includes(v)) set(PREFERENCE_STORAGE_KEYS.screenshotSpeed, v)
+}
 export const screenshotStyle = () => (getScreenshotSpeed() === 'fast' ? 'concise' : 'balanced')
 
-export const getAutoSkip = () => get('mm-auto-skip', 'on') !== 'off'
-export const setAutoSkip = on => set('mm-auto-skip', on ? 'on' : 'off')
+export const getAutoSkip = () => normalizeAutoSkip(
+  get(PREFERENCE_STORAGE_KEYS.autoSkip, PREFERENCE_DEFAULTS.autoSkip),
+) === 'on'
+export const setAutoSkip = on => set(PREFERENCE_STORAGE_KEYS.autoSkip, on ? 'on' : 'off')
 
-export const getDocThreshold = () => { const n = parseFloat(get('mm-doc-threshold', '0.2')); return isNaN(n) ? 0.2 : Math.min(0.6, Math.max(0, n)) }
-export const setDocThreshold = v => set('mm-doc-threshold', String(v))
+export const getDocThreshold = () => normalizeDocThreshold(
+  get(PREFERENCE_STORAGE_KEYS.docThreshold, String(PREFERENCE_DEFAULTS.docThreshold)),
+)
+export const setDocThreshold = v => set(PREFERENCE_STORAGE_KEYS.docThreshold, String(v))

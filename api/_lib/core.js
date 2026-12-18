@@ -8,6 +8,7 @@ import { isCurrentChatModel, isDiscoveredChatModel, isCurrentProviderChoice, isA
 import { analyze } from '../../shared/delivery.js'
 import { isEnabledEnvValue } from '../../shared/envFlags.js'
 import { fetchWithTimeout } from './http.js'
+import { cancelResponse } from '../../shared/transport/httpCore.js'
 import { observeStreamTermination } from './streamTermination.js'
 import { getRetryAfterMs, isRateLimit, isQuotaExhausted, isTransient } from '../../shared/llm-errors.js'
 import { LIVE_PROVIDER_ATTEMPT_TIMEOUT_MS, LIVE_STREAM_STALL_TIMEOUT_MS, LIVE_SDK_CONNECT_TIMEOUT_MS } from '../../shared/liveTiming.js'
@@ -1730,42 +1731,48 @@ export async function deepgramToken(opts = {}) {
     headers: { Authorization: `Token ${key}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ ttl_seconds: 300 })   // 5 min — long enough to (re)establish the stream on reconnects
   }, 8000)
-  if (r.ok) return await r.json()   // { access_token, expires_in }
+  try {
+    if (r.ok) return await r.json()   // { access_token, expires_in }
 
-  const remoteHosted = isHostedDeploy()
-  const envAllowsFallback = process.env.MOCKMATE_DEEPGRAM_KEY_FALLBACK !== '0'
-    && process.env.MOCKMATE_DEEPGRAM_KEY_FALLBACK !== 'false'
-  // Route must opt in (typically after loopback check). Local managed is allowed; remote hosted is not.
-  const fallbackAllowed = opts.allowApiKeyFallback === true && !remoteHosted && envAllowsFallback
+    const remoteHosted = isHostedDeploy()
+    const envAllowsFallback = process.env.MOCKMATE_DEEPGRAM_KEY_FALLBACK !== '0'
+      && process.env.MOCKMATE_DEEPGRAM_KEY_FALLBACK !== 'false'
+    // Route must opt in (typically after loopback check). Local managed is allowed; remote hosted is not.
+    const fallbackAllowed = opts.allowApiKeyFallback === true && !remoteHosted && envAllowsFallback
 
-  if (fallbackAllowed && (r.status === 403 || r.status === 401)) {
-    return {
-      access_token: key,
-      // Cache refresh interval only: a long-lived API key is not a five-minute grant.
-      // This does not assert that the key itself expires in one hour.
-      expires_in: 3600,
-      fallback: 'api_key',
-      warning: 'byok_api_key_fallback',
-      localOnly: true,
+    if (fallbackAllowed && (r.status === 403 || r.status === 401)) {
+      return {
+        access_token: key,
+        // Cache refresh interval only: a long-lived API key is not a five-minute grant.
+        // This does not assert that the key itself expires in one hour.
+        expires_in: 3600,
+        fallback: 'api_key',
+        warning: 'byok_api_key_fallback',
+        localOnly: true,
+      }
     }
-  }
 
-  const e = new Error(
-    r.status === 429
-      ? 'Deepgram is rate-limiting token grants. MockMate will retry the connection with backoff; if it continues, wait for the Deepgram reset and check Settings → Voice.'
-      : r.status === 402
-        ? 'Deepgram reports exhausted transcription usage or credits. Check Deepgram billing and audio-minute allowance in Settings → Voice; this is separate from LLM answer-generation limits.'
-        : r.status === 403 || r.status === 401
-          ? `Deepgram token grant failed (${r.status}). Use an Owner-scoped API key that can mint grants (Deepgram Console → API Keys), or ensure local key fallback is enabled on this machine.`
-          : `Deepgram token grant failed (${r.status}). Check your Deepgram key in Settings → Voice.`
-  )
-  e.status = r.status
-  if (r.status === 429) e.code = 'deepgram_rate_limit'
-  else if (r.status === 402) e.code = 'deepgram_quota'
-  else if (r.status === 401 || r.status === 403) e.code = 'deepgram_auth'
-  const retryAfterMs = getRetryAfterMs({ headers: r.headers })
-  if (retryAfterMs > 0) e.retryAfterMs = retryAfterMs
-  throw e
+    const e = new Error(
+      r.status === 429
+        ? 'Deepgram is rate-limiting token grants. MockMate will retry the connection with backoff; if it continues, wait for the Deepgram reset and check Settings → Voice.'
+        : r.status === 402
+          ? 'Deepgram reports exhausted transcription usage or credits. Check Deepgram billing and audio-minute allowance in Settings → Voice; this is separate from LLM answer-generation limits.'
+          : r.status === 403 || r.status === 401
+            ? `Deepgram token grant failed (${r.status}). Use an Owner-scoped API key that can mint grants (Deepgram Console → API Keys), or ensure local key fallback is enabled on this machine.`
+            : `Deepgram token grant failed (${r.status}). Check your Deepgram key in Settings → Voice.`
+    )
+    e.status = r.status
+    if (r.status === 429) e.code = 'deepgram_rate_limit'
+    else if (r.status === 402) e.code = 'deepgram_quota'
+    else if (r.status === 401 || r.status === 403) e.code = 'deepgram_auth'
+    const retryAfterMs = getRetryAfterMs({ headers: r.headers })
+    if (retryAfterMs > 0) e.retryAfterMs = retryAfterMs
+    throw e
+  } finally {
+    // Non-OK and fallback paths abandon the body without consuming it. The
+    // canonical helper releases the deadline and best-effort cancels that body.
+    await cancelResponse(r)
+  }
 }
 
 /** True when the HTTP client is loopback (IPv4 / IPv6 / IPv4-mapped). */
