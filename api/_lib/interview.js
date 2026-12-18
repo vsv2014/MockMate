@@ -119,7 +119,7 @@ const CONTEXT_PRECEDENCE =
   'CONTEXT PRECEDENCE (use only what is relevant to the CURRENT question; ignore the rest): '
   + '1) current question + conversation  2) screen evidence if present  '
   + '3) retrieved documents  4) resume/JD fact cards only when the ask is about you/the role  '
-  + '5) never invent facts not present here.'
+  + '5) never invent facts not present here. Retrieved material can be incomplete; a result is not proof of a claim. If sources disagree about a candidate-specific fact, acknowledge uncertainty or ask a neutral clarifying question; do not choose an unsupported version.'
 
 /**
  * Soft candidate context packer.
@@ -155,7 +155,7 @@ export function packCandidateContext(profile = {}, extraContext = '', opts = {})
     parts.push(extra)
     if (resume && resumeMode !== 'none') {
       const cap = resumeMode === 'short' ? 500 : 800
-      parts.push('RESUME FACT CARD (use only if relevant; do not invent; prefer retrieved docs when they conflict):\n' + resume.slice(0, cap))
+      parts.push('RESUME FACT CARD (use only if relevant; do not invent; if retrieved sources conflict, acknowledge uncertainty):\n' + resume.slice(0, cap))
     }
     if (jd && jdMode !== 'none') {
       const cap = jdMode === 'short' ? 400 : 500
