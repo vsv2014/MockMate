@@ -49,8 +49,11 @@ external actions or data that only the founder can supply.**
 
 ## C. Prioritized backlog (next actions, in order)
 
-1. **[AUTHORIZATION] Push branch** → verify `npx skills add vsv2014/MockMate
-   --skill mockmate-design-rehearsal` end-to-end; record result here.
+1. ~~Push branch~~ **done (2026-12-18, authorized)** — pushed
+   `arena/79992db5-mockmate` and raised **PR #194** (mergeable; Desktop CI,
+   Skills CI, Windows jobs queued). Remaining: after merge to default
+   branch, verify `npx skills add vsv2014/MockMate --skill
+   mockmate-design-rehearsal` end-to-end and record the result here.
 2. **[AUTHORIZATION] GitHub Release** with skills/dist zip + SHA256SUMS +
    manifest (after version/tag agreement).
 3. **[AUTHORIZATION] Marketplace submissions**: skills.sh (automatic on
@@ -89,6 +92,7 @@ external actions or data that only the founder can supply.**
 | `npm audit --omit=dev --audit-level=high` | exit 0, **0 production vulnerabilities**; full audit 11 moderate / 0 high / 0 critical, all dev-only electron-builder chain (glob/minimatch) — triaged and accepted | 2026-12-18 |
 | skills CLI lifecycle — Codex + Cursor agents | all 9 skills install → list → remove ✓ per agent (land in cross-agent `.agents/skills/`); compatibility matrix updated | 2026-12-18 |
 | Agensi submission pre-check | all 9 summaries ≤300 chars (main listing was 308 → trimmed to 288), tags ≤10, use cases ≤8; all 9 zips 6–8 files / ≤26 KB (limits 100 / 5 MB); appendix with copy for skills 2–9 added — still NOT submitted | 2026-12-18 |
+| Push + PR | branch pushed, **PR #194** raised against main (merged origin/main first — unshallow fix for unrelated-histories false alarm); all locally-runnable CI steps green on merged tree (1,965 tests) | 2026-12-18 |
 | `npx skills add vsv2014/MockMate --skill mockmate-design-rehearsal` | clones repo, discovers skills layout, fails `SKILLS_NO_VALID_SKILLS` **only because skills/ not on remote yet** | 2026-12-18 |
 | Not run here | doctor's electron-binary bootstrap (sandbox blocks release-assets.githubusercontent.com), physical-device tests, live marketplace imports | pending |
 
