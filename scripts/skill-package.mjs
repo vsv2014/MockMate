@@ -8,7 +8,7 @@
 //   node scripts/skill-package.mjs validate [skill-dir]
 //   node scripts/skill-package.mjs build [skill-dir]
 //   node scripts/skill-package.mjs package [skill-dir] [out-dir]
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, mkdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync, rmSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -69,11 +69,12 @@ function unquote(value) {
   return value
 }
 
-function listFiles(dir, base = dir) {
+function listFiles(dir, base = dir, symlinks = []) {
   const out = []
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = join(dir, entry.name)
-    if (entry.isDirectory()) out.push(...listFiles(full, base))
+    if (entry.isSymbolicLink()) symlinks.push(relative(base, full).split(sep).join('/'))
+    else if (entry.isDirectory()) out.push(...listFiles(full, base, symlinks))
     else if (entry.isFile()) out.push(relative(base, full).split(sep).join('/'))
   }
   return out.sort()
@@ -84,13 +85,13 @@ export function validateSkill(skillDir) {
   const dir = resolve(skillDir)
   const dirName = basename(dir)
   const skillMdPath = join(dir, 'SKILL.md')
-  if (!existsSync(skillMdPath)) return { errors: ['Missing SKILL.md'], name: null, version: null, files: [] }
+  if (!existsSync(skillMdPath)) return { errors: ['Missing SKILL.md'], name: null, version: null, license: null, files: [] }
   const content = readFileSync(skillMdPath, 'utf8')
   let data, body
   try {
     ;({ data, body } = parseFrontmatter(content))
   } catch (e) {
-    return { errors: [e.message], name: null, version: null, files: [] }
+    return { errors: [e.message], name: null, version: null, license: null, files: [] }
   }
 
   const name = data.name
@@ -104,6 +105,9 @@ export function validateSkill(skillDir) {
     errors.push('description must be 1-1024 characters.')
   }
   if (!data.license || typeof data.license !== 'string') errors.push('license is required (explicit license).')
+  else if (data.license !== 'MIT') {
+    errors.push(`license must be "MIT" (declared "${data.license}"); the skill LICENSE file and repository core are MIT.`)
+  }
   if (data.compatibility !== undefined && (typeof data.compatibility !== 'string' || data.compatibility.length > 500)) {
     errors.push('compatibility must be 1-500 characters when present.')
   }
@@ -126,8 +130,11 @@ export function validateSkill(skillDir) {
     if (!existsSync(join(dir, rel))) errors.push(`Referenced file missing: ${rel}`)
   }
 
-  // No network, background processes, or telemetry in skill content.
-  const files = listFiles(dir)
+  // No symlinks: they are unsupported in skill packages and can leak
+  // arbitrary filesystem content when zipped.
+  const symlinks = []
+  const files = listFiles(dir, dir, symlinks)
+  for (const rel of symlinks) errors.push(`Unsupported symlink: ${rel} (skills must contain regular files only).`)
   for (const rel of files) {
     if (!/\.(md|txt|json|mjs|js|py|sh)$/.test(rel)) continue
     const text = readFileSync(join(dir, rel), 'utf8')
@@ -142,7 +149,7 @@ export function validateSkill(skillDir) {
     errors.push('LICENSE must be the MIT license text.')
   }
 
-  return { errors, name, version, files }
+  return { errors, name, version, license: data.license || null, files }
 }
 
 function crc32(buf) {
@@ -216,7 +223,7 @@ export function buildSkill(skillDir) {
   const result = validateSkill(dir)
   if (result.errors.length) throw new Error(`Skill validation failed:\n- ${result.errors.join('\n- ')}`)
   const entries = result.files.map(rel => ({ name: rel, data: readFileSync(join(dir, rel)) }))
-  return { name: result.name, version: result.version, files: result.files, entries, zip: createZip(entries) }
+  return { name: result.name, version: result.version, license: result.license, files: result.files, entries, zip: createZip(entries) }
 }
 
 export function packageSkill(skillDir, outDir = DEFAULT_DIST_DIR) {
@@ -224,12 +231,18 @@ export function packageSkill(skillDir, outDir = DEFAULT_DIST_DIR) {
   mkdirSync(outDir, { recursive: true })
   const zipName = `${built.name}-${built.version}.zip`
   const zipPath = join(outDir, zipName)
+  // Remove stale artifacts from prior versions of this skill so version
+  // bumps never leave outdated zips or checksum lines behind.
+  const stalePattern = new RegExp(`^${built.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-\\d+\\.\\d+\\.\\d+\\.zip$`)
+  for (const f of readdirSync(outDir)) {
+    if (f !== zipName && stalePattern.test(f)) rmSync(join(outDir, f))
+  }
   writeFileSync(zipPath, built.zip)
   const fileHashes = built.entries.map(e => ({ path: e.name, sha256: sha256(e.data), bytes: e.data.length }))
   const entry = {
     name: built.name,
     version: built.version,
-    license: 'MIT',
+    license: built.license,
     source: `skills/${built.name}`,
     artifact: zipName,
     artifactSha256: sha256(built.zip),
@@ -254,6 +267,9 @@ export function packageSkill(skillDir, outDir = DEFAULT_DIST_DIR) {
       const m = line.match(/^([a-f0-9]{64})\s+(\S+)$/)
       if (m) lines.set(m[2], m[1])
     }
+  }
+  for (const key of [...lines.keys()]) {
+    if (key !== zipName && stalePattern.test(key)) lines.delete(key)
   }
   lines.set(zipName, entry.artifactSha256)
   const sorted = [...lines.entries()].sort(([a], [b]) => a.localeCompare(b))

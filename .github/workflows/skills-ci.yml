@@ -62,3 +62,39 @@ jobs:
           }
           console.log('manifest covers', keys.length, 'skills');
           "
+
+  # Executes the real skills CLI against the built packages — an agent-
+  # tooling smoke test (install -> verify SKILL.md -> remove). This is the
+  # automated execution test; live LLM agent runs remain manual evidence.
+  install-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.21.0
+      - name: Install every skill via the skills CLI into a clean directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          cd "$work"
+          count=0
+          for dir in "$GITHUB_WORKSPACE"/skills/*/; do
+            name="$(basename "$dir")"
+            [ "$name" = "dist" ] && continue
+            npx -y skills add "$dir" --agent claude-code -y >/dev/null
+            test -f "$work/.claude/skills/$name/SKILL.md"
+            count=$((count + 1))
+          done
+          echo "installed and verified $count skills"
+          test "$count" -ge 9
+          npx -y skills list --agent claude-code | tee list.txt
+          for dir in "$GITHUB_WORKSPACE"/skills/*/; do
+            name="$(basename "$dir")"
+            [ "$name" = "dist" ] && continue
+            npx -y skills remove "$name" -y --agent claude-code >/dev/null
+          done
+          test ! -d "$work/.claude/skills" || test -z "$(ls -A "$work/.claude/skills")"
+          echo "cleanup verified"

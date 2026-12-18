@@ -1,6 +1,6 @@
 ---
 name: mockmate-role-interview-kit
-description: Build a role-specific interview preparation kit from a job description and resume — themed question bank with scoring anchors, honest resume-to-JD gap analysis, and a prioritized prep plan. Use when preparing for a specific role or company loop, tailoring preparation to a job posting, or mapping resume evidence to likely interview questions. Works in any agent without MockMate Desktop.
+description: Build a role-specific interview preparation kit from a job description and resume — themed question bank with scoring anchors, honest resume-to-JD gap analysis, and a prioritized prep plan. Use when preparing for a specific role or company loop, tailoring preparation to a job posting, or mapping resume evidence to likely interview questions. Runs in Agent Skills-compatible agents (verified on Claude Code, Codex, Cursor) without MockMate Desktop.
 license: MIT
 compatibility: Works in any Agent Skills-compatible agent (Claude Code, Codex, Cursor, and others). No MockMate Desktop, account, or network access required. Uses only the host agent's own model.
 metadata:

@@ -1,7 +1,7 @@
 // Tests for the Agent Skills packaging pipeline (scripts/skill-package.mjs).
 // Red-before-green: these tests were written before the implementation existed.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, symlinkSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { validateSkill, buildSkill, packageSkill, parseFrontmatter } from './skill-package.mjs'
@@ -139,5 +139,137 @@ describe('buildSkill / packageSkill', () => {
     const built = buildSkill(dir)
     expect(built.files).toContain('SKILL.md')
     expect(built.files).toContain('references/rubric.md')
+  })
+})
+
+describe('symlink rejection (review finding: packaging must not permit unsupported symlinks)', () => {
+  it('rejects a skill containing a symlink', () => {
+    const dir = join(root, 'mockmate-design-rehearsal')
+    makeSkill(dir)
+    symlinkSync(join(dir, 'LICENSE'), join(dir, 'LICENSE.link'))
+    const result = validateSkill(dir)
+    expect(result.errors.join(' ')).toMatch(/symlink/i)
+    expect(() => buildSkill(dir)).toThrow(/symlink/i)
+  })
+})
+
+describe('license consistency (review finding: declared skill licensing vs manifests)', () => {
+  it('rejects a frontmatter license other than MIT (LICENSE file and repo are MIT)', () => {
+    const dir = join(root, 'mockmate-design-rehearsal')
+    makeSkill(dir, { skillMd: VALID_SKILL_MD.replace('license: MIT', 'license: Apache-2.0') })
+    expect(validateSkill(dir).errors.join(' ')).toMatch(/license/i)
+  })
+  it('records the frontmatter license in the generated manifest entry', () => {
+    const dir = join(root, 'mockmate-design-rehearsal')
+    makeSkill(dir)
+    const out = join(root, 'dist')
+    const { manifest } = packageSkill(dir, out)
+    expect(manifest.license).toBe('MIT')
+    const aggregate = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'))
+    expect(aggregate.skills['mockmate-design-rehearsal'].license).toBe('MIT')
+  })
+})
+
+describe('stale artifacts after version changes (review finding)', () => {
+  it('replaces the old-version zip, checksum line, and manifest entry on bump', () => {
+    const dir = join(root, 'mockmate-design-rehearsal')
+    makeSkill(dir)
+    const out = join(root, 'dist')
+    packageSkill(dir, out)
+    expect(existsSync(join(out, 'mockmate-design-rehearsal-1.0.0.zip'))).toBe(true)
+    // Bump the skill version and repackage.
+    writeFileSync(join(dir, 'SKILL.md'), VALID_SKILL_MD.replace('version: "1.0.0"', 'version: "1.0.1"'))
+    packageSkill(dir, out)
+    expect(existsSync(join(out, 'mockmate-design-rehearsal-1.0.0.zip'))).toBe(false)
+    expect(existsSync(join(out, 'mockmate-design-rehearsal-1.0.1.zip'))).toBe(true)
+    const sums = readFileSync(join(out, 'SHA256SUMS.txt'), 'utf8').trim().split('\n')
+    const skillLines = sums.filter(l => l.includes('mockmate-design-rehearsal'))
+    expect(skillLines).toHaveLength(1)
+    expect(skillLines[0]).toMatch(/mockmate-design-rehearsal-1\.0\.1\.zip$/)
+    const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'))
+    expect(manifest.skills['mockmate-design-rehearsal'].version).toBe('1.0.1')
+    expect(manifest.skills['mockmate-design-rehearsal'].artifact).toBe('mockmate-design-rehearsal-1.0.1.zip')
+  })
+})
+
+describe('marketplace manifests (review findings: Claude ownership metadata, Cursor plugin config)', () => {
+  const repoRoot = new URL('..', import.meta.url).pathname
+  const readJson = rel => JSON.parse(readFileSync(join(repoRoot, rel), 'utf8'))
+
+  it('Claude marketplace declares required name, owner, and plugins with resolvable sources', () => {
+    const m = readJson('.claude-plugin/marketplace.json')
+    expect(m.name).toMatch(/^[a-z0-9][a-z0-9._-]*$/)
+    expect(m.owner).toBeTypeOf('object')
+    expect(m.owner.name).toBeTruthy()
+    expect(typeof m.owner.name).toBe('string')
+    expect(Array.isArray(m.plugins)).toBe(true)
+    expect(m.plugins.length).toBeGreaterThan(0)
+    for (const p of m.plugins) {
+      expect(p.name).toMatch(/^[a-z0-9][a-z0-9._-]*$/)
+      expect(typeof p.source).toBe('string')
+      expect(p.source.startsWith('./')).toBe(true)
+      // Claude Code resolves a plugin's manifest at <source>/.claude-plugin/plugin.json
+      expect(existsSync(join(repoRoot, p.source, '.claude-plugin', 'plugin.json'))).toBe(true)
+    }
+  })
+  it('Claude plugin.json has name, version, description, author.name, license', () => {
+    const p = readJson('.claude-plugin/plugin.json')
+    expect(p.name).toBeTruthy()
+    expect(p.version).toMatch(/^\d+\.\d+\.\d+$/)
+    expect(p.description).toBeTruthy()
+    expect(p.author?.name).toBeTruthy()
+    expect(p.license).toBe('MIT')
+  })
+  it('Cursor marketplace declares owner and plugin entries with resolvable sources', () => {
+    const m = readJson('.cursor-plugin/marketplace.json')
+    expect(m.name).toBeTruthy()
+    expect(m.owner?.name).toBeTruthy()
+    expect(m.owner?.url).toMatch(/^https:\/\//)
+    expect(Array.isArray(m.plugins)).toBe(true)
+    expect(m.plugins.length).toBeGreaterThan(0)
+    for (const p of m.plugins) {
+      expect(p.name).toBeTruthy()
+      expect(typeof p.source).toBe('string')
+      // Cursor resolves a plugin's manifest at <source>/.cursor-plugin/plugin.json
+      expect(existsSync(join(repoRoot, p.source, '.cursor-plugin', 'plugin.json'))).toBe(true)
+    }
+  })
+  it('Cursor plugin.json declares skills directory that exists and contains SKILL.md files', () => {
+    const p = readJson('.cursor-plugin/plugin.json')
+    expect(p.name).toBeTruthy()
+    expect(p.version).toMatch(/^\d+\.\d+\.\d+$/)
+    expect(p.license).toBe('MIT')
+    const skillsDir = join(repoRoot, p.skills)
+    expect(existsSync(skillsDir)).toBe(true)
+    const skillDirs = readdirSync(skillsDir, { withFileTypes: true })
+      .filter(e => e.isDirectory() && e.name !== 'dist')
+    expect(skillDirs.length).toBeGreaterThanOrEqual(9)
+    for (const d of skillDirs) expect(existsSync(join(skillsDir, d.name, 'SKILL.md'))).toBe(true)
+  })
+  it('root plugin.json conforms to the Agent Plugins open standard (portable plugin format)', () => {
+    const p = readJson('plugin.json')
+    expect(p.$schema).toBe('https://agent-plugins.org/schemas/1.0.0/plugin.schema.json')
+    expect(p.name).toMatch(/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/)
+    expect(p.version).toMatch(/^\d+\.\d+\.\d+$/)
+    expect(p.description).toBeTruthy()
+    expect(p.author?.name).toBeTruthy()
+    expect(p.license).toBe('MIT')
+    // Portable skills live at skills/<name>/SKILL.md, discovered by the standard.
+    const dirs = readdirSync(join(repoRoot, 'skills'), { withFileTypes: true })
+      .filter(e => e.isDirectory() && e.name !== 'dist')
+    expect(dirs.length).toBeGreaterThanOrEqual(9)
+  })
+  it('skills.sh.json groupings reference existing skill directories', () => {
+    const s = readJson('skills.sh.json')
+    expect(Array.isArray(s.groupings)).toBe(true)
+    const seen = new Set()
+    for (const g of s.groupings) {
+      for (const id of g.skills) {
+        expect(existsSync(join(repoRoot, 'skills', id, 'SKILL.md'))).toBe(true)
+        expect(seen.has(id)).toBe(false)
+        seen.add(id)
+      }
+    }
+    expect(seen.size).toBeGreaterThanOrEqual(9)
   })
 })

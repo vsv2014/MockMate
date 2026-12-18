@@ -1,5 +1,9 @@
 {
   "name": "mockmate",
+  "owner": {
+    "name": "MockMate",
+    "url": "https://github.com/vsv2014/MockMate"
+  },
   "description": "MockMate public Agent Skills for professional interview rehearsal and preparation (MIT-licensed public core)",
   "plugins": [
     {

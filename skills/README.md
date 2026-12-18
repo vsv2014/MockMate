@@ -22,44 +22,83 @@ Spec: [agentskills.io/specification](https://agentskills.io/specification)
 
 ## Install
 
+### Agent-specific commands
+
 ```bash
-# Project (current workspace)
-npx skills add vsv2014/MockMate --skill mockmate-design-rehearsal
-npx skills add vsv2014/MockMate --skill mockmate-hld-rehearsal
-npx skills add vsv2014/MockMate --skill mockmate-role-interview-kit
-npx skills add vsv2014/MockMate --skill mockmate-coding-practice
-npx skills add vsv2014/MockMate --skill mockmate-arch-critique
-npx skills add vsv2014/MockMate --skill mockmate-behavioral-rehearsal
-npx skills add vsv2014/MockMate --skill mockmate-resume-gap
-npx skills add vsv2014/MockMate --skill mockmate-tech-communication
-npx skills add vsv2014/MockMate --skill mockmate-professional-readiness
-
-# User-wide (global)
-npx skills add vsv2014/MockMate --skill mockmate-design-rehearsal -g
-
-# Specific agent (e.g. Claude Code)
+# Claude Code (project)                     # Codex
 npx skills add vsv2014/MockMate --skill mockmate-design-rehearsal -a claude-code
+                                            npx skills add vsv2014/MockMate --skill mockmate-design-rehearsal -a codex
 
-# All MockMate skills at once
+# Cursor                                    # OpenCode / Gemini CLI / others
+npx skills add vsv2014/MockMate --skill mockmate-design-rehearsal -a cursor
+                                            npx skills add vsv2014/MockMate --skill mockmate-design-rehearsal -a opencode
+```
+
+Omit `-a` to use the CLI's detected default. List every skill name with
+`npx skills add vsv2014/MockMate --list`. Other options:
+
+```bash
+-g        # user-wide (global) install
+-p        # project-only install
+```
+
+### All nine skills at once
+
+```bash
 npx skills add vsv2014/MockMate
 ```
 
-> **Status note:** the GitHub-sourced command above is verified for CLI
-> syntax, repository cloning, and skill discovery. It succeeds end-to-end
-> once this `skills/` directory is pushed to the repository's default branch.
-> Until then, install from a local checkout:
->
-> ```bash
-> npx skills add /path/to/MockMate/skills/mockmate-design-rehearsal
-> ```
+### Status note (GitHub route)
 
-Update: `npx skills update mockmate-design-rehearsal`
-Uninstall: `npx skills remove mockmate-design-rehearsal`
-List: `npx skills list`
+The GitHub-sourced command is verified for CLI syntax, repository cloning,
+and skill discovery. It succeeds end-to-end once `skills/` is on the
+repository's default branch (track PR #194). Until then, install from a
+local checkout:
 
-Manual install (no CLI): copy the skill directory into your agent's skills
-location — `~/.claude/skills/`, `~/.codex/skills/`, `.cursor/skills/`, etc.
-See the skill's own [README](mockmate-design-rehearsal/README.md).
+```bash
+npx skills add /path/to/MockMate/skills/mockmate-design-rehearsal
+```
+
+### Version-pinned install (immutable)
+
+Skill releases publish immutable, checksummed assets
+(`skills-v<version>` GitHub Releases — see
+`.github/workflows/skills-release.yml`):
+
+```bash
+# Download a pinned zip, verify, extract into your agent's skills dir
+curl -LO https://github.com/vsv2014/MockMate/releases/download/skills-v1.0.0/mockmate-design-rehearsal-1.0.0.zip
+curl -LO https://github.com/vsv2014/MockMate/releases/download/skills-v1.0.0/SHA256SUMS.txt
+sha256sum -c SHA256SUMS.txt --ignore-missing   # macOS: shasum -a 256 -c
+unzip mockmate-design-rehearsal-1.0.0.zip -d ~/.claude/skills/
+```
+
+Release assets are never overwritten; a version bump publishes a new tag.
+
+### Update / uninstall / list
+
+```bash
+npx skills update mockmate-design-rehearsal    # update one skill
+npx skills remove mockmate-design-rehearsal    # uninstall one skill
+npx skills list                                # what is installed
+```
+
+### Manual install (no CLI)
+
+Copy the skill directory into your agent's skills location —
+`~/.claude/skills/`, `~/.codex/skills/`, `.cursor/skills/`,
+`.agents/skills/`, etc. See the skill's own
+[README](mockmate-design-rehearsal/README.md).
+
+### Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `[SKILLS_NO_VALID_SKILLS]` on `vsv2014/MockMate` | `skills/` not yet on the default branch | Use the local-checkout command above, or wait for PR #194 to merge |
+| Zip source rejected by the CLI | The CLI installs from directories/GitHub/skills.sh URLs, not zips | Extract the release zip and add the directory, or use the GitHub route |
+| Skill installs but never activates | Agent does not read that skills location | Pass `-a <agent>` explicitly; check the compatibility matrix in docs/SKILLS_ECOSYSTEM.md |
+| `npx skills` asks to select an agent | No detected agent config | Add `-a claude-code` (or your agent) |
+| Corporate proxy blocks npm | `npx` cannot fetch the CLI | Install the CLI once (`npm i -g skills`) behind the proxy, then run `skills add …` |
 
 ## Packaging pipeline
 
@@ -85,6 +124,39 @@ commercial skill packages live outside this repository — see
 [docs/PUBLIC_CORE_COMMERCIAL_BOUNDARY.md](../docs/PUBLIC_CORE_COMMERCIAL_BOUNDARY.md).
 The packaging pipeline refuses non-MIT licenses and network-capable skill
 content; `npm run verify:public-boundary` enforces repository-level rules.
+
+## Evidence & limits (what is and is not verified)
+
+**Verified automatically on every PR** (`.github/workflows/skills-ci.yml`):
+
+- Spec validation: frontmatter, reference resolution, MIT license
+  consistency, and a static network/telemetry pattern scan — this scan is
+  the evidence behind the "no network requests" claim (static analysis of
+  skill content, not runtime tracing).
+- Deterministic packaging (double-build diff), aggregate manifest
+  coverage, and a credential-pattern scan of release assets.
+- **Agent-tooling execution:** the real `skills` CLI installs every skill
+  into a clean directory, verifies `SKILL.md`, lists, and removes it
+  (`install-smoke` job).
+- Marketplace manifest structure tests: Claude Code ownership metadata,
+  Cursor plugin configuration, skills.sh groupings, and the Agent Plugins
+  root manifest.
+
+**Verified manually (dated 2026-12-18):** install → list → remove with
+`--audit` on Claude Code, Codex, and Cursor from local checkouts.
+
+**Not verified (stated honestly):**
+
+- Live LLM agent runs of skill content are manual evidence, not automated
+  tests.
+- "Prompt-injection handling" in skills is a documented instruction for
+  the agent, **not a tested security guarantee** — no adversarial
+  injection evaluation has been run.
+- OS coverage: Linux sandbox only; no physical Windows/macOS device runs
+  for skills (skills are platform-independent markdown, but this is not
+  device-tested evidence).
+- Compatibility with agents beyond those listed above follows the shared
+  Agent Skills standard; it is not individually tested.
 
 ## Roadmap
 
