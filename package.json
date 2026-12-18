@@ -42,6 +42,8 @@
     "verify:express5": "node scripts/verify-express5.mjs",
     "verify:composio-sdk": "node scripts/verify-composio-sdk.mjs",
     "verify:public-boundary": "node scripts/verify-public-boundary.mjs",
+    "skill:validate": "node scripts/skill-package.mjs validate",
+    "skill:package": "node scripts/skill-package.mjs package",
     "provenance:sbom": "node scripts/generate-provenance.mjs"
   },
   "build": {
