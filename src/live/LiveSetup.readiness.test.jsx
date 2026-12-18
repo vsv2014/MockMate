@@ -148,15 +148,16 @@ describe('Live setup readiness', () => {
     vi.mocked(apiFetch).mockImplementation(path => {
       if (path === '/api/providers') return Promise.resolve(providerResponse(true, [{ id: 'openai' }]))
       if (path === '/api/embed') return Promise.reject(new Error('offline embedding fixture'))
+      if (path === '/api/public-job-description') return Promise.resolve({ ok: true, status: 200, json: async () => ({
+        provider: 'publicjob', title: 'Platform Engineer — Acme',
+        sourceId: 'https://boards.greenhouse.io/acme/jobs/4711',
+        text: 'Canonical URL: https://boards.greenhouse.io/acme/jobs/4711\nBuild reliable systems.',
+        connectedAccountId: null, accountLabel: '', revision: 'rev-1', selectedByUser: true,
+      }) })
       return Promise.resolve({ ok: false })
     })
-    const fetchImpl = vi.fn(async () => ({ ok: true, json: async () => ({
-      name: 'Acme',
-      jobs: [{ id: 4711, title: 'Platform Engineer', updated_at: 'rev-1',
-        location: { name: 'Hyderabad' }, content: '<p>Build reliable systems.</p>' }],
-    }) }))
     const { input, preview } = await previewJobDescription(
-      'https://boards.greenhouse.io/acme/jobs/4711', { kitId: 'kit-a', fetchImpl },
+      'https://boards.greenhouse.io/acme/jobs/4711', { kitId: 'kit-a' },
     )
     const { record } = await approveSelectedSource(preview, input, { approved: true })
     expect(getKitSelectedDocIds('kit-a')).toEqual([])

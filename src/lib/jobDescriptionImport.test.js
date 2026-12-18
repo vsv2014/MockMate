@@ -6,6 +6,9 @@ import {
 } from './connectedSources.js'
 import { previewJobDescription } from './jobDescriptionImport.js'
 
+const { apiFetchMock } = vi.hoisted(() => ({ apiFetchMock: vi.fn() }))
+vi.mock('./apiClient', () => ({ apiFetch: (...args) => apiFetchMock(...args) }))
+
 const local = new Map()
 const session = new Map()
 const storage = map => ({
@@ -24,6 +27,7 @@ const posting = overrides => ({
 })
 
 beforeEach(() => {
+  apiFetchMock.mockReset()
   local.clear(); session.clear(); session.set('mm-active-account-scope', 'alice')
   vi.stubGlobal('localStorage', storage(local))
   vi.stubGlobal('sessionStorage', storage(session))
@@ -88,34 +92,67 @@ describe('reviewed public JD import', () => {
     expect(listApprovedImports()).toHaveLength(2)
   })
 
-  it('fetches and previews outside Live without saving or making an AI request', async () => {
-    const fetchImpl = vi.fn(async () => ({ ok: true, json: async () => ({ name: 'Acme', jobs: [{
-      id: 4711, title: 'Platform Engineer', updated_at: 'rev-1',
-      location: { name: 'Hyderabad' }, content: '<p>Build reliable systems.</p>',
-    }] }) }))
+  it('fetches through the API outside Live without saving or making an AI request', async () => {
+    const url = 'https://boards.greenhouse.io/acme/jobs/4711'
+    apiFetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => posting({ kitId: null }) })
     const before = listKitDocs('kit-a')
-    const { input, preview } = await previewJobDescription(
-      'https://boards.greenhouse.io/acme/jobs/4711', { kitId: 'kit-a', fetchImpl },
-    )
-    expect(fetchImpl).toHaveBeenCalledOnce()
+    const { input, preview } = await previewJobDescription(url, { kitId: 'kit-a' })
+    expect(apiFetchMock).toHaveBeenCalledWith('/api/public-job-description', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ url }),
+    }))
     expect(input).toMatchObject({ provider: 'publicjob', kitId: 'kit-a', selectedByUser: true })
     expect(preview).toMatchObject({ accountScope: 'alice', sourceId: input.sourceId, selectedByUser: true })
     expect(listKitDocs('kit-a')).toEqual(before)
   })
 
+  it('surfaces API errors without saving a preview', async () => {
+    apiFetchMock.mockResolvedValue({ ok: false, status: 410, json: async () => ({
+      error: 'This posting is no longer available.', code: 'posting_unavailable',
+    }) })
+    await expect(previewJobDescription('https://boards.greenhouse.io/acme/jobs/4711', { kitId: 'kit-a' }))
+      .rejects.toMatchObject({ status: 410, code: 'posting_unavailable' })
+    expect(listKitDocs('kit-a')).toEqual([])
+  })
+
   it('does not commit a preview if the account changes during the public fetch', async () => {
     let release
     const waiting = new Promise(resolve => { release = resolve })
-    const fetchImpl = vi.fn(async () => {
+    apiFetchMock.mockImplementation(async () => {
       await waiting
-      return { ok: true, json: async () => ({ name: 'Acme', jobs: [{
-        id: 4711, title: 'Platform Engineer', content: '<p>Build reliable systems.</p>',
-      }] }) }
+      return { ok: true, status: 200, json: async () => posting({ kitId: null }) }
     })
-    const pending = previewJobDescription('https://boards.greenhouse.io/acme/jobs/4711', { kitId: 'kit-a', fetchImpl })
+    const pending = previewJobDescription('https://boards.greenhouse.io/acme/jobs/4711', { kitId: 'kit-a' })
     session.set('mm-active-account-scope', 'bob')
     release()
     await expect(pending).rejects.toThrow(/Account changed/)
     expect(listKitDocs('kit-a')).toEqual([])
+  })
+
+  it('defers an approved save if the approval is invalidated during hash verification', async () => {
+    const input = posting()
+    const preview = await previewSelectedSource(input)
+    let reached, release
+    const digestStarted = new Promise(resolve => { reached = resolve })
+    const digestWaiting = new Promise(resolve => { release = resolve })
+    vi.stubGlobal('crypto', { subtle: {
+      async digest(algorithm, bytes) {
+        if (new TextDecoder().decode(bytes) === input.text) {
+          reached()
+          await digestWaiting
+        }
+        return webcrypto.subtle.digest(algorithm, bytes)
+      },
+    } })
+    let canCommit = true
+    const pending = approveSelectedSource(preview, input, {
+      approved: true, canCommit: () => canCommit,
+    })
+    await digestStarted
+    canCommit = false
+    release()
+
+    await expect(pending).resolves.toMatchObject({ deferred: true })
+    expect(listKitDocs('kit-a')).toEqual([])
+    expect(listApprovedImports()).toEqual([])
   })
 })
