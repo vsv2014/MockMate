@@ -3,6 +3,7 @@ export const OPENROUTER_FREE_ROUTE = 'openrouter::openrouter/free'
 // Provider-specific lifecycle exclusions override discovery, including id-only records.
 // Deprecated is not the same as retired: exclude from new automatic selections.
 export const MODEL_LIFECYCLE = {
+  openai: Object.fromEntries(["gpt-5","gpt-5-2025-08-07","gpt-5-mini","gpt-5-mini-2025-08-07","gpt-5-nano","gpt-5-nano-2025-08-07","gpt-5-pro","gpt-5-pro-2025-10-06","o3","o3-2025-04-16","o3-pro","o3-pro-2025-06-10"].map(id => [id, { status: 'retired', retirementAt: '2026-12-11', announcedAt: '2026-06-11', source: 'https://developers.openai.com/api/docs/deprecations' }])),
   openrouter: {
     'z-ai/glm-4.5': { status: 'deprecated', retirementAt: '2026-12-31', verifiedAt: '2026-12-18', source: 'https://openrouter.ai/z-ai/glm-4.5' },
   },
@@ -42,7 +43,9 @@ const CLAUDE_PREVIOUS = { sonnet: 'claude-sonnet-5', haiku: 'claude-haiku-4-5-20
 
 export function configuredModel(alias, env = {}) {
   const record = MODEL_CATALOG[alias]
-  return record?.envOverrides.map(name => env[name]).find(Boolean) || record?.defaultModel
+  if (!record) return undefined
+  const family = record.envKey === 'ANTHROPIC_API_KEY' ? 'claude_sonnet' : record.envKey.replace('_API_KEY', '').toLowerCase()
+  return record.envOverrides.map(name => env[name]).find(id => typeof id === 'string' && id.trim() && !isExcludedModel(family, id.trim()))?.trim() || record.defaultModel
 }
 
 export const MODEL_PRIORITIES = {
