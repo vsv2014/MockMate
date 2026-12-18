@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import express from 'express'
+import { createTestServer } from '../test-utils/createTestServer.js'
 
 const { companionMock } = vi.hoisted(() => ({
   companionMock: {
@@ -26,18 +26,7 @@ const ownerA = '64f000000000000000000001'
 const ownerB = '64f000000000000000000002'
 const companionId = '64f000000000000000000010'
 
-async function withServer(fn) {
-  const app = express()
-  app.use(express.json())
-  app.use('/companion', router)
-  const server = await new Promise((resolve, reject) => {
-    const instance = app.listen(0, '127.0.0.1')
-    instance.once('error', reject)
-    instance.on('listening', () => resolve(instance))
-  })
-  try { return await fn(`http://127.0.0.1:${server.address().port}`) }
-  finally { await new Promise(resolve => server.close(resolve)) }
-}
+const withServer = createTestServer('/companion', router)
 
 const post = (base, path, body = {}, userId = ownerA) => fetch(`${base}/companion${path}`, {
   method: 'POST',

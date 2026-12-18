@@ -29,9 +29,21 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
       - uses: actions/setup-node@v6
         with:
           node-version: 24.21.0
+      - name: Assert exact head and fetch duplication base
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          base="${GITHUB_BASE_REF:-main}"
+          git fetch --no-tags origin "+refs/heads/${base}:refs/remotes/origin/${base}"
       - run: npm run verify:platform
       - run: npm run verify:public-boundary
       - run: npm run verify:react19
@@ -41,6 +53,7 @@ jobs:
       - run: npm run verify:express5
       - run: npm ci
       - run: npm run verify:architecture
+      - run: npm run verify:duplication
       - name: Generate dependency SBOM and source-input record
         run: npm run provenance:sbom
         env:
@@ -122,9 +135,21 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
       - uses: actions/setup-node@v6
         with:
           node-version: 24.21.0
+      - name: Assert exact head and fetch duplication base
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          base="${GITHUB_BASE_REF:-main}"
+          git fetch --no-tags origin "+refs/heads/${base}:refs/remotes/origin/${base}"
       - run: npm run verify:platform
       - run: npm run verify:public-boundary
       - run: npm run verify:react19
@@ -134,6 +159,7 @@ jobs:
       - run: npm run verify:express5
       - run: npm ci
       - run: npm run verify:architecture
+      - run: npm run verify:duplication
       - name: Verify installed Windows FFmpeg version, codecs, license sidecar and digest
         run: node scripts/verify-recording-ffmpeg.mjs
       - run: npm --prefix backend ci

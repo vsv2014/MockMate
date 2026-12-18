@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import express from 'express'
+import { createTestServer } from '../test-utils/createTestServer.js'
 
 const { storeMock, executeTranscriptionMock } = vi.hoisted(() => ({
   storeMock: {
@@ -61,17 +61,7 @@ function wav(seconds, byteRate = 16000) {
   return out
 }
 
-async function withServer(fn) {
-  const app = express()
-  app.use('/transcribe', router)
-  const server = await new Promise((resolve, reject) => {
-    const s = app.listen(0, '127.0.0.1')
-    s.once('error', reject)
-    s.on('listening', () => resolve(s))
-  })
-  try { return await fn(`http://127.0.0.1:${server.address().port}`) }
-  finally { await new Promise(resolve => server.close(resolve)) }
-}
+const withServer = createTestServer('/transcribe', router, { json: false })
 
 async function postAudio(base, buffer, type = 'audio/mp4', name = 'clip.m4a') {
   const form = new FormData()

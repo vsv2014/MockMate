@@ -6,7 +6,7 @@
 // Round-6 fix: exercises a REAL ephemeral HTTP server instead of fabricated
 // request objects (which broke Node HTTP teardown in CI).
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import express from 'express'
+import { createTestServer } from '../test-utils/createTestServer.js'
 
 const users = new Map()
 const storeMock = {
@@ -30,21 +30,7 @@ vi.mock('../mailer.js', () => ({
 }))
 import authRoutes from './auth.js'
 
-async function withServer(fn) {
-  const app = express()
-  app.use(express.json())
-  app.use('/auth', authRoutes)
-  const server = await new Promise((resolve, reject) => {
-    const s = app.listen(0, '127.0.0.1')
-    s.once('error', reject)
-    s.on('listening', () => resolve(s))
-  })
-  try {
-    return await fn(`http://127.0.0.1:${server.address().port}`)
-  } finally {
-    await new Promise(resolve => server.close(resolve))
-  }
-}
+const withServer = createTestServer('/auth', authRoutes)
 
 const postSignup = (base, body) => fetch(`${base}/auth/signup`, {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),

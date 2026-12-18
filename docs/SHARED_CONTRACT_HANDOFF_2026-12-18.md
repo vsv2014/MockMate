@@ -6,7 +6,7 @@
 
 ## Decision
 
-Keep one runtime-neutral owner for rules that previously had desktop, hosted-backend, and mobile copies. Platform modules remain compatibility adapters: they preserve their existing exports, payload/result shapes, storage locations, and UI behavior while delegating the canonical rule to `shared/`. Do not create a second constants file in a consumer to make an import easier.
+Keep one runtime-neutral owner for rules that previously had desktop, hosted-backend, and mobile copies. Platform modules remain compatibility adapters: they preserve their existing exports, payload/result shapes, storage locations, and UI behavior while delegating the canonical rule to `shared/`. Do not create a second constants file in a consumer to make an import easier. See the [ownership map](architecture/OWNERSHIP_MAP.md), [feature matrix](architecture/FEATURE_MATRIX.md), and [duplication ledger](architecture/DUPLICATION_LEDGER.md) for the follow-up governance and scanning rules.
 
 The shared runtime boundary is deliberately small. Renderer, native-application, and shared modules must not import Node builtins or privileged `backend/`, `api/_lib/`, or Electron implementation modules. Trusted Node composition roots and operator workflows may retain those imports only through the owned exceptions in `scripts/architecture-boundaries.config.json`; every exception has an owner and a removal criterion, and stale exceptions fail the gate.
 
@@ -35,7 +35,7 @@ Declarations are part of each contract change. Focused tests must cover both the
 
 `mobile/metro.config.js` explicitly adds the repository root to `watchFolders` and resolves modules from mobile `node_modules` before root `node_modules`. This is required for relative imports such as `mobile/src/api.ts` → `shared/transport/*`; a source-only typecheck does not prove Metro can bundle them.
 
-`mobile/scripts/verify-module-graph.mjs` follows reachable shared modules for Android and iOS, applies native/platform extension precedence, and rejects self-imports, cycles, Node builtins, and edges outside mobile/shared runtime code. The root `npm run verify:architecture` checks canonical-consumer adoption, duplicate declarations, privileged imports, and owned/stale exceptions. Desktop Linux/Windows and mobile-beta CI are configured to run the root gate; mobile-beta and personal-APK triggers include `shared/**` and the gate/config inputs. Mobile tests and Expo exports remain necessary because the static graph is not a native runtime test.
+`mobile/scripts/verify-module-graph.mjs` follows reachable shared modules for Android and iOS, applies native/platform extension precedence, and rejects self-imports, cycles, Node builtins, and edges outside mobile/shared runtime code. The root `npm run verify:architecture` checks canonical-consumer adoption, duplicated contract declarations, privileged imports, and owned/stale exceptions. `npm run verify:duplication` separately rejects new byte-identical source-file pairs and new cross-file eight-line normalized block pairs against the merge base, with owned/removable allowances and separate approved budgets. Desktop Linux/Windows and mobile-beta verification jobs check out and assert the exact candidate head, fetch the base ref explicitly, and run both gates with full history; mobile-beta triggers include the scanner/config/test-helper inputs, and personal-APK triggers retain the existing shared/mobile build inputs. Mobile tests and Expo exports remain necessary because static graphs are not native runtime tests.
 
 ## Verification and remaining gates
 
@@ -43,6 +43,7 @@ Run the focused contract/consumer tests first, then:
 
 ```sh
 npm run verify:architecture
+npm run verify:duplication -- --base origin/main
 npm test
 npm run build
 npm run doctor

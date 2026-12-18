@@ -11,6 +11,8 @@ MockMate is desktop-first with a private-beta mobile client. GitHub `main` inclu
 - **Vercel API:** serverless AI/API surface sharing logic from `api/_lib/*`.
 - **Mobile:** Expo/React Native private beta using the hosted HTTPS API.
 
+Cross-runtime governance: [ownership map](architecture/OWNERSHIP_MAP.md) · [feature matrix](architecture/FEATURE_MATRIX.md) · [single product core](architecture/SINGLE_PRODUCT_CORE.md) · [centralization procedure](architecture/PLATFORM_CENTRALIZATION.md) · [duplication ledger](architecture/DUPLICATION_LEDGER.md) · [continuation](architecture/CONTINUATION.md).
+
 ```mermaid
 flowchart LR
   subgraph Desktop["Electron desktop"]
@@ -214,7 +216,7 @@ Release validation covers the exact shipping build. Windows and macOS require de
 | Sources, credentials and documents | `src/ConnectedSources.jsx`, `src/lib/connectedSources.js`, `src/lib/connectorSync.js`, `electron/connector-gateway.cjs`, `src/lib/docs.js` | Electron owns connector credentials and approved fetches. The account-scoped renderer owns document persistence and indexing. The local candidate shares delivery between manual and background sync, with acknowledgement after persistence. |
 | Model requests | `server.js`, `api/_lib/apiRoutes.js`, `api/_handler.js`, `api/_lib/routePolicy.js`, `api/_lib/core.js`, `api/_lib/interview.js` | Route policy is shared by Express and serverless adapters. Their request guards and metering remain at the corresponding entry points. |
 | Hosted account and usage | `backend/server.js`, `backend/src/` | Express applies hosted auth, metering and storage rules. Preserve quota reservation, cancellation and settlement together. |
-| Cross-runtime rules and ARCH | `shared/`, `arch/mockmate.abl.json`, `backend/src/arch.js` | Put an existing cross-runtime contract in its common owner. The ARCH runtime evaluates the policy and records metrics. See the [shared-contract handoff](SHARED_CONTRACT_HANDOFF_2026-12-18.md) for canonical owners, compatibility adapters, transport/auth invariants, and graph gates. |
+| Cross-runtime rules and ARCH | `shared/`, `arch/mockmate.abl.json`, `backend/src/arch.js` | Put an existing cross-runtime contract in its common owner. The ARCH runtime evaluates the policy and records metrics. See the [shared-contract handoff](SHARED_CONTRACT_HANDOFF_2026-12-18.md) for compatibility invariants, the [ownership map](architecture/OWNERSHIP_MAP.md) for decision rights, and the [duplication ledger](architecture/DUPLICATION_LEDGER.md) for the separate new-copy budget. |
 | Mobile | `mobile/App.tsx`, `mobile/src/api.ts`, `mobile/src/domain/`, `mobile/metro.config.js` | Expo uses the hosted HTTPS contract and owns its own native state and verification. Metro explicitly watches the repository's runtime-neutral `shared/` contracts; static typechecks do not replace Android/iOS exports. |
 
 Behavior tests sit with their code. `tests/` holds cross-layer fixtures, `scripts/` holds runnable build and packaging checks, and `evals/` holds evaluation harnesses. Desktop CI covers Linux and Windows packaging checks. Mobile's path-filtered CI covers typechecking and domain tests, so an API-only change that affects mobile needs a check of its caller contract. [Desktop CI](../.github/workflows/desktop-ci.yml) · [Mobile CI](../.github/workflows/mobile-beta.yml)

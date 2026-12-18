@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { verifyStalledJsonBodyTimeout } from '../../../scripts/test-utils/stalledJsonBody.js'
 
 const secure = vi.hoisted(() => {
   const values = new Map<string, string>()
@@ -39,43 +40,13 @@ afterEach(() => {
 
 describe('mobile response-lifetime deadlines', () => {
   it('keeps the timeout armed while JSON body consumption is stalled after headers', async () => {
-    vi.useFakeTimers()
     secure.values.set(TOKEN_KEY, 'token-a')
-    const bodyStarted = Promise.withResolvers<void>()
-    let requestSignal: AbortSignal | undefined
-    let rejectBody: ((error: Error) => void) | undefined
-    fetchMock.mockImplementation(async (_url, options: RequestInit) => {
-      requestSignal = options.signal as AbortSignal
-      return {
-        ok: true,
-        status: 200,
-        json: () => {
-          bodyStarted.resolve()
-          return new Promise((_resolve, reject) => {
-            rejectBody = reject
-            requestSignal?.addEventListener('abort', () => {
-              const error = new Error('aborted')
-              error.name = 'AbortError'
-              reject(error)
-            }, { once: true })
-          })
-        },
-      } as Response
-    })
     const { api } = await import('../api')
-    const pending = api.sessions()
-    const rejection = expect(pending).rejects.toMatchObject({
-      name: 'ApiError', status: 0, message: 'MockMate took too long to respond. Try again.',
+    await verifyStalledJsonBodyTimeout({
+      fetchMock,
+      startRequest: () => api.sessions(),
+      message: 'MockMate took too long to respond. Try again.',
     })
-    await bodyStarted.promise
-    try {
-      await vi.advanceTimersByTimeAsync(15_000)
-      expect(requestSignal?.aborted).toBe(true)
-      await rejection
-    } finally {
-      rejectBody?.(Object.assign(new Error('cleanup'), { name: 'AbortError' }))
-      await pending.catch(() => {})
-    }
   })
 })
 

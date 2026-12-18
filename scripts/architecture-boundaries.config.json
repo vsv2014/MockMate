@@ -97,11 +97,15 @@
     },
     {
       "contract": "shared/auth/sessionGeneration.js",
-      "consumers": ["src/auth/api.js", "mobile/src/api.ts"],
+      "consumers": ["src/auth/api.js", "src/lib/sessionGen.js", "mobile/src/api.ts"],
       "forbidden": [
         {
           "file": "src/auth/api.js",
           "patterns": ["let authenticationRevision = 0", "const attempt = ++authenticationRevision"]
+        },
+        {
+          "file": "src/lib/sessionGen.js",
+          "patterns": ["export function createGeneration", "let active = null"]
         }
       ]
     },

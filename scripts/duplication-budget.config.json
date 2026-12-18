@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "blockLines": 8,
+  "scanRoots": [
+    "src/",
+    "shared/",
+    "mobile/src/",
+    "mobile/scripts/",
+    "backend/src/",
+    "electron/",
+    "api/",
+    "scripts/"
+  ],
+  "entries": [
+    "server.js",
+    "server-entry.cjs",
+    "vite.config.js",
+    "mobile/metro.config.js"
+  ],
+  "budget": {
+    "newExactFilePairs": 0,
+    "newBlockPairs": 0,
+    "approvedExactFilePairs": 0,
+    "approvedBlockPairs": 0
+  },
+  "allow": []
+}

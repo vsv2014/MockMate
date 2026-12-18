@@ -19,6 +19,20 @@ describe('shared session generations', () => {
     expect(second.isCurrent()).toBe(false)
   })
 
+  it('invalidates bumped and completed work without aborting finished requests', () => {
+    const lane = createGeneration('turn')
+    const first = lane.bump()
+    const second = lane.bump()
+    expect(lane.isCurrent(first)).toBe(false)
+    expect(lane.isCurrent(second)).toBe(true)
+
+    const completed = lane.start()
+    completed.finish()
+    lane.bump()
+    expect(completed.signal.aborted).toBe(false)
+    expect(completed.isCurrent()).toBe(false)
+  })
+
   it('fences an older sign-in attempt even for the same account', () => {
     const auth = createAuthenticationGeneration()
     const older = auth.start()

@@ -33,6 +33,23 @@ issues, changing third-party systems or credentials, merging, tagging, publishin
 installers, deploying, and marking release gates complete all require explicit user
 authorization for that action or workflow.
 
+## Cross-platform contract record
+
+Every PR that adds, moves, or changes a `shared/` runtime contract, or changes the same behavior in multiple runtimes, must include all ten fields below in its description. Use `N/A` with a reason for a genuinely unaffected platform; do not omit a field. Other PRs must state why the record is not applicable. The copyable form is in `PULL_REQUEST_TEMPLATE.md`.
+
+1. **Contract:** behavior and invariants.
+2. **Canonical owner:** runtime-neutral path and why it owns the rule.
+3. **Desktop adapter:** paths, legacy exports, and preserved behavior.
+4. **Hosted adapter:** routes/models/store and API compatibility.
+5. **Mobile adapter:** paths, exports, and secure-storage behavior.
+6. **Wire and storage compatibility:** payload versions, defaults, keys, and migrations.
+7. **Auth and privacy boundary:** identity, credentials, and allowed data.
+8. **Intentional platform differences:** behavior that must not be centralized.
+9. **Verification:** canonical/adapter tests, graphs, builds, exact-head CI, and unrun gates.
+10. **Ownership and removal:** accountable owner, duplication allowances, and removal/rollback criterion.
+
+Run `npm run verify:architecture` and `npm run verify:duplication -- --base origin/main` for these changes. Remove new duplication where possible. Every approved exact-file or block-pair allowance needs its exact fingerprint, reason, owner, and removal criterion in `scripts/duplication-budget.config.json` and `docs/architecture/DUPLICATION_LEDGER.md`, plus the matching approved-budget change. Stale allowances fail.
+
 ## Required checks
 
 - Bug fixes must demonstrate red before green when a deterministic reproduction is possible.

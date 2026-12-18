@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import express from 'express'
+import { createTestServer } from '../test-utils/createTestServer.js'
 
 const { storeMock } = vi.hoisted(() => ({
   storeMock: { findUserById: vi.fn(), updateUser: vi.fn() },
@@ -17,18 +17,7 @@ vi.mock('./billing.js', () => ({ cancelUserSubscriptions: vi.fn() }))
 import router from './me.js'
 
 const userId = '64f000000000000000000001'
-async function withServer(fn) {
-  const app = express()
-  app.use(express.json())
-  app.use('/me', router)
-  const server = await new Promise((resolve, reject) => {
-    const instance = app.listen(0, '127.0.0.1')
-    instance.once('error', reject)
-    instance.once('listening', () => resolve(instance))
-  })
-  try { return await fn(`http://127.0.0.1:${server.address().port}`) }
-  finally { await new Promise(resolve => server.close(resolve)) }
-}
+const withServer = createTestServer('/me', router)
 
 beforeEach(() => {
   storeMock.findUserById.mockReset()
