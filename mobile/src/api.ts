@@ -1,5 +1,11 @@
 import * as SecureStore from 'expo-secure-store'
 import { CompanionSessionStore, stopAndClearCompanion, type CompanionCleanupResult } from './domain/companionSession'
+import { ApiError } from '../../shared/transport/errors.js'
+import { fetchWithDeadline, releaseResponse } from '../../shared/transport/httpCore.js'
+import { createAuthenticationGeneration, createCredentialGeneration } from '../../shared/auth/sessionGeneration.js'
+import { normalizeReceivedCompanionSnapshot } from '../../shared/contracts/companion.js'
+
+export { ApiError }
 
 const TOKEN_KEY = 'mockmate.auth.token'
 const OWNER_ID_KEY = 'mockmate.auth.owner-id'
@@ -76,11 +82,56 @@ export type LiveCompanionState = {
   snapshot: LiveCompanionSnapshot | null
 }
 
-export class ApiError extends Error {
-  constructor(message: string, readonly status = 0) {
-    super(message)
-    this.name = 'ApiError'
+const credentialGeneration = createCredentialGeneration()
+const authenticationGeneration = createAuthenticationGeneration()
+
+type RequestCredential = { token: string | null; revision: number }
+type RequestOptions = RequestInit & {
+  auth?: boolean
+  timeoutMs?: number
+  credential?: RequestCredential
+  allowStaleSuccess?: boolean
+  /** Internal cleanup only: use the captured bearer without touching newer local state. */
+  allowStaleCredential?: boolean
+}
+
+const staleSession = () => new ApiError('This request belongs to a previous session.', 401)
+
+function assertCredentialCurrent(credential: RequestCredential) {
+  if (!credentialGeneration.isCurrent(credential.revision)) throw staleSession()
+}
+
+async function readRequestCredential(): Promise<RequestCredential> {
+  const revision = credentialGeneration.snapshot()
+  const token = await SecureStore.getItemAsync(TOKEN_KEY)
+  if (!credentialGeneration.isCurrent(revision)) throw staleSession()
+  return { token, revision }
+}
+
+async function readLogoutCredential(): Promise<RequestCredential> {
+  try {
+    return await readRequestCredential()
+  } catch (error) {
+    // A stale generation and an unavailable SecureStore are different outcomes.
+    // Neither may be collapsed into a missing credential and then allowed to
+    // clear a replacement account's pairing during logout cleanup.
+    if (error instanceof ApiError) throw error
+    throw new ApiError('Could not securely restore this session. Check this device’s secure storage and retry.', 0)
   }
+}
+
+/** Compare the exact token and revision inside the serialized storage write lane. */
+async function clearRequestCredential(credential: RequestCredential, { clearOwner = false } = {}) {
+  return credentialGeneration.exclusive(async () => {
+    if (!credentialGeneration.isCurrent(credential.revision)) return false
+    let latestToken: string | null
+    try { latestToken = await SecureStore.getItemAsync(TOKEN_KEY) } catch { return false }
+    if (!credentialGeneration.isCurrent(credential.revision) || latestToken !== credential.token) return false
+    const revision = credentialGeneration.advance()
+    try { await SecureStore.deleteItemAsync(TOKEN_KEY) } catch {}
+    if (clearOwner) try { await SecureStore.deleteItemAsync(OWNER_ID_KEY) } catch {}
+    return credentialGeneration.isCurrent(revision)
+  })
 }
 
 export function apiConfigured() { return Boolean(configuredBase) }
@@ -90,59 +141,85 @@ export function setUnauthorizedHandler(handler: (() => void) | null) {
   onUnauthorized = handler
 }
 
-async function request<T>(path: string, options: RequestInit & { auth?: boolean; timeoutMs?: number } = {}): Promise<T> {
+async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   if (!configuredBase) throw new ApiError('Connect a hosted MockMate API before signing in.', 0)
   if (!/^https:\/\//i.test(configuredBase) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(configuredBase)) {
     throw new ApiError('MockMate mobile requires an HTTPS API.', 0)
   }
 
-  const { auth, timeoutMs = 15_000, signal: outerSignal, ...fetchOptions } = options
+  const {
+    auth, timeoutMs = 15_000, signal: outerSignal,
+    credential: providedCredential, allowStaleSuccess = false, allowStaleCredential = false,
+    ...fetchOptions
+  } = options
   const headers = new Headers(fetchOptions.headers)
   if (!(fetchOptions.body instanceof FormData)) headers.set('Content-Type', 'application/json')
-  if (auth) {
-    const token = await SecureStore.getItemAsync(TOKEN_KEY)
-    if (token) headers.set('Authorization', `Bearer ${token}`)
+  const credential = auth ? (providedCredential || await readRequestCredential()) : null
+  if (credential) {
+    if (!allowStaleCredential) assertCredentialCurrent(credential)
+    if (credential.token) headers.set('Authorization', `Bearer ${credential.token}`)
   }
 
-  const controller = new AbortController()
-  const relayAbort = () => controller.abort(outerSignal?.reason)
-  if (outerSignal?.aborted) relayAbort()
-  else outerSignal?.addEventListener?.('abort', relayAbort, { once: true })
-  const timeout = setTimeout(() => controller.abort(), timeoutMs)
-  let response: Response
+  let response: Response | undefined
   try {
-    response = await fetch(`${configuredBase}${path}`, { ...fetchOptions, headers, signal: controller.signal })
+    // fetch() resolves at headers. The shared wrapper keeps this deadline armed
+    // through JSON/body consumption and releases it on every terminal path.
+    response = await fetchWithDeadline(`${configuredBase}${path}`, {
+      ...fetchOptions, headers, signal: outerSignal, timeoutMs,
+      fetchImpl: (url, init) => fetch(url, init),
+    })
+    let data: any = null
+    try { data = await response.json() } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') throw error
+      // Empty and non-JSON success responses retain the existing null result.
+    }
+    if (!response.ok) {
+      if (response.status === 401 && auth && credential) {
+        const cleared = await clearRequestCredential(credential)
+        if (!cleared) throw staleSession()
+        try { onUnauthorized?.() } catch {}
+      }
+      throw new ApiError(data?.error || 'Something went wrong. Try again.', response.status, {
+        ...(data?.code ? { code: data.code } : {}),
+      })
+    }
+    if (credential && !allowStaleSuccess && !allowStaleCredential) assertCredentialCurrent(credential)
+    return data as T
   } catch (error) {
+    if (error instanceof ApiError) throw error
     throw new ApiError(error instanceof Error && error.name === 'AbortError'
       ? (outerSignal?.aborted ? 'Request cancelled.' : 'MockMate took too long to respond. Try again.')
-      : 'Can’t reach MockMate. Check your connection and try again.')
+      : 'Can’t reach MockMate. Check your connection and try again.', 0)
   } finally {
-    clearTimeout(timeout)
-    outerSignal?.removeEventListener?.('abort', relayAbort)
+    releaseResponse(response)
   }
-
-  let data: any = null
-  try { data = await response.json() } catch { /* empty response */ }
-  if (!response.ok) {
-    if (response.status === 401 && auth) {
-      try { await SecureStore.deleteItemAsync(TOKEN_KEY) } catch {}
-      try { onUnauthorized?.() } catch {}
-    }
-    throw new ApiError(data?.error || 'Something went wrong. Try again.', response.status)
-  }
-  return data as T
 }
 
-async function saveAuth(result: { token: string; user: User }) {
-  try {
-    await SecureStore.setItemAsync(TOKEN_KEY, result.token)
-  } catch {
-    throw new ApiError('Your account was accepted, but this device could not securely save the session. Sign in again after checking device storage/security settings.', 0)
-  }
-  // Needed to recover and clear the account-scoped companion ID if the user
-  // signs out while the account endpoint is temporarily unreachable.
-  try { await SecureStore.setItemAsync(OWNER_ID_KEY, result.user.id) } catch { /* account() retries this after sign-in */ }
-  return result.user
+async function saveAuth(result: { token: string; user: User }, isCurrent: () => boolean) {
+  return credentialGeneration.exclusive(async () => {
+    if (!isCurrent()) throw staleSession()
+    const revision = credentialGeneration.advance()
+    try {
+      await SecureStore.setItemAsync(TOKEN_KEY, result.token)
+    } catch {
+      throw new ApiError('Your account was accepted, but this device could not securely save the session. Sign in again after checking device storage/security settings.', 0)
+    }
+    // Needed to recover and clear the account-scoped companion ID if the user
+    // signs out while the account endpoint is temporarily unreachable.
+    try { await SecureStore.setItemAsync(OWNER_ID_KEY, result.user.id) } catch { /* account() retries this after sign-in */ }
+    if (!isCurrent() || !credentialGeneration.isCurrent(revision)) {
+      // A superseded attempt may have published while its secure write was in
+      // flight. Remove only that candidate; the serialized newer attempt will
+      // subsequently write its own token. Never call the unauthorized handler.
+      try {
+        if (await SecureStore.getItemAsync(TOKEN_KEY) === result.token) {
+          await SecureStore.deleteItemAsync(TOKEN_KEY)
+        }
+      } catch {}
+      throw staleSession()
+    }
+    return result.user
+  })
 }
 
 /**
@@ -155,24 +232,44 @@ export type SignupResult =
   | { verificationRequired: true; user: User | null }
   | { verificationRequired: false; user: User }
 
+function normalizeCompanionState<T extends { snapshot: LiveCompanionSnapshot | null }>(state: T): T {
+  return {
+    ...state,
+    snapshot: state.snapshot
+      ? normalizeReceivedCompanionSnapshot(state.snapshot) as LiveCompanionSnapshot | null
+      : null,
+  }
+}
+
 export const api = {
   hasToken: async () => Boolean(await SecureStore.getItemAsync(TOKEN_KEY)),
-  login: (email: string, password: string) => request<{ token: string; user: User }>('/auth/login', {
-    method: 'POST', body: JSON.stringify({ email, password }),
-  }).then(saveAuth),
+  login: async (email: string, password: string) => {
+    const isCurrent = authenticationGeneration.start()
+    const result = await request<{ token: string; user: User }>('/auth/login', {
+      method: 'POST', body: JSON.stringify({ email, password }),
+    })
+    return saveAuth(result, isCurrent)
+  },
   signup: async (name: string, email: string, password: string): Promise<SignupResult> => {
+    const isCurrent = authenticationGeneration.start()
     const result = await request<{ token?: string; user: User; verificationRequired?: boolean }>('/auth/signup', {
       method: 'POST', body: JSON.stringify({ name, email, password }),
     })
+    if (!isCurrent()) throw staleSession()
     if (result.verificationRequired || !result.token) {
       return { verificationRequired: true, user: result.user ?? null }
     }
-    const user = await saveAuth({ token: result.token, user: result.user })
+    const user = await saveAuth({ token: result.token, user: result.user }, isCurrent)
     return { verificationRequired: false, user }
   },
   account: async () => {
-    const result = await request<Account>('/auth/me', { auth: true })
-    try { await SecureStore.setItemAsync(OWNER_ID_KEY, result.user.id) } catch { /* account remains available for this session */ }
+    const credential = await readRequestCredential()
+    const result = await request<Account>('/auth/me', { auth: true, credential })
+    await credentialGeneration.exclusive(async () => {
+      assertCredentialCurrent(credential)
+      if (await SecureStore.getItemAsync(TOKEN_KEY) !== credential.token) throw staleSession()
+      try { await SecureStore.setItemAsync(OWNER_ID_KEY, result.user.id) } catch { /* account remains available for this session */ }
+    })
     return result
   },
   sessions: () => request<{ sessions: SyncedSession[] }>('/sessions', { auth: true }),
@@ -181,23 +278,23 @@ export const api = {
     catch { throw new ApiError('Could not securely restore this phone companion. Check this device’s secure storage and retry.', 0) }
   },
   rememberCompanionId: async (ownerId: string, companionId: string) => {
-    try { await companionSessionStore.save(ownerId, companionId) }
+    try { await credentialGeneration.exclusive(() => companionSessionStore.save(ownerId, companionId)) }
     catch { throw new ApiError('Could not securely save this phone companion on this device.', 0) }
   },
   forgetCompanionId: async (ownerId: string) => {
-    try { await companionSessionStore.clear(ownerId); return true }
+    try { await credentialGeneration.exclusive(() => companionSessionStore.clear(ownerId)); return true }
     catch { return false }
   },
-  pairCompanion: (code: string) => request<{
+  pairCompanion: async (code: string) => normalizeCompanionState(await request<{
     companionId: string
     status: 'paired'
     snapshotRevision: number
     snapshot: LiveCompanionSnapshot | null
     expiresAt: string
-  }>('/companion/pair', { method: 'POST', auth: true, body: JSON.stringify({ code }) }),
-  companionState: (id: string, signal?: AbortSignal) => request<LiveCompanionState>(`/companion/${encodeURIComponent(id)}`, {
+  }>('/companion/pair', { method: 'POST', auth: true, body: JSON.stringify({ code }) })),
+  companionState: async (id: string, signal?: AbortSignal) => normalizeCompanionState(await request<LiveCompanionState>(`/companion/${encodeURIComponent(id)}`, {
     auth: true, signal, timeoutMs: 10_000,
-  }),
+  })),
   endCompanion: (id: string) => request<{ ok: boolean }>(`/companion/${encodeURIComponent(id)}`, { method: 'DELETE', auth: true }),
   createSession: (draft: { mode: string; company: string; role: string; objective: string; title: string; customInstructions: string; responseStyle: string; selectedDocumentIds: string[] }) =>
     request<{ session: SyncedSession }>('/sessions', { method: 'POST', auth: true, body: JSON.stringify({ ...draft, source: 'mobile' }) }),
@@ -233,19 +330,28 @@ export const api = {
     return request<TranscriptionResult>('/transcribe', { method: 'POST', auth: true, body, timeoutMs: 45_000 })
   },
   deleteAccount: async () => {
-    const result = await request<{ ok: boolean }>('/me', { method: 'DELETE', auth: true })
-    // The server-side deletion is authoritative. SecureStore cleanup failures must
-    // not turn a successful irreversible deletion into a misleading UI error.
-    try { await SecureStore.deleteItemAsync(TOKEN_KEY) } catch {}
-    try { await SecureStore.deleteItemAsync(OWNER_ID_KEY) } catch {}
+    authenticationGeneration.invalidate()
+    const credential = await readRequestCredential()
+    const result = await request<{ ok: boolean }>('/me', {
+      method: 'DELETE', auth: true, credential, allowStaleSuccess: true,
+    })
+    // The server-side deletion is authoritative. Cleanup is compare-and-set so
+    // a late success cannot erase a newer login; storage failures stay best-effort.
+    const cleared = await clearRequestCredential(credential, { clearOwner: true })
+    // Notify only when this deletion owned the local session. A late success
+    // for account A must not sign out account B's replacement login.
+    if (cleared) try { onUnauthorized?.() } catch {}
     return result
   },
   logout: async (ownerId?: string, activeCompanionId?: string): Promise<CompanionCleanupResult> => {
+    authenticationGeneration.invalidate()
+    const credential = await readLogoutCredential()
     let resolvedOwnerId = ownerId || ''
     if (!resolvedOwnerId) {
       try { resolvedOwnerId = (await SecureStore.getItemAsync(OWNER_ID_KEY)) || '' } catch {}
     }
 
+    // Capture the account-scoped pairing before removing the recovery owner key.
     let companionId = activeCompanionId || ''
     let companionLookupSucceeded = Boolean(resolvedOwnerId || companionId)
     if (!companionId && resolvedOwnerId) {
@@ -253,19 +359,45 @@ export const api = {
       catch { companionLookupSucceeded = false }
     }
 
+    // Revoke locally before awaiting any network cleanup. The compare-and-set
+    // inside clearRequestCredential makes a newer login win without being erased.
+    const credentialCleared = credential
+      ? await clearRequestCredential(credential, { clearOwner: true })
+      : false
+    if (credential && !credentialCleared) {
+      return { relayStopped: false, companionIdCleared: false }
+    }
+    const cleanupRevision = credentialGeneration.current()
+    const stopRelay = async (id: string) => {
+      if (!credential?.token) throw new ApiError('No authenticated session is available for relay cleanup.', 0)
+      // This request may finish after a replacement login. It carries only the
+      // captured bearer and is forbidden from changing local credential state.
+      return request(`/companion/${encodeURIComponent(id)}`, {
+        method: 'DELETE', auth: true, credential, allowStaleCredential: true,
+      })
+    }
     const cleanup = await stopAndClearCompanion(
       companionId,
-      id => request(`/companion/${encodeURIComponent(id)}`, { method: 'DELETE', auth: true }),
+      stopRelay,
       async () => {
         if (!resolvedOwnerId) return false
-        try { await companionSessionStore.clear(resolvedOwnerId); return true }
-        catch { return false }
+        // A replacement login may have created a new pairing for the same owner.
+        // Serialize the check and deletion with credential/companion writes.
+        return credentialGeneration.exclusive(async () => {
+          if (credential && !credentialGeneration.isCurrent(cleanupRevision)) return false
+          try { await companionSessionStore.clear(resolvedOwnerId); return true }
+          catch { return false }
+        })
       },
     )
 
-    try { await request('/auth/logout', { method: 'POST', auth: true }) } catch { /* local sign-out proceeds offline */ }
-    try { await SecureStore.deleteItemAsync(TOKEN_KEY) } catch {}
-    try { await SecureStore.deleteItemAsync(OWNER_ID_KEY) } catch {}
+    if (credential?.token) {
+      try {
+        await request('/auth/logout', {
+          method: 'POST', auth: true, credential, allowStaleCredential: true,
+        })
+      } catch { /* local sign-out proceeds offline */ }
+    }
     return {
       relayStopped: cleanup.relayStopped && companionLookupSucceeded,
       companionIdCleared: cleanup.companionIdCleared,

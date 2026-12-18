@@ -3,6 +3,7 @@
 import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
+import { hostedPreferences } from '../../shared/preferences/index.js'
 
 const useMongo = () => Boolean(String(process.env.MONGO_URI || '').trim())
 
@@ -18,7 +19,7 @@ export function toSafeUser(u) {
     emailVerified: Boolean(u.emailVerified ?? Boolean(u.googleId)),
     targetRole: u.targetRole || '', yearsExp: u.yearsExp || '', currentRole: u.currentRole || '',
     language: u.language || 'English', hasResume: !!u.resume,
-    preferences: u.preferences && typeof u.preferences === 'object' ? u.preferences : {}, createdAt: u.createdAt,
+    preferences: hostedPreferences(u.preferences), createdAt: u.createdAt,
   }
 }
 

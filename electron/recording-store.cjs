@@ -6,6 +6,18 @@ const fsp = fs.promises
 const path = require('node:path')
 const crypto = require('node:crypto')
 const { Readable } = require('node:stream')
+const {
+  DESKTOP_RETENTION_DAYS: RETENTION_DAYS,
+  DESKTOP_RETENTION_MS: RETENTION_MS,
+  DESKTOP_RETENTION_SWEEP_INTERVAL_MS: RETENTION_SWEEP_INTERVAL_MS,
+  defaultDesktopRetentionPolicy,
+  desktopRetentionForRecord,
+  existingDesktopRetention,
+  isValidDesktopManifestRetention,
+  desktopRetentionExpiresAt,
+  isDesktopRecordingExpired,
+  normalizeDesktopRetentionPolicy: normalizeRetentionPolicy,
+} = require('../shared/policy/recording.js')
 
 const MiB = 1024 * 1024
 const RECORDING_SCHEMA_VERSION = 3
@@ -18,10 +30,6 @@ const MAX_MANIFEST_BYTES = 16 * MiB
 const MAX_MANIFEST_CHUNKS = 1_000_000
 const MAX_SOURCE_NAME_CHARS = 160
 const LEGACY_FALLBACK_CHUNK_BYTES = 8 * MiB
-const RETENTION_DAYS = 30
-const RETENTION_MS = RETENTION_DAYS * 24 * 60 * 60 * 1000
-const RETENTION_SWEEP_INTERVAL_MS = 6 * 60 * 60 * 1000
-const RETENTION_CHOICES_DAYS = Object.freeze([7, 30, 90])
 const KEY_FILE_NAME = 'recording-key-v1.bin'
 const ACCOUNT_KEY_DIRECTORY = 'recording-keyring-v2'
 const ACCOUNT_KEY_SUFFIX = '.wrapped-key-v2.bin'
@@ -72,14 +80,6 @@ function normalizeChunk(data) {
 function safeFilePart(value, fallback) {
   if (typeof value !== 'string') return fallback
   return value.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, MAX_SOURCE_NAME_CHARS).trim() || fallback
-}
-
-function normalizeRetentionPolicy(policy) {
-  if (policy?.mode === 'keep-until-deleted') return { mode: 'keep-until-deleted', days: null }
-  if (policy?.mode === 'days' && RETENTION_CHOICES_DAYS.includes(Number(policy.days))) {
-    return { mode: 'days', days: Number(policy.days) }
-  }
-  throw fail('recording_retention_policy_invalid')
 }
 
 function isSafeStorageAvailable(safeStorage, platform) {
@@ -521,7 +521,7 @@ class RecordingStore {
     return freeBytes
   }
 
-  defaultRetentionPolicy() { return { mode: 'days', days: RETENTION_DAYS } }
+  defaultRetentionPolicy() { return defaultDesktopRetentionPolicy() }
 
   async readRetentionPolicyForHash(expectedScopeHash) {
     const filename = path.join(this.directory, expectedScopeHash, RETENTION_POLICY_FILE_NAME)
@@ -614,9 +614,11 @@ class RecordingStore {
         if (manifest.retentionPolicy?.mode !== 'legacy-protected') continue
         const next = {
           ...manifest,
-          retentionPolicy: policy.mode === 'days'
-            ? { mode: 'days', days: policy.days, anchorAt: manifest.createdAt || manifest.startedAt, source: 'explicit-legacy-adoption' }
-            : { mode: 'keep-until-deleted', days: null, anchorAt: null, source: 'explicit-legacy-adoption' },
+          retentionPolicy: desktopRetentionForRecord(
+            policy,
+            manifest.createdAt || manifest.startedAt,
+            'explicit-legacy-adoption',
+          ),
           legacyProtection: { protected: false, adoptedAt },
         }
         await this.atomicManifest(recordDirectory, next)
@@ -779,10 +781,7 @@ class RecordingStore {
         || manifest.chunkDigests.length !== manifest.chunkSizes.length
         || manifest.chunkDigests.some(digest => typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest))) return false
       const policy = manifest.retentionPolicy
-      if (!policy || !['days', 'keep-until-deleted', 'legacy-protected'].includes(policy.mode)) return false
-      if (policy.mode === 'days'
-        && (!RETENTION_CHOICES_DAYS.includes(policy.days) || !Number.isFinite(Date.parse(policy.anchorAt)))) return false
-      if (policy.mode === 'keep-until-deleted' && policy.days != null) return false
+      if (!isValidDesktopManifestRetention(policy)) return false
       if (policy.mode === 'legacy-protected' && manifest.legacyProtection?.protected !== true) return false
       if (manifest.createdAt != null && !Number.isFinite(Date.parse(manifest.createdAt))) return false
     }
@@ -909,9 +908,7 @@ class RecordingStore {
           status: 'recording',
           createdAt: startedAt,
           startedAt,
-          retentionPolicy: accountRetention.mode === 'days'
-            ? { mode: 'days', days: accountRetention.days, anchorAt: startedAt, source: 'account-setting' }
-            : { mode: 'keep-until-deleted', days: null, anchorAt: null, source: 'account-setting' },
+          retentionPolicy: desktopRetentionForRecord(accountRetention, startedAt),
           legacyProtection: null,
           endedAt: null,
           recoveredAt: null,
@@ -1234,12 +1231,8 @@ class RecordingStore {
     await this.assertFreeSpace(directory, stat.size + this.diskReserveBytes)
     const key = await this.loadAccountKeyForLegacyMigration(expectedScopeHash)
     const previousPolicy = oldManifest.retentionPolicy
-    const hasExplicitDaysPolicy = previousPolicy?.mode === 'days'
-      && RETENTION_CHOICES_DAYS.includes(Number(previousPolicy.days))
-      && Number.isFinite(Date.parse(previousPolicy.anchorAt))
-    const hasExplicitKeepPolicy = previousPolicy?.mode === 'keep-until-deleted'
-      && previousPolicy.days == null
-    const hasExplicitPolicy = hasExplicitDaysPolicy || hasExplicitKeepPolicy
+    const existingRetention = existingDesktopRetention(previousPolicy)
+    const hasExplicitPolicy = existingRetention !== null
     const isAlreadyProtected = previousPolicy?.mode === 'legacy-protected'
       || oldManifest.legacyProtection?.protected === true
     const preserveLegacy = isAlreadyProtected || !hasExplicitPolicy
@@ -1248,11 +1241,8 @@ class RecordingStore {
         ? oldManifest.legacyProtection
         : { protected: true, protectedAt: new Date(this.now()).toISOString(), sourceSchemaVersion: PREVIOUS_RECORDING_SCHEMA_VERSION }
       : oldManifest.legacyProtection || null
-    const retentionPolicy = preserveLegacy
-      ? { mode: 'legacy-protected' }
-      : hasExplicitDaysPolicy
-        ? { mode: 'days', days: Number(previousPolicy.days), anchorAt: previousPolicy.anchorAt, source: 'existing-policy' }
-        : { mode: 'keep-until-deleted', days: null, anchorAt: null, source: 'existing-policy' }
+    // Prior legacy protection remains authoritative during key rotation.
+    const retentionPolicy = preserveLegacy ? { mode: 'legacy-protected' } : existingRetention
     const manifest = {
       ...oldManifest,
       schemaVersion: RECORDING_SCHEMA_VERSION,
@@ -1575,9 +1565,7 @@ class RecordingStore {
       endedAt: manifest.endedAt,
       recoveredAt: manifest.recoveredAt,
       retentionPolicy: manifest.retentionPolicy ? { ...manifest.retentionPolicy } : null,
-      retentionExpiresAt: manifest.retentionPolicy?.mode === 'days'
-        ? new Date(Date.parse(manifest.retentionPolicy.anchorAt) + manifest.retentionPolicy.days * 24 * 60 * 60 * 1000).toISOString()
-        : null,
+      retentionExpiresAt: desktopRetentionExpiresAt(manifest.retentionPolicy),
       durationMs: Number.isFinite(started) && Number.isFinite(ended) ? Math.max(0, ended - started) : null,
       source: { type: manifest.source?.type, name: manifest.source?.name },
       settings: { ...manifest.settings },
@@ -1674,12 +1662,8 @@ class RecordingStore {
       const expired = await this.withScopeHashLock(item.scopeHash, async () => {
         let manifest
         try { manifest = await this.readManifestFromDirectory(item.directory, item.scopeHash, item.id) } catch { return false }
-        if (manifest.status === 'recording' || manifest.retentionPolicy?.mode !== 'days') return false
-        const anchor = Date.parse(manifest.retentionPolicy.anchorAt)
-        const days = Number(manifest.retentionPolicy.days)
-        if (!Number.isFinite(anchor) || !RETENTION_CHOICES_DAYS.includes(days)) return false
-        const expiresAt = anchor + days * 24 * 60 * 60 * 1000
-        if (currentTime < expiresAt) return false
+        if (manifest.status === 'recording') return false
+        if (!isDesktopRecordingExpired(manifest.retentionPolicy, currentTime)) return false
         try {
           await this.removeRecordingDirectory(item)
           return true
@@ -1785,5 +1769,6 @@ module.exports = {
   MAX_CHUNK_BYTES,
   RETENTION_DAYS,
   RETENTION_MS,
+  RETENTION_SWEEP_INTERVAL_MS,
   scopeHash,
 }

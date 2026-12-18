@@ -24,19 +24,20 @@ import { localRecordingStore } from './src/domain/localRecordingAdapter'
 import {
   PLAYBOOK_LIMIT,
   RESPONSE_STYLES,
+  SESSION_MODES,
   STARTER_PLAYBOOK,
   isValidCompanionCode,
-  mergePreferences,
   normalizeCompanionCode,
   sessionTitle,
   validateSessionDraft,
   type ResponseStyle,
   type SessionDraft,
+  type SessionMode,
 } from './src/domain/session'
 import { theme as T } from './src/theme'
 
 type Tab = 'prepare' | 'history' | 'companion' | 'account'
-type Mode = 'live' | 'mock' | 'coding'
+type Mode = SessionMode
 
 const tabs: { key: Tab; icon: string; label: string }[] = [
   { key: 'prepare', icon: '⌂', label: 'Prepare' },
@@ -189,11 +190,12 @@ function MainApp({ account, onAccount, onSignedOut }: { account: Account | null;
   }, [companionId, onSignedOut, ownerId])
 
   const handleAccountDeleted = useCallback(async (): Promise<boolean> => {
+    // api.deleteAccount notifies the root auth handler only if it cleared the
+    // deleted credential; a newer login must remain authenticated.
     const cleared = ownerId ? await api.forgetCompanionId(ownerId) : true
     setCompanionId('')
-    onSignedOut()
     return cleared
-  }, [onSignedOut, ownerId])
+  }, [ownerId])
 
   const loadHistory = useCallback(async () => {
     setLoadingHistory(true); setHistoryError('')
@@ -247,7 +249,9 @@ function PrepareScreen({ account, onAccount, onCreated }: { account: Account | n
   const saveDefault = async () => {
     setBusy(true); setError(''); setSavedDefault(false)
     try {
-      const preferences = mergePreferences(account?.user.preferences, { mobilePlaybook: playbook.trim(), mobileResponseStyle: responseStyle })
+      // PATCH only the explicit hosted keys. Device-local values already present
+      // in an account object are never echoed back into the hosted boundary.
+      const preferences = { mobilePlaybook: playbook.trim(), mobileResponseStyle: responseStyle }
       const { user } = await api.updatePreferences(preferences)
       if (account) onAccount({ ...account, user })
       setSavedDefault(true)
@@ -267,11 +271,11 @@ function PrepareScreen({ account, onAccount, onCreated }: { account: Account | n
 
   return <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
     <Header eyebrow="MOBILE COMPANION" title="Prepare your next round" subtitle="Set the goal, select your evidence, and practice by voice or text." />
-    <View style={styles.segment}>{(['live', 'mock', 'coding'] as Mode[]).map(value => <Pressable key={value} onPress={() => { setMode(value); setError('') }} style={[styles.segmentItem, mode === value && styles.segmentSelected]}>
-      <Text style={[styles.segmentText, mode === value && styles.segmentTextSelected]}>{value === 'coding' ? '</> Coding' : value === 'live' ? '◉ Live' : '▣ Mock'}</Text>
+    <View style={styles.segment}>{SESSION_MODES.map(value => <Pressable key={value} onPress={() => { setMode(value); setError('') }} style={[styles.segmentItem, mode === value && styles.segmentSelected]}>
+      <Text style={[styles.segmentText, mode === value && styles.segmentTextSelected]}>{value === 'coding' ? '</> Coding' : value === 'live' ? '◉ Live' : value === 'solo' ? '◇ Solo' : '▣ Mock'}</Text>
     </Pressable>)}</View>
     <Field label="Company" value={company} onChangeText={setCompany} placeholder={mode === 'live' ? 'Required for Live' : 'Optional'} />
-    <Field label="Role" value={role} onChangeText={setRole} placeholder="e.g. Senior Software Engineer" />
+    <Field label={mode === 'solo' ? 'Role (optional)' : 'Role'} value={role} onChangeText={setRole} placeholder="e.g. Senior Software Engineer" />
     <Field label="Objective" value={objective} onChangeText={setObjective} placeholder="What should this session focus on?" multiline />
     <View style={styles.playbookCard}>
       <View style={styles.rowBetween}>
@@ -305,13 +309,13 @@ function PrepareScreen({ account, onAccount, onCreated }: { account: Account | n
     <DocumentSetup selectedIds={selectedDocumentIds} onSelectedIds={setSelectedDocumentIds} onError={setError} />
     <Pressable style={styles.advancedHeader} onPress={() => setAdvanced(v => !v)}><Text style={styles.cardTitle}>Advanced setup</Text><Text style={styles.muted}>{advanced ? '⌃' : '⌄'}</Text></Pressable>
     {advanced && <View style={styles.card}>
-      <SettingRow title="Scenario" value={mode === 'coding' ? 'Coding interview' : mode === 'live' ? 'Live interview' : 'General mock'} />
+      <SettingRow title="Scenario" value={mode === 'coding' ? 'Coding interview' : mode === 'live' ? 'Live interview' : mode === 'solo' ? 'Solo practice' : 'General mock'} />
       <SettingRow title="Playbook" value={playbook.trim() ? 'Active' : 'Safe defaults'} />
       <SettingRow title="Answer style" value={responseStyle.charAt(0).toUpperCase() + responseStyle.slice(1)} />
       <SettingRow title="Audio input" value="Microphone · M1" last />
     </View>}
     {!!error && <Text style={styles.error}>{error}</Text>}
-    <PrimaryButton label={mode === 'mock' ? 'Start mock interview' : 'Start answer assist'} onPress={create} busy={busy} disabled={!validation.valid} />
+    <PrimaryButton label={mode === 'mock' ? 'Start mock interview' : mode === 'solo' ? 'Start solo practice' : 'Start answer assist'} onPress={create} busy={busy} disabled={!validation.valid} />
   </ScrollView>
 }
 
@@ -567,7 +571,7 @@ const styles = StyleSheet.create({
   brand: { color: T.text, fontSize: 32, fontWeight: '800', textAlign: 'center' }, tagline: { color: T.muted, fontSize: 15, textAlign: 'center', marginBottom: 12 }, authSwitch: { color: T.accent, textAlign: 'center', fontWeight: '700', padding: 8 },
   app: { flex: 1 }, page: { paddingHorizontal: 20, paddingTop: 24, paddingBottom: 120, gap: 16 }, header: { gap: 5, marginBottom: 4 }, eyebrow: { color: T.accent, fontSize: 12, fontWeight: '800', letterSpacing: 2 }, title: { color: T.text, fontSize: 28, fontWeight: '800' }, subtitle: { color: T.muted, fontSize: 15, lineHeight: 21 },
   deleteAccount: { color: T.danger, textAlign: 'center', padding: 12, fontWeight: '700' },
-  segment: { flexDirection: 'row', padding: 5, backgroundColor: T.surface, borderColor: T.border, borderWidth: 1, borderRadius: 999 }, segmentItem: { flex: 1, alignItems: 'center', paddingVertical: 11, borderRadius: 999 }, segmentSelected: { backgroundColor: 'rgba(20,184,166,0.16)', borderColor: T.accentDeep, borderWidth: 1 }, segmentText: { color: T.muted, fontWeight: '700' }, segmentTextSelected: { color: T.accent },
+  segment: { flexDirection: 'row', padding: 5, backgroundColor: T.surface, borderColor: T.border, borderWidth: 1, borderRadius: 999 }, segmentItem: { flex: 1, alignItems: 'center', paddingVertical: 11, paddingHorizontal: 2, borderRadius: 999 }, segmentSelected: { backgroundColor: 'rgba(20,184,166,0.16)', borderColor: T.accentDeep, borderWidth: 1 }, segmentText: { color: T.muted, fontWeight: '700', fontSize: 12 }, segmentTextSelected: { color: T.accent },
   fieldWrap: { gap: 7 }, label: { color: T.muted, fontSize: 13, fontWeight: '700', letterSpacing: 0.5 }, input: { color: T.text, backgroundColor: T.surface, borderColor: T.borderStrong, borderWidth: 1, borderRadius: T.controlRadius, paddingHorizontal: 15, paddingVertical: 14, fontSize: 16 }, multiline: { minHeight: 90, textAlignVertical: 'top' },
   button: { minHeight: 54, borderRadius: T.controlRadius, backgroundColor: T.accent, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 18 }, buttonSecondary: { backgroundColor: 'transparent', borderColor: T.accent, borderWidth: 1 }, buttonDanger: { backgroundColor: 'rgba(244,63,94,0.14)', borderColor: 'rgba(244,63,94,0.42)', borderWidth: 1 }, buttonDisabled: { opacity: 0.42 }, buttonText: { color: '#041311', fontSize: 16, fontWeight: '800' }, buttonSecondaryText: { color: T.accent },
   advancedHeader: { flexDirection: 'row', justifyContent: 'space-between', backgroundColor: T.surface, borderColor: T.border, borderWidth: 1, borderRadius: T.controlRadius, padding: 17 }, card: { backgroundColor: T.surface, borderColor: T.border, borderWidth: 1, borderRadius: T.radius, padding: 18, gap: 2 }, consentCard: { backgroundColor: 'rgba(20,184,166,0.07)', borderColor: 'rgba(20,184,166,0.25)', borderWidth: 1, borderRadius: T.radius, padding: 18, gap: 4 }, cardTitle: { color: T.text, fontSize: 17, fontWeight: '800' }, muted: { color: T.muted, fontSize: 14, lineHeight: 20 }, error: { color: T.danger, fontSize: 14 },

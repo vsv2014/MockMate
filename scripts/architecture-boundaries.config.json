@@ -1,0 +1,211 @@
+{
+  "adoptions": [
+    {
+      "contract": "shared/contracts/session.js",
+      "consumers": [
+        "backend/src/sessionDraft.js",
+        "backend/src/models/Session.js",
+        "mobile/src/domain/session.ts"
+      ],
+      "forbidden": [
+        {
+          "file": "mobile/src/domain/session.ts",
+          "patterns": [
+            "export const SESSION_MODES = [",
+            "export const RESPONSE_STYLES = [",
+            "export const PLAYBOOK_LIMIT = 8000",
+            "const COMPANION_CODE ="
+          ]
+        },
+        {
+          "file": "backend/src/sessionDraft.js",
+          "patterns": [
+            "export const SESSION_MODES = [",
+            "const clean =",
+            "function normalizeTranscript"
+          ]
+        }
+      ]
+    },
+    {
+      "contract": "shared/contracts/companion.js",
+      "consumers": [
+        "src/live/companionRelay.js",
+        "backend/src/routes/liveCompanion.js",
+        "backend/src/models/LiveCompanion.js",
+        "mobile/src/domain/session.ts",
+        "mobile/src/domain/companionSession.ts",
+        "mobile/src/api.ts"
+      ],
+      "forbidden": [
+        {
+          "file": "src/live/companionRelay.js",
+          "patterns": ["const MAX_QUESTION_LENGTH", "const VALID_STATUSES", "function text("]
+        },
+        {
+          "file": "backend/src/routes/liveCompanion.js",
+          "patterns": ["const CODE_ALPHABET = '", "const SNAPSHOT_STATUSES", "function clipText"]
+        },
+        {
+          "file": "mobile/src/domain/companionSession.ts",
+          "patterns": ["const COMPANION_ID_PREFIX", "const OBJECT_ID"]
+        }
+      ]
+    },
+    {
+      "contract": "shared/transport/httpCore.js",
+      "consumers": [
+        "src/auth/api.js",
+        "src/lib/apiClient.js",
+        "src/live/hintTransport.js",
+        "mobile/src/api.ts"
+      ],
+      "forbidden": [
+        {
+          "file": "src/auth/api.js",
+          "patterns": ["export class ApiError extends Error", "const timer = controller && timeoutMs"]
+        },
+        {
+          "file": "mobile/src/api.ts",
+          "patterns": ["export class ApiError extends Error", "const timeout = setTimeout(() => controller.abort()"]
+        },
+        {
+          "file": "src/lib/apiClient.js",
+          "patterns": ["AbortSignal.any([outerSignal, ac.signal])", "This bounds connection/headers"]
+        }
+      ]
+    },
+    {
+      "contract": "shared/transport/stream.js",
+      "consumers": ["src/live/hintTransport.js", "src/live/speculativeHint.js"],
+      "forbidden": [
+        {
+          "file": "src/live/hintTransport.js",
+          "patterns": ["export function splitSseBuffer(buf = '') {", "const reader = res.body.getReader()"]
+        }
+      ]
+    },
+    {
+      "contract": "shared/transport/errors.js",
+      "consumers": ["src/auth/api.js", "src/live/hintTransport.js", "mobile/src/api.ts"],
+      "forbidden": [
+        {
+          "file": "src/live/hintTransport.js",
+          "patterns": ["function httpError(status, data, headers)", "import { getRetryAfterMs }"]
+        }
+      ]
+    },
+    {
+      "contract": "shared/auth/sessionGeneration.js",
+      "consumers": ["src/auth/api.js", "mobile/src/api.ts"],
+      "forbidden": [
+        {
+          "file": "src/auth/api.js",
+          "patterns": ["let authenticationRevision = 0", "const attempt = ++authenticationRevision"]
+        }
+      ]
+    },
+    {
+      "contract": "shared/preferences/index.js",
+      "consumers": [
+        "src/lib/aiSettings.js",
+        "mobile/src/domain/session.ts",
+        "backend/src/routes/me.js",
+        "backend/src/store.js"
+      ],
+      "forbidden": [
+        {
+          "file": "src/lib/aiSettings.js",
+          "patterns": ["export const ANSWER_STYLE_KEY = 'mm-answer-style'", "const ANSWER_STYLE_DEFAULT = 'concise'"]
+        },
+        {
+          "file": "backend/src/routes/me.js",
+          "patterns": ["...(existing.preferences", "...body.preferences"]
+        }
+      ]
+    },
+    {
+      "contract": "shared/policy/recording.js",
+      "consumers": [
+        "electron/recording-store.cjs",
+        "electron/recording-controller.cjs",
+        "mobile/src/domain/localRecordings.ts",
+        "src/sessions/LocalRecordingsLibrary.jsx"
+      ],
+      "forbidden": [
+        {
+          "file": "electron/recording-store.cjs",
+          "patterns": ["const RETENTION_DAYS = 30", "const RETENTION_MS =", "function normalizeRetentionPolicy", "const RETENTION_CHOICES_DAYS"]
+        },
+        {
+          "file": "mobile/src/domain/localRecordings.ts",
+          "patterns": ["retentionDays: 30", "const RETENTION_MS", "const MAX_FUTURE_SKEW_MS"]
+        }
+      ]
+    }
+  ],
+  "privileged": {
+    "scanRoots": ["src", "mobile", "shared", "electron", "backend", "api", "scripts"],
+    "entries": ["server.js", "server-entry.cjs", "vite.config.js"],
+    "implementationRoots": ["backend/", "api/"],
+    "nodeTrustedRoots": ["backend/", "api/", "electron/", "scripts/", "mobile/scripts/"],
+    "nodeTrustedEntries": ["server.js", "server-entry.cjs", "vite.config.js", "mobile/metro.config.js"],
+    "targetPatterns": [
+      "backend/src/abl.js",
+      "backend/src/ablRevisions.js",
+      "backend/src/arch.js",
+      "backend/src/api/_lib/",
+      "api/_lib/"
+    ],
+    "exceptions": [
+      {
+        "file": "electron/main.cjs",
+        "target": "backend/src/abl.js",
+        "owner": "Electron main local policy read/preview",
+        "removal": "Move the read-only preview DTO to shared code before any renderer import; never expose publish, reload, or rollback."
+      },
+      {
+        "file": "electron/main.cjs",
+        "target": "backend/src/ablRevisions.js",
+        "owner": "Electron main local policy read/preview",
+        "removal": "Move the read-only preview DTO to shared code before any renderer import; never expose publish, reload, or rollback."
+      },
+      {
+        "file": "scripts/abl-policy.mjs",
+        "target": "backend/src/ablRevisions.js",
+        "owner": "Local operator revision CLI",
+        "removal": "Keep mutation approval in the operator CLI; replace direct import only with an equally reviewed local workflow."
+      },
+      {
+        "file": "scripts/operations-replay.mjs",
+        "target": "backend/src/abl.js",
+        "owner": "Local operator replay verification",
+        "removal": "Keep validation in trusted operator tooling; renderer evidence must use content-free shared DTOs."
+      },
+      {
+        "file": "scripts/operations-replay.mjs",
+        "target": "backend/src/ablRevisions.js",
+        "owner": "Local operator replay verification",
+        "removal": "Keep revision status in trusted operator tooling; renderer evidence must use content-free shared DTOs."
+      },
+      {
+        "file": "scripts/smoke.mjs",
+        "target": "api/_lib/",
+        "owner": "Operator API smoke coverage",
+        "removal": "Replace direct core imports with equivalent HTTP route smoke coverage, then remove this exception."
+      },
+      {
+        "file": "server.js",
+        "target": "api/_lib/",
+        "owner": "Trusted local API composition root",
+        "removal": "Keep server-only; renderer code must use HTTP routes and runtime-neutral shared DTOs."
+      },
+      {
+        "file": "server.js",
+        "target": "backend/src/arch.js",
+        "owner": "Trusted local API composition root",
+        "removal": "Keep server-only; renderer code must use HTTP routes and runtime-neutral shared DTOs."
+      }
+    ]
+  }
+}

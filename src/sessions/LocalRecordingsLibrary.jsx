@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { activeAccountScope } from '../lib/accountScope'
 import { T } from '../auth/tokens'
+import { DESKTOP_RETENTION_CHOICES_DAYS, DESKTOP_RETENTION_DAYS } from '../../shared/policy/recording.js'
 
 const buttonStyle = {
   border: `1px solid ${T.borderStrong}`,
@@ -261,7 +262,7 @@ export function LocalRecordingsLibrary({ runId = null, sessions = [], recordings
   )
   const retentionValue = retentionPolicy?.mode === 'keep-until-deleted'
     ? 'keep-until-deleted'
-    : retentionPolicy?.mode === 'days' ? String(retentionPolicy.days) : '30'
+    : retentionPolicy?.mode === 'days' ? String(retentionPolicy.days) : String(DESKTOP_RETENTION_DAYS)
   const retentionEnabled = state.status?.encryptionAtRest === true && !state.status?.retentionError && !!retentionPolicy
   const heading = runId
     ? 'Local recording for this session'
@@ -291,9 +292,9 @@ export function LocalRecordingsLibrary({ runId = null, sessions = [], recordings
           <select aria-label="New recording retention" value={retentionValue}
             disabled={retentionBusy || !retentionEnabled} onChange={event => void changeRetention(event.currentTarget.value)}
             style={{ ...buttonStyle, opacity: retentionEnabled ? 1 : 0.6 }}>
-            <option value="7">7 days</option>
-            <option value="30">30 days (default)</option>
-            <option value="90">90 days</option>
+            {DESKTOP_RETENTION_CHOICES_DAYS.map(days => <option key={days} value={days}>
+              {days} days{days === DESKTOP_RETENTION_DAYS ? ' (default)' : ''}
+            </option>)}
             <option value="keep-until-deleted">Keep until I delete them</option>
           </select>
         </label>

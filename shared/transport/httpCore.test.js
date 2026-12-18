@@ -1,0 +1,150 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ApiError, httpError } from './errors.js'
+import { fetchWithDeadline, releaseResponse } from './httpCore.js'
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+describe('shared HTTP errors', () => {
+  it('preserves status, code, field/errors and retry metadata', () => {
+    const error = httpError(429, {
+      error: 'Slow down', code: 'rate_limit', field: 'account',
+      errors: { account: 'Slow down' }, retryAfterMs: 1500,
+    }, new Headers())
+    expect(error).toBeInstanceOf(ApiError)
+    expect(error).toMatchObject({
+      status: 429, code: 'rate_limit', field: 'account',
+      errors: { account: 'Slow down' }, retryAfterMs: 1500,
+    })
+  })
+})
+
+describe('response-lifetime fetch deadlines', () => {
+  it('bounds connection/headers independently when the body timeout is disabled', async () => {
+    vi.useFakeTimers()
+    let requestSignal
+    let rejectFetch
+    const fetchImpl = vi.fn((_url, options) => {
+      requestSignal = options.signal
+      return new Promise((_resolve, reject) => {
+        rejectFetch = reject
+        options.signal.addEventListener('abort', () => {
+          const error = new Error('aborted')
+          error.name = 'AbortError'
+          reject(error)
+        }, { once: true })
+      })
+    })
+    const pending = fetchWithDeadline('https://mockmate.test/api/hint-stream', {
+      fetchImpl, timeoutMs: 0, headerTimeoutMs: 1000,
+      signal: new AbortController().signal,
+    })
+    const observed = pending.then(() => null, error => error)
+    try {
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(requestSignal.aborted).toBe(true)
+      expect(await observed).toMatchObject({ name: 'AbortError' })
+      expect(fetchImpl.mock.calls[0][1]).not.toHaveProperty('headerTimeoutMs')
+    } finally {
+      rejectFetch?.(Object.assign(new Error('cleanup'), { name: 'AbortError' }))
+      await observed
+    }
+  })
+
+  it('releases only the header deadline after headers when timeoutMs is zero', async () => {
+    vi.useFakeTimers()
+    let requestSignal
+    const clearTimeoutFn = vi.fn(id => clearTimeout(id))
+    const response = await fetchWithDeadline('https://mockmate.test/api/hint-stream', {
+      fetchImpl: async (_url, options) => {
+        requestSignal = options.signal
+        return new Response(new ReadableStream({ start() {} }))
+      },
+      timeoutMs: 0,
+      headerTimeoutMs: 1000,
+      signal: new AbortController().signal,
+      clearTimeoutFn,
+    })
+    expect(clearTimeoutFn).toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(requestSignal.aborted).toBe(false)
+    releaseResponse(response)
+  })
+
+  it('aborts a stalled body after response headers arrive', async () => {
+    vi.useFakeTimers()
+    let requestSignal
+    const fetchImpl = vi.fn(async (_url, options) => {
+      requestSignal = options.signal
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"ok":'))
+          requestSignal.addEventListener('abort', () => controller.error(requestSignal.reason), { once: true })
+        },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    })
+
+    const response = await fetchWithDeadline('https://mockmate.test/auth/me', {
+      fetchImpl, timeoutMs: 1000,
+    })
+    expect(requestSignal.aborted).toBe(false)
+    const body = response.json()
+    const assertion = expect(body).rejects.toMatchObject({ name: 'AbortError' })
+    await vi.advanceTimersByTimeAsync(1000)
+    await assertion
+    expect(requestSignal.aborted).toBe(true)
+  })
+
+  it('releases the deadline after ordinary JSON consumption', async () => {
+    const clearTimeoutFn = vi.fn(id => clearTimeout(id))
+    const response = await fetchWithDeadline('https://mockmate.test/auth/me', {
+      fetchImpl: async () => Response.json({ ok: true }),
+      timeoutMs: 1000,
+      clearTimeoutFn,
+    })
+    await expect(response.json()).resolves.toEqual({ ok: true })
+    expect(clearTimeoutFn).toHaveBeenCalled()
+  })
+
+  it('keeps direct body readers covered and releases on EOF', async () => {
+    const clearTimeoutFn = vi.fn(id => clearTimeout(id))
+    const response = await fetchWithDeadline('https://mockmate.test/stream', {
+      fetchImpl: async () => new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('event: done\n\n'))
+          controller.close()
+        },
+      })),
+      timeoutMs: 1000,
+      clearTimeoutFn,
+    })
+    const reader = response.body.getReader()
+    expect((await reader.read()).done).toBe(false)
+    expect((await reader.read()).done).toBe(true)
+    expect(clearTimeoutFn).toHaveBeenCalled()
+  })
+
+  it('preserves caller cancellation and does not forward transport-only options', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const fetchImpl = vi.fn(async (_url, options) => options.signal.throwIfAborted())
+    await expect(fetchWithDeadline('https://mockmate.test/auth/me', {
+      fetchImpl, timeoutMs: 1000, signal: controller.signal, method: 'POST',
+    })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(fetchImpl.mock.calls[0][1]).not.toHaveProperty('timeoutMs')
+    expect(fetchImpl.mock.calls[0][1]).not.toHaveProperty('fetchImpl')
+  })
+
+  it('allows explicit release for terminal non-OK responses', async () => {
+    const clearTimeoutFn = vi.fn(id => clearTimeout(id))
+    const response = await fetchWithDeadline('https://mockmate.test/auth/me', {
+      fetchImpl: async () => Response.json({ error: 'expired' }, { status: 401 }),
+      timeoutMs: 1000,
+      clearTimeoutFn,
+    })
+    releaseResponse(response)
+    expect(clearTimeoutFn).toHaveBeenCalled()
+  })
+})

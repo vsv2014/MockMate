@@ -7,6 +7,12 @@ on:
   pull_request:
     paths:
       - 'mobile/**'
+      - 'shared/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'scripts/architecture-boundaries.config.json'
+      - 'scripts/verify-architecture-boundaries.mjs'
+      - 'scripts/verify-architecture-boundaries.test.js'
       - '.github/workflows/mobile-beta.yml'
   workflow_dispatch:
     inputs:
@@ -36,6 +42,7 @@ jobs:
         with:
           node-version: 24
       - run: npm ci
+      - run: npm run verify:architecture
       - run: npm --prefix backend ci
       - run: npm --prefix mobile ci
       - name: Fail on any mobile dependency advisory

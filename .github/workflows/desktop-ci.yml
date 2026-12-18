@@ -40,6 +40,7 @@ jobs:
       - run: npm run verify:auth-config
       - run: npm run verify:express5
       - run: npm ci
+      - run: npm run verify:architecture
       - name: Generate dependency SBOM and source-input record
         run: npm run provenance:sbom
         env:
@@ -132,6 +133,7 @@ jobs:
       - run: npm run verify:auth-config
       - run: npm run verify:express5
       - run: npm ci
+      - run: npm run verify:architecture
       - name: Verify installed Windows FFmpeg version, codecs, license sidecar and digest
         run: node scripts/verify-recording-ffmpeg.mjs
       - run: npm --prefix backend ci

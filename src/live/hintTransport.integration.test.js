@@ -16,6 +16,15 @@ function streamedResponse(chunks) {
 describe('Live hint stream completion safety', () => {
   beforeEach(() => vi.resetAllMocks())
 
+  it('bounds fresh SSE connection/headers without imposing a total body deadline', async () => {
+    apiFetch.mockResolvedValue(streamedResponse(['event: done\\ndata: {}\\n\\n']))
+    await streamLiveHint({ body: { question: 'Q' }, onEvent: () => {} })
+    expect(apiFetch).toHaveBeenCalledWith('/api/hint-stream', expect.objectContaining({
+      timeoutMs: 0,
+      headerTimeoutMs: 15_000,
+    }))
+  })
+
   it('requires a done event before reporting stream success', async () => {
     apiFetch.mockResolvedValue(streamedResponse([
       'event: token\ndata: "partial"\n\n',

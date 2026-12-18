@@ -4,7 +4,7 @@
 const { app, BrowserWindow, ipcMain, screen, desktopCapturer, globalShortcut, Notification, shell, dialog, safeStorage, powerMonitor, utilityProcess, session, protocol } = require('electron')
 const path = require('path')
 const fs = require('fs')
-const { RecordingStore } = require('./recording-store.cjs')
+const { RecordingStore, RETENTION_SWEEP_INTERVAL_MS } = require('./recording-store.cjs')
 const { RecordingController } = require('./recording-controller.cjs')
 const { exportRecordingToMp4, probeFfmpegEncoders } = require('./recording-export.cjs')
 const { createRecordingProtocolHandler } = require('./recording-protocol.cjs')
@@ -1210,7 +1210,7 @@ function initializeDesktopRecorder() {
       }).catch(error => {
         diag('recording', 'retention_cleanup_failed', { code: error?.code || 'unknown' }, 'warn')
       })
-    }, 6 * 60 * 60 * 1000)
+    }, RETENTION_SWEEP_INTERVAL_MS)
     recordingRetentionTimer.unref?.()
   }
   recordingFfmpegPath = resolveBundledFfmpegPath()
