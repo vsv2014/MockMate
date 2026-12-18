@@ -241,8 +241,12 @@ async function rankWithLLM(jobs, resume, targetRole, location, provider, max, ye
   })
   const ranked = Array.isArray(out?.ranked) ? out.ranked : []
   return ranked
-    .filter(r => jobs[r.index])
-    .map(r => ({ ...jobs[r.index], score: Math.max(0, Math.min(100, Number(r.score) || 0)), reason: r.reason || '', gaps: r.gaps || '' }))
+    .filter(r => Number.isInteger(r.index) && r.index >= 0 && r.index < jobs.length)
+    .map(r => ({ ...jobs[r.index],
+      score: Math.max(0, Math.min(100, Number(r.score) || 0)),
+      reason: typeof r.reason === 'string' ? r.reason.slice(0, 300) : '',
+      gaps: typeof r.gaps === 'string' ? r.gaps.slice(0, 300) : '',
+    }))
     .sort((a, b) => b.score - a.score)
     .slice(0, max)
 }

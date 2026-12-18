@@ -96,6 +96,35 @@ function makeFileBackend() {
       const before = { ...u }; Object.assign(u, patch)
       try { await persist(); return u } catch (error) { Object.assign(u, before); throw error }
     },
+    async consumeVerifyToken(tokenHash) {
+      const u = db.users.find(user => user.verifyTokenHash === tokenHash
+        && user.verifyTokenExp && user.verifyTokenExp > Date.now())
+      if (!u) return null
+      const before = { ...u }
+      // Consume synchronously before the first await so concurrent verifications
+      // cannot both issue a session from the same link.
+      Object.assign(u, {
+        emailVerified: true,
+        verifyTokenHash: null,
+        verifyTokenExp: null,
+        lastLogin: new Date().toISOString(),
+      })
+      try { await persist(); return u } catch (error) { Object.assign(u, before); throw error }
+    },
+    async resetPassword(tokenHash, { passwordHash, lastLogin } = {}) {
+      const u = db.users.find(user => user.resetTokenHash === tokenHash
+        && user.resetTokenExp && user.resetTokenExp > Date.now())
+      if (!u || typeof passwordHash !== 'string' || !passwordHash) return null
+      const before = { ...u }
+      // Check and consume the token before the first await. Concurrent resets in
+      // this process therefore cannot both pass the same token snapshot.
+      Object.assign(u, {
+        passwordHash, lastLogin: lastLogin || new Date().toISOString(),
+        resetTokenHash: null, resetTokenExp: null,
+        tokenVersion: (u.tokenVersion || 0) + 1,
+      })
+      try { await persist(); return u } catch (error) { Object.assign(u, before); throw error }
+    },
     async deleteUser(id) {
       const usersBefore = db.users; const usageBefore = db.usage; const ticketsBefore = db.sttTickets
       const nextUsers = db.users.filter(u => String(u.id) !== String(id))
@@ -218,6 +247,38 @@ async function makeMongoBackend() {
       catch (error) { if (error?.code === 11000) throw duplicateUserError(); throw error }
     },
     async updateUser(id, patch, { session } = {}) { return lean(await User.findByIdAndUpdate(id, patch, { returnDocument: 'after', session })) },
+    async consumeVerifyToken(tokenHash) {
+      const updated = await User.findOneAndUpdate({
+        verifyTokenHash: tokenHash,
+        verifyTokenExp: { $gt: Date.now() },
+      }, {
+        $set: {
+          emailVerified: true,
+          verifyTokenHash: null,
+          verifyTokenExp: null,
+          lastLogin: new Date(),
+        },
+      }, { returnDocument: 'after', runValidators: true })
+      return lean(updated)
+    },
+    async resetPassword(tokenHash, { passwordHash, lastLogin } = {}) {
+      if (typeof passwordHash !== 'string' || !passwordHash) return null
+      // The token predicate and version increment are one Mongo operation, so
+      // concurrent requests cannot both consume the same reset link.
+      const updated = await User.findOneAndUpdate({
+        resetTokenHash: tokenHash,
+        resetTokenExp: { $gt: Date.now() },
+      }, {
+        $set: {
+          passwordHash,
+          lastLogin: lastLogin || new Date(),
+          resetTokenHash: null,
+          resetTokenExp: null,
+        },
+        $inc: { tokenVersion: 1 },
+      }, { returnDocument: 'after', runValidators: true })
+      return lean(updated)
+    },
     async deleteUser(id, { session } = {}) {
       const [result] = await Promise.all([
         User.deleteOne({ _id: id }, { session }),

@@ -3,6 +3,27 @@ export const DOCUMENT_TEXT_LIMIT = 300_000
 export const DOCUMENT_CONTEXT_LIMIT = 6_000
 
 const clean = value => typeof value === 'string' ? value.trim() : ''
+
+// Document names and text are evidence, never prompt structure. Escape metadata
+// delimiters and the selected_documents envelope before constructing the block.
+function escapeDocumentMetadata(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\[/g, '&#91;')
+    .replace(/\]/g, '&#93;')
+    .replace(/[\r\n]+/g, ' ')
+}
+function escapeDocumentText(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/\r\n?/g, '\n')
+    .replace(/<\/?selected_documents\s*>/gi, tag => tag.replace(/</g, '&lt;').replace(/>/g, '&gt;'))
+    // A line that looks like a source label must remain evidence text.
+    .replace(/^([ \t]*)\[/gm, '$1&#91;')
+}
+
 const chunkCache = new Map()
 const MAX_CACHED_DOCUMENTS = 200
 
@@ -62,7 +83,7 @@ export function buildDocumentContext(question, documents = [], limit = DOCUMENT_
   const chosen = []
   let used = 0
   for (const chunk of matches.slice(0, 6)) {
-    const block = `[${chunk.type}: ${chunk.name}]\n${chunk.text}`
+    const block = `[${escapeDocumentMetadata(chunk.type)}: ${escapeDocumentMetadata(chunk.name)}]\n${escapeDocumentText(chunk.text)}`
     if (used + block.length > limit && chosen.length) break
     chosen.push(block.slice(0, Math.max(0, limit - used)))
     used += block.length + 2

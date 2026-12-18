@@ -3,6 +3,7 @@
 //   (Linux has no equivalent — overlay IS visible in screen share there.)
 const { app, BrowserWindow, ipcMain, screen, desktopCapturer, globalShortcut, Notification, shell, dialog, safeStorage, powerMonitor, utilityProcess, session, protocol } = require('electron')
 const path = require('path')
+const { pathToFileURL } = require('url')
 const fs = require('fs')
 const { RecordingStore, RETENTION_SWEEP_INTERVAL_MS } = require('./recording-store.cjs')
 const { RecordingController } = require('./recording-controller.cjs')
@@ -107,6 +108,28 @@ function isOwnWindowFocused() {
     if (mainWindow && focused.id === mainWindow.id) return true
     if (setupWindow && !setupWindow.isDestroyed() && focused.id === setupWindow.id) return true
     if (copilotWindow && !copilotWindow.isDestroyed() && focused.id === copilotWindow.id) return true
+    return false
+  } catch { return false }
+}
+
+// IPC is exposed by the preload to every window that uses it. Authorize the
+// actual owning window and main frame, not just a renderer-controlled payload.
+// The setup window is a separate, static first-run surface and is opted into only
+// for the key lifecycle channels below.
+function isTrustedAppSender(event, { allowSetup = false } = {}) {
+  if (!event?.sender || !event?.senderFrame) return false
+  try {
+    const contents = event.sender
+    if (typeof contents.isDestroyed === 'function' && contents.isDestroyed()) return false
+    if (event.senderFrame !== contents.mainFrame) return false
+    const frameUrl = new URL(event.senderFrame.url)
+    if (mainWindow && !mainWindow.isDestroyed() && contents === mainWindow.webContents) {
+      return frameUrl.origin === (isProd ? PROD_URL : DEV_URL)
+    }
+    if (allowSetup && setupWindow && !setupWindow.isDestroyed() && contents === setupWindow.webContents) {
+      const setupUrl = pathToFileURL(path.join(app.getAppPath(), 'setup.html')).href
+      return frameUrl.href === setupUrl
+    }
     return false
   } catch { return false }
 }
@@ -900,6 +923,12 @@ function setupAutoUpdate() {
     setInterval(() => autoUpdater.checkForUpdates().catch(() => {}), 6 * 60 * 60 * 1000)
   } catch (e) { console.error('[updater] unavailable:', e?.message) }
 }
+// Install the process-wide sender boundary before the first IPC registration.
+// This covers updater, capture, auth, window, diagnostics, and navigation channels
+// uniformly; handlers that already have a local guard keep that defense in depth.
+const { setTrustedSenderGuard } = require('./bootstrap.cjs')
+setTrustedSenderGuard(isTrustedAppSender)
+
 // Restart & install the downloaded update now (from the toast's "Restart" button).
 ipcMain.handle('install-update', () => {
   if (!autoUpdaterRef) return { ok: false, error: 'Updater is unavailable.' }
@@ -1702,8 +1731,7 @@ async function connectorOwner() {
   return String(decoded.sub)
 }
 function connectorSender(event) {
-  return event.sender === mainWindow?.webContents
-    && event.senderFrame === mainWindow?.webContents.mainFrame
+  return isTrustedAppSender(event)
 }
 ipcMain.handle('connector-request', async (event, payload = {}) => {
   if (!connectorSender(event)) return { ok: false, error: 'Connector request denied to untrusted window' }
@@ -2058,7 +2086,8 @@ ipcMain.handle('read-session-metrics-summary', () => {
   } catch (e) { return { sessions: 0, error: e.message } }
 })
 
-ipcMain.handle('write-env', (_, content) => {
+ipcMain.handle('write-env', (event, content) => {
+  if (!isTrustedAppSender(event, { allowSetup: true })) return { ok: false, code: 'untrusted_sender' }
   try {
     // Write encrypted userData/.env.enc when safeStorage works (Phase 4). Never write the
     // project-root .env in dev — Vite would restart mid-session. Bundled keys stay hand-edited.
@@ -2071,7 +2100,8 @@ ipcMain.handle('write-env', (_, content) => {
     return { ok: true, encrypted }
   } catch (e) { return { ok: false, error: e.message } }
 })
-ipcMain.handle('remove-provider-key', (_, provider) => {
+ipcMain.handle('remove-provider-key', (event, provider) => {
+  if (!isTrustedAppSender(event, { allowSetup: true })) return { ok: false, code: 'untrusted_sender' }
   const keysByProvider = {
     openai: ['OPENAI_API_KEY', 'OPENAI_MODEL', 'OPENAI_GPT5_MODEL', 'OPENAI_MINI_MODEL', 'OPENAI_MAX_MODEL', 'OPENAI_BALANCED_MODEL', 'OPENAI_FAST_MODEL'],
     anthropic: ['ANTHROPIC_API_KEY', 'ANTHROPIC_FABLE_MODEL', 'ANTHROPIC_OPUS_MODEL', 'ANTHROPIC_SONNET_MODEL', 'ANTHROPIC_SONNET5_MODEL', 'ANTHROPIC_HAIKU_MODEL'],
@@ -2129,13 +2159,17 @@ async function applySavedKeys() {
   if (setupWindow && !setupWindow.isDestroyed()) setupWindow.close()
   return { ok: true }
 }
-ipcMain.handle('apply-keys', () => {
+ipcMain.handle('apply-keys', event => {
+  if (!isTrustedAppSender(event, { allowSetup: true })) return { ok: false, code: 'untrusted_sender' }
   const applied = keyApplyQueue.then(applySavedKeys)
   keyApplyQueue = applied.catch(() => {})
   return applied
 })
 // Kept for compatibility; no longer used by the setup flow.
-ipcMain.handle('relaunch-app', () => { app.relaunch(); app.exit(0) })
+ipcMain.handle('relaunch-app', event => {
+  if (!isTrustedAppSender(event, { allowSetup: true })) return { ok: false, code: 'untrusted_sender' }
+  app.relaunch(); app.exit(0)
+})
 // Open a billing URL in the user's default browser. Scoped to HTTPS Stripe hosts only — the URL
 // comes from the backend, so an allowlist prevents a spoofed/compromised backend from launching an
 // arbitrary link. Allowlisted destinations: Stripe (billing) + GitHub (manual update download).

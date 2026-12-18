@@ -50,6 +50,40 @@ describe('durable usage release', () => {
     const disk = JSON.parse(fs.readFileSync(path.join(dir, 'auth-db.json'), 'utf8'))
     expect(disk.sttTickets).toEqual([])
   })
+
+  it('consumes a password reset token once across concurrent callers', async () => {
+    const user = await store().createUser({ email: 'reset@example.test', passwordHash: 'old-hash' })
+    await store().updateUser(user.id, { resetTokenHash: 'reset-hash', resetTokenExp: Date.now() + 60_000 })
+
+    const results = await Promise.all([
+      store().resetPassword('reset-hash', { passwordHash: 'first-hash' }),
+      store().resetPassword('reset-hash', { passwordHash: 'second-hash' }),
+    ])
+
+    expect(results.filter(Boolean)).toHaveLength(1)
+    const saved = await store().findUserById(user.id)
+    expect(saved.tokenVersion).toBe(1)
+    expect(saved.resetTokenHash).toBeNull()
+    const disk = JSON.parse(fs.readFileSync(path.join(dir, 'auth-db.json'), 'utf8'))
+    expect(disk.users.find(row => row.id === user.id).resetTokenHash).toBeNull()
+  })
+
+  it('consumes an email verification token once across concurrent callers', async () => {
+    const user = await store().createUser({ email: 'verify@example.test', passwordHash: 'old-hash' })
+    await store().updateUser(user.id, { verifyTokenHash: 'verify-hash', verifyTokenExp: Date.now() + 60_000 })
+
+    const results = await Promise.all([
+      store().consumeVerifyToken('verify-hash'),
+      store().consumeVerifyToken('verify-hash'),
+    ])
+
+    expect(results.filter(Boolean)).toHaveLength(1)
+    const saved = await store().findUserById(user.id)
+    expect(saved.emailVerified).toBe(true)
+    expect(saved.verifyTokenHash).toBeNull()
+    const disk = JSON.parse(fs.readFileSync(path.join(dir, 'auth-db.json'), 'utf8'))
+    expect(disk.users.find(row => row.id === user.id).verifyTokenHash).toBeNull()
+  })
 })
 
 describe('Mongo identity lookup failure semantics', () => {
@@ -99,5 +133,30 @@ describe('Mongo identity lookup failure semantics', () => {
       tokenHash: 'ticket-hash', userId: String(userId), expiresAt,
     })
     expect(findOneAndDelete).toHaveBeenCalledWith({ tokenHash: 'ticket-hash' })
+  })
+
+  it('uses one conditional Mongo update to consume a reset token', async () => {
+    const update = vi.spyOn(mongoose.models.User, 'findOneAndUpdate').mockResolvedValue(null)
+    await expect(store().resetPassword('reset-hash', { passwordHash: 'new-hash' })).resolves.toBeNull()
+    expect(update).toHaveBeenCalledWith(
+      { resetTokenHash: 'reset-hash', resetTokenExp: { $gt: expect.any(Number) } },
+      {
+        $set: expect.objectContaining({ passwordHash: 'new-hash', resetTokenHash: null, resetTokenExp: null }),
+        $inc: { tokenVersion: 1 },
+      },
+      { returnDocument: 'after', runValidators: true },
+    )
+  })
+
+  it('uses one conditional Mongo update to consume a verification token', async () => {
+    const update = vi.spyOn(mongoose.models.User, 'findOneAndUpdate').mockResolvedValue(null)
+    await expect(store().consumeVerifyToken('verify-hash')).resolves.toBeNull()
+    expect(update).toHaveBeenCalledWith(
+      { verifyTokenHash: 'verify-hash', verifyTokenExp: { $gt: expect.any(Number) } },
+      {
+        $set: expect.objectContaining({ emailVerified: true, verifyTokenHash: null, verifyTokenExp: null }),
+      },
+      { returnDocument: 'after', runValidators: true },
+    )
   })
 })

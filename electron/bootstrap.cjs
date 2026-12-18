@@ -118,7 +118,21 @@ shell.openExternal = function guardedOpenExternal(url, options) {
   }
   return originalOpenExternal(url, options)
 }
-module.exports = { externalNavigationAllowed }
+// main.cjs installs the owning-window/main-frame policy before registering IPC.
+// Keep this process-wide wrapper fail-closed until that policy is available.
+let trustedSenderGuard = null
+function setTrustedSenderGuard(guard) {
+  trustedSenderGuard = typeof guard === 'function' ? guard : null
+}
+const SETUP_IPC_CHANNELS = new Set(['write-env', 'remove-provider-key', 'apply-keys', 'relaunch-app'])
+function ipcSenderAllowed(channel, event) {
+  try {
+    return typeof trustedSenderGuard === 'function'
+      && trustedSenderGuard(event, { allowSetup: SETUP_IPC_CHANNELS.has(channel) })
+  } catch { return false }
+}
+function untrustedIpcResult() { return { ok: false, code: 'untrusted_sender' } }
+module.exports = { externalNavigationAllowed, setTrustedSenderGuard }
 
 // ── Exact renderer configuration surface ────────────────────────────────────
 const ENV_KEYS = new Set([
@@ -144,9 +158,18 @@ function sanitizeEnvText(text) {
 }
 
 const originalHandle = ipcMain.handle.bind(ipcMain)
+const originalOn = ipcMain.on.bind(ipcMain)
 ipcMain.handle = function hardenedHandle(channel, handler) {
+  const guardedHandler = (event, ...args) => {
+    if (!ipcSenderAllowed(channel, event)) return untrustedIpcResult()
+    return handler(event, ...args)
+  }
   if (channel === 'write-env') {
-    return originalHandle(channel, (event, content) => handler(event, sanitizeEnvText(content)))
+    // Authorize before sanitizing or writing any renderer-supplied key text.
+    return originalHandle(channel, (event, content) => {
+      if (!ipcSenderAllowed(channel, event)) return untrustedIpcResult()
+      return handler(event, sanitizeEnvText(content))
+    })
   }
   if (channel === 'exclude-from-capture') {
     // Round-5 review fix: this hardened handler intercepts the channel BEFORE any
@@ -158,6 +181,7 @@ ipcMain.handle = function hardenedHandle(channel, handler) {
     // The response reports BOTH window ids so the renderer can verify the PiP
     // itself (not just the opener) was protected — no false-positive confirms.
     return originalHandle(channel, event => {
+      if (!ipcSenderAllowed(channel, event)) return untrustedIpcResult()
       if (process.platform === 'linux') return { ok: false, unsupported: true }
       try {
         const sender = BrowserWindow.fromWebContents(event.sender)
@@ -169,7 +193,18 @@ ipcMain.handle = function hardenedHandle(channel, handler) {
       } catch (error) { return { ok: false, error: error?.message || 'Capture protection failed' } }
     })
   }
-  return originalHandle(channel, handler)
+  return originalHandle(channel, guardedHandler)
+}
+ipcMain.on = function guardedOn(channel, handler) {
+  return originalOn(channel, (event, ...args) => {
+    if (!ipcSenderAllowed(channel, event)) {
+      // sendSync callers must not receive a path, URL, bounds, or other main-
+      // process value from an untrusted window.
+      if (event && typeof event === 'object') event.returnValue = null
+      return
+    }
+    return handler(event, ...args)
+  })
 }
 
 // Every new Win/macOS window is protected synchronously before its first frame can be shown.

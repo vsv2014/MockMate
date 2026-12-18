@@ -152,6 +152,36 @@ describe('findJobs provider/contract', () => {
     expect(completeJSON).toHaveBeenCalledOnce()
   })
 
+  it('ignores malformed AI rank indexes instead of inventing job records', async () => {
+    vi.mocked(availableProviders).mockReturnValue([{ id: 'gemini', label: 'Gemini' }])
+    vi.mocked(completeJSON).mockResolvedValue({
+      ranked: [
+        { index: 'length', score: 100, reason: 'not a board job', gaps: '' },
+        { index: 'constructor', score: 99, reason: 'not a board job', gaps: '' },
+        { index: 0, score: 88, reason: 'Real board job', gaps: '' },
+      ],
+    })
+    vi.mocked(fetchWithTimeout).mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        jobs: [{
+          id: 41,
+          title: 'Backend Engineer',
+          company_name: 'Co',
+          candidate_required_location: 'Worldwide',
+          description: 'Backend Node APIs',
+          tags: ['backend'],
+          publication_date: '2026-03-01',
+          url: 'https://example.com/job/41',
+        }],
+      }),
+    })
+
+    const out = await findJobs({ resume: 'Backend Node engineer', targetRole: 'Backend Engineer' })
+    expect(out.jobs).toHaveLength(1)
+    expect(out.jobs[0]).toMatchObject({ id: 41, title: 'Backend Engineer', score: 88 })
+  })
+
   it('falls back to keyword when AI ranker throws', async () => {
     vi.mocked(availableProviders).mockReturnValue([{ id: 'gemini', label: 'Gemini' }])
     vi.mocked(completeJSON).mockRejectedValue(new Error('LLM down'))
