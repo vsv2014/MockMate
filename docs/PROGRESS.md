@@ -92,7 +92,7 @@ external actions or data that only the founder can supply.**
 | `npm audit --omit=dev --audit-level=high` | exit 0, **0 production vulnerabilities**; full audit 11 moderate / 0 high / 0 critical, all dev-only electron-builder chain (glob/minimatch) — triaged and accepted | 2026-12-18 |
 | skills CLI lifecycle — Codex + Cursor agents | all 9 skills install → list → remove ✓ per agent (land in cross-agent `.agents/skills/`); compatibility matrix updated | 2026-12-18 |
 | Agensi submission pre-check | all 9 summaries ≤300 chars (main listing was 308 → trimmed to 288), tags ≤10, use cases ≤8; all 9 zips 6–8 files / ≤26 KB (limits 100 / 5 MB); appendix with copy for skills 2–9 added — still NOT submitted | 2026-12-18 |
-| Push + PR | branch pushed, **PR #194** raised against main (merged origin/main first — unshallow fix for unrelated-histories false alarm); all locally-runnable CI steps green on merged tree (1,965 tests) | 2026-12-18 |
+| Push + PR | branch pushed, **PR #194** raised against main (merged origin/main first — unshallow fix for unrelated-histories false alarm); all locally-runnable CI steps green on merged tree (1,965 tests); **all GitHub checks pass**: verify-desktop 2m29s, windows-tests 3m31s, verify-skills (new workflow) 28s, verify 1m26s, Vercel | 2026-12-18 |
 | `npx skills add vsv2014/MockMate --skill mockmate-design-rehearsal` | clones repo, discovers skills layout, fails `SKILLS_NO_VALID_SKILLS` **only because skills/ not on remote yet** | 2026-12-18 |
 | Not run here | doctor's electron-binary bootstrap (sandbox blocks release-assets.githubusercontent.com), physical-device tests, live marketplace imports | pending |
 
