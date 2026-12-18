@@ -13,6 +13,23 @@ const expected = {
 }
 const safeTarVersion = '8.1.9'
 
+// Keep the packaging-only ESM update explicit. The stable electron-builder
+// release still declares the older ASAR/universal chain, so these overrides are
+// intentional compatibility pins rather than an accidental transitive upgrade.
+const expectedPackagingOverrides = {
+  '@electron/asar': '4.3.4',
+  '@electron/universal': '3.0.6',
+  glob: '14.0.9',
+}
+const expectedResolvedPackaging = {
+  'node_modules/@electron/asar': '4.3.4',
+  'node_modules/@electron/universal': '3.0.6',
+  'node_modules/glob': '14.0.9',
+  'node_modules/minimatch': '11.0.18',
+  'node_modules/filelist/node_modules/minimatch': '5.1.9',
+  'node_modules/rimraf': '4.3.1',
+}
+
 function assert(condition, message) {
   if (!condition) throw new Error(message)
 }
@@ -35,5 +52,14 @@ assert(lock.packages?.['node_modules/electron-builder']?.version === expected['e
 assert(lock.packages?.['node_modules/electron-updater']?.version === expected['electron-updater'], 'resolved electron-updater version must match')
 assert(pkg.overrides?.tar === safeTarVersion, `tar override must be ${safeTarVersion}`)
 assert(lock.packages?.['node_modules/tar']?.version === safeTarVersion, `resolved tar must be ${safeTarVersion}`)
+for (const [name, version] of Object.entries(expectedPackagingOverrides)) {
+  assert(pkg.overrides?.[name] === version, `${name} override must be ${version}`)
+}
+assert(pkg.overrides?.['app-builder-lib']?.minimatch === '11.0.18', 'app-builder-lib minimatch override must be 11.0.18')
+assert(pkg.overrides?.filelist?.minimatch === '5.1.9', 'filelist must retain its compatible minimatch 5.1.9')
+assert(pkg.overrides?.temp?.rimraf === '4.3.1', 'temp rimraf override must be 4.3.1')
+for (const [packagePath, version] of Object.entries(expectedResolvedPackaging)) {
+  assert(lock.packages?.[packagePath]?.version === version, `resolved ${packagePath} must be ${version}`)
+}
 
-console.log(`Platform dependency contract verified: Electron ${expected.electron}, builder ${expected['electron-builder']}, updater ${expected['electron-updater']}, tar ${safeTarVersion}`)
+console.log(`Platform dependency contract verified: Electron ${expected.electron}, builder ${expected['electron-builder']}, updater ${expected['electron-updater']}, tar ${safeTarVersion}, ASAR ${expectedPackagingOverrides['@electron/asar']}, universal ${expectedPackagingOverrides['@electron/universal']}`)

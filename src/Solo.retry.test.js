@@ -190,7 +190,21 @@ describe('replacing a Solo practice question', () => {
 })
 
 describe('Solo reviewed Kit grounding', () => {
-  it('sends only explicitly enabled imported Kit notes when embeddings and connectors are unavailable', async () => {
+  const reviewedKitCases = [
+    { label: 'connected notes', notes: {
+      provider: 'github', connectedAccountId: 'fixture-account',
+      sourceId: 'example/notes:rollback.md', title: 'Rollback notes',
+      text: 'Kubernetes rollback uses release revision history.',
+      selectedByUser: true, kitId: 'rollback-kit',
+    } },
+    { label: 'public job description', notes: {
+      provider: 'publicjob', connectedAccountId: null, accountLabel: '',
+      sourceId: 'https://boards.greenhouse.io/acme/jobs/4711', title: 'Platform Engineer — Acme',
+      text: 'Canonical URL: https://boards.greenhouse.io/acme/jobs/4711\nKubernetes rollback uses release revision history.',
+      selectedByUser: true, kitId: 'rollback-kit', revision: 'rev-1',
+    } },
+  ]
+  it.each(reviewedKitCases)('sends only explicitly enabled imported Kit $label when embeddings and connectors are unavailable', async ({ notes }) => {
     vi.stubGlobal('localStorage', memoryStorage())
     vi.stubGlobal('sessionStorage', memoryStorage())
     sessionStorage.setItem('mm-active-account-scope', 'test')
@@ -198,12 +212,6 @@ describe('Solo reviewed Kit grounding', () => {
     vi.stubGlobal('window', { electronAPI: { connectors: { request: connectorRequest } } })
     embeddingFetch.mockRejectedValue(new Error('Embedding provider unavailable'))
     const kitId = 'rollback-kit'
-    const notes = {
-      provider: 'github', connectedAccountId: 'fixture-account',
-      sourceId: 'example/notes:rollback.md', title: 'Rollback notes',
-      text: 'Kubernetes rollback uses release revision history.',
-      selectedByUser: true, kitId,
-    }
     const preview = await previewSelectedSource(notes)
     const { record } = await approveSelectedSource(preview, notes, { approved: true })
     expect(await approveSelectedSource(preview, notes, { approved: true })).toMatchObject({

@@ -104,7 +104,9 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
 
   // Never show a Kit from a stale workspace/identity after account switching.
   const currentKit = loadInterviewKitState().kits.find(kit => kit.id === activeKit?.id) || null
-  const providerEntries = Object.entries(SOURCE_TYPES)
+  // Public URL imports have their own Jobs workflow and never appear as OAuth
+  // accounts or connected-account source types here.
+  const providerEntries = Object.entries(SOURCE_TYPES).filter(([, meta]) => meta.connected !== false)
   const pendingCount = imports.filter(x => x.selectedForLive === false).length
   const reviewQueue = buildProfessionalReviewQueue(professional, imports)
   const evidenceEvaluation = evaluateProfessionalEvidence(professional, imports)

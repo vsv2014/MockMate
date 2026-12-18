@@ -1019,6 +1019,7 @@ function ElectronShell({ auth }) {
           onSettings={() => setView('settings')}
           onOpenCareer={seed => { setCareerSeed(seed); setView('career') }}
           onUseForInterview={(job, destination) => useJobForInterview({ job }, destination)}
+          kits={kits} activeKit={activeKit} onOpenKits={() => setView('kits')}
           embedded
         />
       </div>

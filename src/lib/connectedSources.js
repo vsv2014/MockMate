@@ -2,6 +2,7 @@
 // A pasted item is NOT a connected external account; no provider credentials are stored here.
 import { activeAccountScope, getScopedItem, setScopedItem } from './accountScope.js'
 import { addDoc, listDocs, listKitDocs, removeDoc, removeKitDoc, replaceReviewedImportedDoc } from './docs.js'
+import { normalizeJobPostingUrl } from '../../shared/companyBoards.js'
 
 export const APPROVED_IMPORTS_KEY = 'mm-arch-approved-imports-v1'
 export const MAX_SOURCE_BYTES = 250 * 1024
@@ -10,6 +11,10 @@ export const SOURCE_TYPES = Object.freeze({
   github: Object.freeze({ label: 'GitHub Markdown', mimeType: 'text/markdown' }),
   googledrive: Object.freeze({ label: 'Google Drive document text', mimeType: 'text/plain' }),
   googlecalendar: Object.freeze({ label: 'Google Calendar event notes', mimeType: 'text/calendar-event' }),
+  publicjob: Object.freeze({
+    label: 'Public job description', mimeType: 'text/plain', documentType: 'jd',
+    connected: false, requireKit: true,
+  }),
 })
 const clean = (v, max = 300) => String(v ?? '').trim().slice(0, max)
 const fail = message => { throw new Error(message) }
@@ -36,12 +41,22 @@ function sourceFields(input) {
   const sourceId = clean(input.sourceId, 512)
   if (/[\u0000-\u001f\u007f]/.test(sourceId)) fail('Invalid source identifier characters')
   if (!title || !sourceId) fail('A source title and source ID are required')
+  const kitId = clean(input.kitId, 180) || null
+  if (type.requireKit && !kitId) fail('Choose a preparation Kit before importing a public job description')
+  const connectedAccountId = clean(input.connectedAccountId, 200) || null
+  if (provider === 'publicjob') {
+    if (connectedAccountId) fail('A public job posting cannot be bound to a connected account')
+    let canonicalUrl
+    try { canonicalUrl = normalizeJobPostingUrl(sourceId).canonicalUrl }
+    catch { fail('Unsupported public job URL; use a canonical Greenhouse or Lever posting') }
+    if (canonicalUrl !== sourceId) fail('Use the canonical public job URL without tracking parameters')
+  }
   return {
     provider, mimeType: type.mimeType, title, sourceId,
     accountLabel: clean(input.accountLabel, 140),
-    connectedAccountId: clean(input.connectedAccountId, 200) || null,
+    connectedAccountId,
     revision: clean(input.revision, 120),
-    kitId: clean(input.kitId, 180) || null,
+    kitId,
     text: normalizeSourceText(input.text),
   }
 }
@@ -115,7 +130,8 @@ export async function approveSelectedSource(preview, input, { approved = false, 
   if (!approved) fail('Explicit approval is required before importing')
   const scope = activeAccountScope()
   if (!preview || preview.accountScope !== scope) fail('Account changed since preview')
-  const original = preview.connectedAccountId
+  const tracksPostingRevision = !!preview.connectedAccountId || preview.provider === 'publicjob'
+  const original = tracksPostingRevision
     ? loadRecords().findLast(row => sameSource(row, preview) && documentExists(row))
     : null
   const fresh = await previewSelectedSource(input)
@@ -127,7 +143,7 @@ export async function approveSelectedSource(preview, input, { approved = false, 
   const records = loadRecords()
   const old = records.find(row => sameSource(row, fresh) && row.sha256 === fresh.sha256 && documentExists(row))
   if (old) return { record: { ...old }, existing: true }
-  if (fresh.connectedAccountId) {
+  if (fresh.connectedAccountId || fresh.provider === 'publicjob') {
     const current = records.findLast(row => sameSource(row, fresh) && documentExists(row))
     if (current?.id !== original?.id || current?.sha256 !== original?.sha256)
       fail('Approved source changed during import; review the latest revision and try again')
@@ -138,9 +154,10 @@ export async function approveSelectedSource(preview, input, { approved = false, 
   }
   const retained = records.filter(documentExists)
   if (retained.length >= MAX_RECORDS) fail('Approved import limit reached; remove an import before adding another')
+  const sourceType = SOURCE_TYPES[fresh.provider]
   const doc = addDoc({
-    name: `[${SOURCE_TYPES[fresh.provider].label}] ${fresh.title}`,
-    type: fresh.provider === 'googlecalendar' ? 'supporting' : 'knowledge',
+    name: `[${sourceType.label}] ${fresh.title}`,
+    type: sourceType.documentType || (fresh.provider === 'googlecalendar' ? 'supporting' : 'knowledge'),
     text: fresh.text, source: 'reviewed-import', selected: false, kitId: fresh.kitId,
   })
   if (!doc) fail('Document save failed; check local storage capacity')

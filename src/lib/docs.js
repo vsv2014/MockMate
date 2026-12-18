@@ -64,6 +64,14 @@ export function normalizeDocType(type) {
   const t = String(type || 'document').toLowerCase()
   return DOC_TYPES.includes(t) ? t : 'document'
 }
+
+/** Hide duplicate manual bio fields, but keep approved public JDs selectable. */
+export function isHiddenBioDocument(doc, hideBioTypes = false) {
+  if (!hideBioTypes) return false
+  return doc?.type === 'resume'
+    || (doc?.type === 'jd' && doc?.source !== 'reviewed-import')
+}
+
 function toMeta(d) {
   return {
     id: d.id, name: d.name, type: d.type, source: d.source || 'local', addedAt: d.addedAt,
@@ -128,7 +136,9 @@ export function addDoc({ name, type = 'document', text, selected = true, source,
   const docs = load(); const body = String(text); const t = normalizeDocType(type); const src = inferredSource(name, source)
   const ownerKitId = kitId ? String(kitId) : null
   const inScope = doc => belongsToScope(doc, ownerKitId)
-  const upsert = t === 'resume' || t === 'jd'
+  // Reviewed imports are independent provenance records. In particular, a new
+  // public JD must never replace a user-authored or previously imported JD.
+  const upsert = (t === 'resume' || t === 'jd') && src !== 'reviewed-import'
   if (upsert) {
     const profileIndex = docs.findIndex(d => inScope(d) && d.type === t && (d.source || inferredSource(d.name)) === 'profile')
     const uploadedIndex = docs.findIndex(d => inScope(d) && d.type === t && (d.source || inferredSource(d.name)) !== 'profile')

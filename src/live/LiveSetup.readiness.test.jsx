@@ -1,8 +1,12 @@
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { webcrypto } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import LiveSetup from './LiveSetup.jsx'
 import { apiFetch } from '../lib/apiClient'
+import { approveSelectedSource } from '../lib/connectedSources.js'
+import { getKitSelectedDocIds, retrieveContext, setKitDocSelected } from '../lib/docs.js'
+import { previewJobDescription } from '../lib/jobDescriptionImport.js'
 
 const hooks = vi.hoisted(() => ({ slots: [], index: 0, pending: [], buttons: new Map(), checkboxes: [] }))
 vi.mock('react', async importOriginal => {
@@ -55,10 +59,23 @@ const providerResponse = (deepgram = false, providers = []) => ({ ok: true, json
   providers, deepgram,
 }) })
 
+function memoryStorage() {
+  const values = new Map()
+  return {
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, String(value)),
+    removeItem: key => values.delete(key),
+  }
+}
+
 describe('Live setup readiness', () => {
   beforeEach(() => {
     hooks.slots = []
     vi.mocked(apiFetch).mockReset()
+    vi.stubGlobal('localStorage', memoryStorage())
+    vi.stubGlobal('sessionStorage', memoryStorage())
+    sessionStorage.setItem('mm-active-account-scope', 'live-test')
+    vi.stubGlobal('crypto', webcrypto)
     vi.stubGlobal('window', { electronAPI: { platform: 'win32', getAudioSources: vi.fn(async () => []) } })
   })
 
@@ -122,5 +139,62 @@ describe('Live setup readiness', () => {
     expect(hooks.buttons.get('Start Live →').disabled).toBe(false)
     hooks.buttons.get('Start Live →').onClick()
     expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ sourceId: 'microphone' }))
+  })
+
+  it('passes an explicitly selected approved Kit JD to Live and retrieval', async () => {
+    window.electronAPI.platform = 'linux'
+    const connectorRequest = vi.fn()
+    window.electronAPI.connectors = { request: connectorRequest }
+    vi.mocked(apiFetch).mockImplementation(path => {
+      if (path === '/api/providers') return Promise.resolve(providerResponse(true, [{ id: 'openai' }]))
+      if (path === '/api/embed') return Promise.reject(new Error('offline embedding fixture'))
+      return Promise.resolve({ ok: false })
+    })
+    const fetchImpl = vi.fn(async () => ({ ok: true, json: async () => ({
+      name: 'Acme',
+      jobs: [{ id: 4711, title: 'Platform Engineer', updated_at: 'rev-1',
+        location: { name: 'Hyderabad' }, content: '<p>Build reliable systems.</p>' }],
+    }) }))
+    const { input, preview } = await previewJobDescription(
+      'https://boards.greenhouse.io/acme/jobs/4711', { kitId: 'kit-a', fetchImpl },
+    )
+    const { record } = await approveSelectedSource(preview, input, { approved: true })
+    expect(getKitSelectedDocIds('kit-a')).toEqual([])
+    expect(await retrieveContext('Build reliable systems', { docIds: [], kitId: 'kit-a' })).toBe('')
+
+    const onStart = vi.fn()
+    const props = {
+      initialKit: { id: 'kit-a', name: 'Acme role' },
+      initialProfile: { targetRole: 'Platform Engineer' }, onStart,
+    }
+    expect(render(props)).toContain('0 sources ready')
+    await flush()
+    expect(render(props)).toContain('0 sources ready')
+    setKitDocSelected('kit-a', record.documentId, true)
+    // The lightweight SSR harness has no nested Documents mount while this
+    // section is collapsed; reinitialize its parent state for the new selection.
+    hooks.slots = []
+    hooks.pending = []
+    render(props)
+    await flush()
+    const html = render(props)
+    expect(html).toContain('1 source ready')
+    expect(getKitSelectedDocIds('kit-a')).toEqual([record.documentId])
+    hooks.checkboxes[0].onChange({ target: { checked: true } })
+    render(props)
+    expect(hooks.buttons.get('Start Live →').disabled).toBe(false)
+    hooks.buttons.get('Start Live →').onClick()
+
+    const session = onStart.mock.calls[0][0]
+    expect(session.interviewConfig).toMatchObject({
+      kitId: 'kit-a', selectedDocumentIds: [record.documentId],
+    })
+    const grounding = await retrieveContext('Build reliable systems', {
+      docIds: session.interviewConfig.selectedDocumentIds,
+      kitId: session.interviewConfig.kitId, budgetMs: 500,
+    })
+    expect(grounding).toContain('Build reliable systems')
+    expect(grounding).toContain(input.sourceId)
+    expect(connectorRequest).not.toHaveBeenCalled()
   })
 })
