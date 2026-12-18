@@ -27,7 +27,7 @@ Three sections:
 | QA2 | Payments? Pilots? | None — $0 revenue to date | docs/PROGRESS.md, docs/COMMERCIAL_PRICING.md |
 | QA3 | Execution proof line (video, deck) | Shipped v1.7.0 unsigned Windows preview (2026-12-03); **1,975 tests passing / 213 files** (2026-12-18); 9 published skills with reproducible packaging pipeline; 27-group capability inventory | repo gates + docs/CAPABILITY_INVENTORY.md |
 | QA4 | Test-count references in drafts | Current suite is 1,975 (was 1,853 earlier the same day) — drafts updated | `npx vitest run`, 2026-12-18 |
-| QA5 | Skill installs to date | 0 on the GitHub route (skills/ lands on default branch with PR #194); local/CLI installs verified but not counted centrally | docs/PROGRESS.md |
+| QA5 | Skill installs to date | 0 installs by third parties; GitHub route live and self-verified 2026-12-18 (main @ ea47b37) — our own verification is not adoption and is not counted | docs/PROGRESS.md |
 | QA6 | Legal/compliance status | ToS/privacy are unreviewed drafts; no compliance claims made | docs/LEGAL_SECURITY_CHECKLIST.md |
 
 ## B — Founder-only (no record exists; answer honestly or mark NOT YET)

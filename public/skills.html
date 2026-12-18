@@ -60,12 +60,12 @@ footer a{color:var(--accent2)}
     <select id="agent" aria-label="Target agent"></select>
   </div>
   <div class="cmdbox"><code id="global-cmd">npx skills add vsv2014/MockMate --skill mockmate-design-rehearsal</code><button class="copy" id="global-copy" type="button">Copy</button></div>
-  <div class="note" id="status-note"><b>Status:</b> the GitHub install route activates when the skills line is on the default branch (PR #194). Until then, install from a local checkout — <code>npx skills add /path/to/MockMate/skills/&lt;skill&gt;</code>. Every skill below is verified: spec validation, deterministic packaging, and install lifecycle on Claude Code, Codex, and Cursor.</div>
+  <div class="note" id="status-note"><b>Status: live.</b> The GitHub route works since the skills line merged to the default branch (verified end-to-end 2026-12-18, main @ <code>ea47b37</code>) — <code>-a &lt;agent&gt; -y</code> installs into your project's agent skills directory; add <code>-g</code> for user-wide. Every skill below is verified: spec validation, deterministic packaging, and install lifecycle on Claude Code, Codex, and Cursor.</div>
 
   <div class="grid" id="grid"></div>
   <div class="empty" id="empty" hidden>No skills match that search.</div>
 
-  <div class="note"><b>Troubleshooting:</b> <code>[SKILLS_NO_VALID_SKILLS]</code> means the repository's default branch does not yet contain <code>skills/</code> — use the local-checkout command. Zips are not accepted as CLI sources; extract them and add the directory, or use the GitHub route. Full matrix, version-pinned release URLs, update/uninstall, and the evidence &amp; limits list: <a href="https://github.com/vsv2014/MockMate/blob/main/skills/README.md" target="_blank" rel="noopener">skills/README.md</a>.</div>
+  <div class="note"><b>Troubleshooting:</b> <code>[SKILLS_NO_VALID_SKILLS]</code> means a misspelled <code>--skill</code> name or a fork/ref without <code>skills/</code> — check <code>--list</code>, or use the local-checkout command. Zips are not accepted as CLI sources; extract them and add the directory, or use the GitHub route. Full matrix, version-pinned release URLs, update/uninstall, and the evidence &amp; limits list: <a href="https://github.com/vsv2014/MockMate/blob/main/skills/README.md" target="_blank" rel="noopener">skills/README.md</a>.</div>
 </main>
 <footer>MockMate — AI-powered professional readiness and rehearsal. · <a href="/">Home</a> · <a href="/download.html">Download</a> · <a href="/investors.html">Investors</a> · <a href="https://github.com/vsv2014/MockMate" target="_blank" rel="noopener">Source</a></footer>
 <script src="/skills-data.js"></script>

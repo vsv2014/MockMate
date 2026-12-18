@@ -50,7 +50,7 @@ external actions or data that only the founder can supply.**
 ## C. Prioritized backlog (next actions, in order)
 
 1. ~~Push branch~~ **done (2026-12-18, authorized)** — pushed
-   `arena/79992db5-mockmate` and raised **PR #194** (mergeable; Desktop CI,
+   `arena/79992db5-mockmate` and raised **PR #194** — **MERGED 2026-12-18** as `ea47b37` (user-authorized; all six checks green: verify, verify-skills, verify-desktop, windows-tests, install-smoke, Vercel). Pre-merge status: Desktop CI,
    Skills CI, Windows jobs queued). Remaining: after merge to default
    branch, verify `npx skills add vsv2014/MockMate --skill
    mockmate-design-rehearsal` end-to-end and record the result here.

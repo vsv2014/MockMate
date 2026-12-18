@@ -34,7 +34,7 @@ npx skills add vsv2014/MockMate --skill mockmate-design-rehearsal -a cursor
                                             npx skills add vsv2014/MockMate --skill mockmate-design-rehearsal -a opencode
 ```
 
-Omit `-a` to use the CLI's detected default. List every skill name with
+Omit `-a` to use the CLI's detected default. Add `-y` for non-interactive runs (CI/scripts) — without it the CLI prompts for an agent selection. List every skill name with
 `npx skills add vsv2014/MockMate --list`. Other options:
 
 ```bash
@@ -48,15 +48,18 @@ Omit `-a` to use the CLI's detected default. List every skill name with
 npx skills add vsv2014/MockMate
 ```
 
-### Status note (GitHub route)
+### Status note (GitHub route) — LIVE, verified 2026-12-18
 
-The GitHub-sourced command is verified for CLI syntax, repository cloning,
-and skill discovery. It succeeds end-to-end once `skills/` is on the
-repository's default branch (track PR #194). Until then, install from a
-local checkout:
+The GitHub route works end-to-end since `skills/` landed on the default
+branch (main @ `ea47b37`, PR #194 merged 2026-12-18). Verified with the
+real CLI: `-a <agent> -y` installs into the project's agent directory
+(e.g. `.claude/skills/`); omitting `-a` with `-y` installs into the
+project's `.agents/skills/`; add `-g` for a user-wide install. A
+`skills-lock.json` pins the source commit for every installed skill.
 
 ```bash
-npx skills add /path/to/MockMate/skills/mockmate-design-rehearsal
+npx skills add vsv2014/MockMate --skill mockmate-design-rehearsal -a claude-code -y
+npx skills add /path/to/MockMate/skills/mockmate-design-rehearsal   # local fallback
 ```
 
 ### Version-pinned install (immutable)
@@ -94,7 +97,7 @@ Copy the skill directory into your agent's skills location —
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `[SKILLS_NO_VALID_SKILLS]` on `vsv2014/MockMate` | `skills/` not yet on the default branch | Use the local-checkout command above, or wait for PR #194 to merge |
+| `[SKILLS_NO_VALID_SKILLS]` on `vsv2014/MockMate` | Misspelled `--skill` name, a fork/ref without `skills/`, or a ref predating 2026-12-18 | Check the name with `--list`; fall back to the local-checkout command |
 | Zip source rejected by the CLI | The CLI installs from directories/GitHub/skills.sh URLs, not zips | Extract the release zip and add the directory, or use the GitHub route |
 | Skill installs but never activates | Agent does not read that skills location | Pass `-a <agent>` explicitly; check the compatibility matrix in docs/SKILLS_ECOSYSTEM.md |
 | `npx skills` asks to select an agent | No detected agent config | Add `-a claude-code` (or your agent) |
