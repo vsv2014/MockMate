@@ -46,6 +46,7 @@
     "verify:public-boundary": "node scripts/verify-public-boundary.mjs",
     "skill:validate": "node scripts/skill-package.mjs validate",
     "skill:package": "node scripts/skill-package.mjs package",
+    "skills:data": "node scripts/generate-skills-data.mjs",
     "provenance:sbom": "node scripts/generate-provenance.mjs"
   },
   "build": {

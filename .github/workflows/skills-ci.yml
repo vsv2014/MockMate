@@ -34,6 +34,8 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: Validate skill contracts (frontmatter, dir structure)
         run: npm run skill:validate
+      - name: Website skills metadata is fresh (generated from frontmatter)
+        run: node scripts/generate-skills-data.mjs --check
       - name: Packaging pipeline unit tests (incl. network-pattern scan)
         run: npx vitest run scripts/skill-package.test.js
       - name: Public boundary
