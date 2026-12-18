@@ -9,11 +9,11 @@ import { Field } from './auth/ui.jsx'
 import { AppShell } from './Dashboard.jsx'
 
 describe('readable and reachable desktop pages', () => {
-  it('uses readable key labels and inputs instead of 12px settings text', () => {
+  it('uses compact key labels and inputs without undersized settings text', () => {
     const html = renderToString(<ApiKeysPanel />)
-    expect(html).toContain('font-size:25px')
-    expect(html).toContain('font-size:24px')
-    expect(html).not.toMatch(/font-size:(?:9|10|11|12|13|14)(?:\.\d+)?px/)
+    expect(html).toContain('font-size:16px')
+    expect(html).toContain('font-size:14px')
+    expect(html).not.toMatch(/font-size:(?:[1-9]|1[0-2])(?:\.\d+)?px/)
   })
   it('preserves a viewport scroll owner in auth with large fields', () => {
     const html = renderToString(<AuthShell><Field id="test" label="API key" value="" onChange={() => {}} /></AuthShell>)

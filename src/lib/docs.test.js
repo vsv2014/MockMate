@@ -6,7 +6,7 @@ import {
   getSelectedDocIds, getKitSelectedDocIds, setDocSelected, setKitDocSelected,
   setDocType, setKitDocType, filterDocsForRetrieve, DOC_TYPES,
   sampleChunksForIndex, retrieveContext, canReuseSpeculativeRag, captureRetrievalSnapshot, matchesRetrievalSnapshot,
-  documentIndexStatus, prepareDocumentIndex, warmDocs,
+  documentIndexStatus, prepareDocumentIndex, warmDocs, isHiddenBioDocument,
 } from './docs.js'
 
 const store = new Map()
@@ -39,6 +39,16 @@ describe('N05: corrupt document recovery without losing original bytes', () => {
       expect(saved).toBeNull()
       expect(store.get('mm-docs::guest')).toBe('{broken private document data')
     } finally { localStorage.setItem = prev }
+  })
+})
+
+describe('document visibility', () => {
+  it('keeps reviewed public JDs selectable while hiding duplicate manual bio fields', () => {
+    expect(isHiddenBioDocument({ type: 'jd', source: 'profile' }, true)).toBe(true)
+    expect(isHiddenBioDocument({ type: 'jd', source: 'upload' }, true)).toBe(true)
+    expect(isHiddenBioDocument({ type: 'jd', source: 'reviewed-import' }, true)).toBe(false)
+    expect(isHiddenBioDocument({ type: 'resume', source: 'reviewed-import' }, true)).toBe(true)
+    expect(isHiddenBioDocument({ type: 'jd', source: 'profile' }, false)).toBe(false)
   })
 })
 

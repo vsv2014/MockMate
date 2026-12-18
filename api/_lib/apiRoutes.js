@@ -5,6 +5,7 @@
 import { makeReport, availableProviders, allProviders, describeAutomaticRouting, listModels, getModelDiscoveryStatus, testProviderConnection, deepgramConfigured, deepgramToken, searchConfigured, mintToken, embed, isLoopbackAddress, isHostedDeploy } from './core.js'
 import { interviewerTurn, evaluateSolo, generateHint, analyzeScreen, streamHint } from './interview.js'
 import { findJobs } from './jobs.js'
+import { publicJobDescription } from './publicJobDescription.js'
 import { atsScore, tailorResume, referralMessage, resumeLatex } from './career.js'
 import { archRuntimeSummary, recordArchMetric, reasoningPolicy as defaultReasoningPolicy } from '../../backend/src/arch.js'
 import { applyArchReasoningPolicy, isProviderFailureError, OPERATION_BY_PATH } from './routePolicy.js'
@@ -24,7 +25,8 @@ export const API_ROUTE_CONTRACT = [
   { method: 'POST', path: '/api/embed' }, { method: 'POST', path: '/api/report' },
   { method: 'POST', path: '/api/interview' }, { method: 'POST', path: '/api/evaluate' },
   { method: 'POST', path: '/api/hint' }, { method: 'POST', path: '/api/analyze-screen' },
-  { method: 'POST', path: '/api/jobs' }, { method: 'POST', path: '/api/ats-score' },
+  { method: 'POST', path: '/api/jobs' }, { method: 'POST', path: '/api/public-job-description' },
+  { method: 'POST', path: '/api/ats-score' },
   { method: 'POST', path: '/api/tailor-resume' }, { method: 'POST', path: '/api/referral' },
   { method: 'POST', path: '/api/resume-latex' }, { method: 'POST', path: '/api/hint-stream' },
 ]
@@ -174,9 +176,9 @@ export function registerApiRoutes(app, opts = {}) {
     }
   })
 
-  const post = (path, fn, key) => app.post(path, ...guard, async (req, res) => {
+  const post = (path, fn, key, { meter = true, lightAuth = false } = {}) => app.post(path, ...(lightAuth ? guardLight : guard), async (req, res) => {
     if (responseClosed(res)) {
-      await runMeter(onLlmFailure, req, path, 'release')
+      if (meter) await runMeter(onLlmFailure, req, path, 'release')
       return
     }
     const startedAt = Date.now()
@@ -190,11 +192,11 @@ export function registerApiRoutes(app, opts = {}) {
       // not a global bucket contaminated by unrelated slow operations.
       recordArchMetric(`turn_latency_ms:${OPERATION_BY_PATH[path] || 'default'}`, Date.now() - startedAt)
       reservationSettled = true
-      await runMeter(onLlm, req, path, 'consume')
+      if (meter) await runMeter(onLlm, req, path, 'consume')
       if (!closed && !responseClosed(res)) res.json(key ? { [key]: out } : out)
     } catch (e) {
       // The provider may have received the request before cancellation or invalid output.
-      if (!reservationSettled) {
+      if (!reservationSettled && meter) {
         if (attemptedManagedCompletion()) await runMeter(onLlm, req, path, 'consume')
         else await runMeter(onLlmFailure, req, path, 'release')
       }
@@ -214,6 +216,9 @@ export function registerApiRoutes(app, opts = {}) {
   post('/api/hint', generateHint, 'hint')
   post('/api/analyze-screen', analyzeScreen, 'analysis')
   post('/api/jobs', findJobs)
+  // Public posting extraction is read-only: authenticate when hosted, but never
+  // consume or release an LLM reservation for this operation.
+  post('/api/public-job-description', publicJobDescription, null, { meter: false, lightAuth: true })
   post('/api/ats-score', atsScore)
   post('/api/tailor-resume', tailorResume)
   post('/api/referral', referralMessage)

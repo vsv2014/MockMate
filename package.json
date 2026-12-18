@@ -212,6 +212,18 @@
     "wait-on": "9.5.1"
   },
   "overrides": {
+    "@electron/asar": "4.3.4",
+    "@electron/universal": "3.0.6",
+    "glob": "14.0.9",
+    "app-builder-lib": {
+      "minimatch": "11.0.18"
+    },
+    "filelist": {
+      "minimatch": "5.1.9"
+    },
+    "temp": {
+      "rimraf": "4.3.1"
+    },
     "mammoth": {
       "argparse": "3.0.4"
     },

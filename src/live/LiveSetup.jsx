@@ -6,7 +6,7 @@ import Documents from '../Documents'
 import { isManaged } from '../lib/aiMode'
 import { getAnswerStyle, setAnswerStyle as persistAnswerStyle } from '../lib/aiSettings'
 import { apiFetch } from '../lib/apiClient'
-import { addDoc, getSelectedDocIds, getKitSelectedDocIds, listDocs, listKitDocs } from '../lib/docs'
+import { addDoc, getSelectedDocIds, getKitSelectedDocIds, listDocs, listKitDocs, isHiddenBioDocument } from '../lib/docs'
 import { buildInterviewConfig, CUSTOM_INSTRUCTIONS_STORE_MAX } from '../lib/interviewConfig'
 import { CODING_LANGUAGES, LANGUAGES } from '../lib/languages'
 import { liveModelOptions, loadModelSelection, persistModelSelection, resolveLiveProviderSelection } from '../lib/modelPicker'
@@ -142,7 +142,7 @@ export default function LiveSetup({ onStart, onHome, recoveredLive, onRecoverLiv
   // Mic preflight is amber (may hear you); SysAudio on Win/mac is green.
   const micMode = sourceId === 'microphone'
   const audioPreflightColor = micMode ? '#fbbf24' : (isLinux ? '#fbbf24' : '#4ade80')
-  const selectedExtraCount = documentMeta.filter(d => d.type !== 'resume' && d.type !== 'jd' && d.selected !== false).length
+  const selectedExtraCount = documentMeta.filter(d => d.selected !== false && d.type !== 'resume' && !isHiddenBioDocument(d, true)).length
   const contextSourceCount = Number(!!profile.resume?.trim()) + Number(!!profile.jobDescription?.trim()) + selectedExtraCount
   const startBlocker = !inElectron && !isDevLocal ? 'Open the desktop app to start.'
     : service.status === 'checking' ? 'Checking AI and voice readiness…'
