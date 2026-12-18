@@ -1,0 +1,33 @@
+{
+  "$schema": "https://skills.sh/schemas/skills.sh.schema.json",
+  "notGrouped": "bottom",
+  "groupings": [
+    {
+      "title": "Interview rehearsal",
+      "description": "Structured practice skills for software engineering interviews. Run on your agent's own model; no MockMate account required.",
+      "skills": [
+        "mockmate-design-rehearsal",
+        "mockmate-hld-rehearsal",
+        "mockmate-behavioral-rehearsal"
+      ]
+    },
+    {
+      "title": "Interview preparation",
+      "description": "Role-specific kit building with honest resume-to-JD gap analysis.",
+      "skills": [
+        "mockmate-role-interview-kit",
+        "mockmate-arch-critique",
+        "mockmate-resume-gap",
+        "mockmate-tech-communication",
+        "mockmate-professional-readiness"
+      ]
+    },
+    {
+      "title": "Coding practice",
+      "description": "Honest coding-round practice with edge-case and complexity review.",
+      "skills": [
+        "mockmate-coding-practice"
+      ]
+    }
+  ]
+}

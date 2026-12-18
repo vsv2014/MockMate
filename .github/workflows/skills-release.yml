@@ -1,0 +1,187 @@
+name: Skills Release
+
+# Release lifecycle for the Agent Skills line — independent of desktop and
+# mobile releases. Publishes version-pinned GitHub Release assets:
+#   per-skill ZIPs + aggregate manifest.json + SHA256SUMS.txt
+#
+# AUTHORIZATION BOUNDARIES (do not weaken):
+# - Never triggers on pull_request. PR validation lives in skills-ci.yml.
+# - Publish paths are: (a) pushing a `skills-v*` tag (requires push rights
+#   on the repository) or (b) workflow_dispatch (requires write access and
+#   an explicit version input). Fork PRs cannot reach either path.
+# - Releases are IMMUTABLE: publication never overwrites an existing
+#   release's assets. Re-running with a matching tag verifies checksums and
+#   exits as a no-op; a checksum mismatch fails loudly (recovery = publish
+#   a new patch version, or delete the release manually after review —
+#   never silently replace assets).
+# - Private/commercial material must never be added to skills/ or the
+#   release assets (public-boundary gate enforces this).
+
+on:
+  push:
+    tags:
+      - 'skills-v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Bundle version to release (semver, must match root plugin.json version)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: skills-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.21.0
+
+      - name: Resolve release version and tag
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            version="${{ inputs.version }}"
+            tag="skills-v${version}"
+            # Create the version tag on the dispatched ref if it does not exist yet.
+            if ! git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+              git tag "${tag}" "${{ github.sha }}"
+              git push origin "${tag}"
+            fi
+          else
+            tag="${GITHUB_REF_NAME}"
+            version="${tag#skills-v}"
+          fi
+          if ! [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid version: ${version}" >&2; exit 1
+          fi
+          # Tag version must match the bundle manifest version (root plugin.json).
+          bundle_version="$(node -p "require('./plugin.json').version")"
+          if [ "${bundle_version}" != "${version}" ]; then
+            echo "Tag version ${version} != plugin.json version ${bundle_version}" >&2; exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      - run: npm ci --ignore-scripts
+      - name: Validate skill contracts
+        run: npm run skill:validate
+      - name: Packaging pipeline tests (incl. network-pattern and manifest scans)
+        run: npx vitest run scripts/skill-package.test.js
+      - name: Public boundary
+        run: npm run verify:public-boundary
+      - name: Package all skills (deterministic, twice)
+        run: |
+          npm run skill:package
+          cp skills/dist/SHA256SUMS.txt /tmp/sums-first.txt
+          npm run skill:package
+          diff /tmp/sums-first.txt skills/dist/SHA256SUMS.txt
+      - name: Verify aggregate manifest covers every skill
+        run: |
+          node -e "
+          const fs = require('fs');
+          const manifest = JSON.parse(fs.readFileSync('skills/dist/manifest.json', 'utf8'));
+          const dirs = fs.readdirSync('skills')
+            .filter(d => d !== 'dist')
+            .filter(d => fs.statSync('skills/' + d).isDirectory());
+          const keys = Object.keys(manifest.skills);
+          if (keys.length !== dirs.length) { console.error('manifest', keys.length, '!= dirs', dirs.length); process.exit(1); }
+          for (const d of dirs) if (!manifest.skills[d]) { console.error('missing:', d); process.exit(1); }
+          console.log('manifest covers', keys.length, 'skills');
+          "
+      - name: Verify release assets contain no private markers or network patterns
+        run: |
+          ! grep -riE 'BEGIN (RSA |EC )?PRIVATE KEY|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}' skills/dist/
+          echo "no credential patterns in release assets"
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: skills-dist-${{ steps.meta.outputs.version }}
+          path: |
+            skills/dist/*.zip
+            skills/dist/manifest.json
+            skills/dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: skills-dist-${{ needs.build.outputs.version }}
+          path: dist-in
+      - name: Stage verified assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp dist-in/*.zip dist-in/manifest.json dist-in/SHA256SUMS.txt dist/
+          cd dist
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Idempotent publication (never overwrite immutable assets)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists — verifying assets match (no overwrite)."
+            mkdir -p existing && cd existing
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir . --pattern '*' || true
+            mismatch=0
+            while read -r _ file; do
+              if [ ! -f "../dist/$file" ]; then echo "asset extra in release: $file"; mismatch=1; continue; fi
+              if ! cmp -s "$file" "../dist/$file"; then echo "MISMATCH: $file"; mismatch=1; fi
+            done < <(sha256sum * 2>/dev/null | awk '{print $1, $2}')
+            for f in ../dist/*; do
+              base="$(basename "$f")"
+              if [ ! -f "$base" ]; then echo "asset missing from release: $base"; mismatch=1; fi
+            done
+            if [ "$mismatch" -ne 0 ]; then
+              echo "Existing release assets differ from rebuild. Immutable releases are never overwritten." >&2
+              echo "Recovery: publish a new patch version, or delete the release manually after review." >&2
+              exit 1
+            fi
+            echo "Assets verified identical — idempotent no-op."
+            exit 0
+          fi
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "Agent Skills ${{ needs.build.outputs.version }}" \
+            --notes-file dist/SHA256SUMS.txt \
+            --latest=false
+          echo "Published release $TAG"
+
+      - name: Attest build provenance for release assets
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/*.zip
+            dist/manifest.json
+            dist/SHA256SUMS.txt

@@ -1,0 +1,25 @@
+{
+  "name": "mockmate-interview-skills",
+  "version": "1.0.0",
+  "description": "Interview preparation skills: design rehearsal (LLD/HLD), role kits, coding practice, architecture critique, behavioral rehearsal, resume gap analysis, technical communication, and professional readiness with evidence-grounded output",
+  "author": {
+    "name": "MockMate"
+  },
+  "license": "MIT",
+  "keywords": [
+    "interview",
+    "system-design",
+    "lld",
+    "hld",
+    "rehearsal",
+    "kit",
+    "coding",
+    "architecture",
+    "behavioral",
+    "resume",
+    "communication",
+    "readiness",
+    "preparation"
+  ],
+  "skills": "./skills/"
+}

@@ -29,6 +29,23 @@ Use Node.js 24.x. Follow the lockfile install commands in [Run from source](READ
 
 Linux and Windows CI also exercise packaged entry points. OS permissions, audio, screen-share previews, installer upgrades, rollback, and credential storage require the relevant packaged-device checks. [Desktop CI](.github/workflows/desktop-ci.yml) · [Release checklist](docs/RELEASE_CHECKLIST.md)
 
+## Agent Skills (standalone, no app required)
+
+Public skills live in `skills/` and install with the standard skills CLI:
+
+```bash
+npx skills add vsv2014/MockMate --skill mockmate-design-rehearsal   # GitHub route (after skills/ is on the default branch)
+npx skills add ./skills/mockmate-design-rehearsal                   # local checkout route
+npm run skill:validate    # spec + safety validation
+npm run skill:package     # deterministic zip + manifest → skills/dist/ (gitignored)
+```
+
+Nine skills ship in `skills/` (design, HLD, role kit, coding, architecture
+critique, behavioral, resume gap, technical communication, readiness). See
+[skills/README.md](skills/README.md) for the index, update/uninstall
+commands, and per-route verification status. Skill work does not require the
+desktop build; desktop release blockers do not gate skill readiness.
+
 ## Choose the owner
 
 - Route or UI work starts in the feature’s renderer directory. The account shell owns navigation and session lifetime.

@@ -1,0 +1,17 @@
+{
+  "name": "mockmate-skills",
+  "owner": {
+    "name": "MockMate",
+    "url": "https://github.com/vsv2014/MockMate"
+  },
+  "metadata": {
+    "description": "MockMate public Agent Skills for professional interview rehearsal and preparation"
+  },
+  "plugins": [
+    {
+      "name": "mockmate-interview-skills",
+      "source": "./",
+      "description": "Interview preparation skills: design rehearsal (LLD/HLD), role kits, coding practice, architecture critique, behavioral rehearsal, resume gap analysis, technical communication, and professional readiness with evidence-grounded output"
+    }
+  ]
+}

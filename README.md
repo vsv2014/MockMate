@@ -33,8 +33,19 @@ GitHub Releases lists published builds. The validation record tracks which funct
 | Managed AI and connected accounts | Configuration, authorization and native/hosted verification dependent; the public preview is BYOK-only |
 | Local session recording | Source-only, Windows-first; not in the v1.7.0 installer. Windows capture, codecs, packaging and FFmpeg licensing gates remain open |
 | Mobile companion | Private beta; no general store release |
+| Agent Skills (9 standalone skills) | Each verified locally (validator, packaging pipeline, install lifecycle + security audit on Claude Code, Codex, and Cursor); GitHub-sourced install activates once pushed to the default branch |
 
 See the [mobile runbook](docs/MOBILE_BETA.md) and [validation status](docs/evidence/VALIDATION_STATUS.md). Do not use CI success as proof of physical-device acceptance.
+
+## Install in your AI agent
+
+Standalone skills run on your agent's own model — no MockMate Desktop or account required. Nine skills cover the preparation line: low-level and high-level design rehearsal, role-specific kits, coding practice, architecture critique, behavioral rehearsal, resume gap analysis, technical communication, and professional readiness:
+
+```bash
+npx skills add vsv2014/MockMate --skill mockmate-design-rehearsal
+```
+
+The example above installs the starter skill: a structured low-level design rehearsal (clarify → initial design → changed requirement → evidence-grounded scorecard). Swap the `--skill` value for any skill in the index. Manual install instructions, update/uninstall commands, and the full skill index are in [skills/README.md](skills/README.md). Skill content is MIT-licensed and makes no network requests of its own.
 
 ## Privacy and responsible use
 

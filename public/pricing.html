@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Pricing — MockMate</title>
+<meta name="description" content="MockMate pricing: free Agent Skills today; desktop preview with your own keys; Pro and team tiers as clearly-labeled hypotheses, not live offers." />
+<link rel="icon" href="/icon.png" />
+<style>
+:root{--bg:#f4f0e9;--paper:#fbf9f4;--ink:#1c1a16;--muted:#6d685e;--faint:#a39d91;--border:rgba(28,26,22,.10);--border2:rgba(28,26,22,.16);--accent:#0d9488;--accent2:#0f766e;--soft:rgba(13,148,136,.10);--amber:#a16207;--radius:18px}
+@media (prefers-color-scheme:dark){:root{--bg:#141311;--paper:#1f1d1a;--ink:#f2efe8;--muted:#a8a296;--faint:#78736a;--border:rgba(242,239,232,.12);--border2:rgba(242,239,232,.2);--soft:rgba(45,212,191,.12);--amber:#d97706}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+nav{position:sticky;top:0;z-index:50;display:flex;align-items:center;gap:18px;padding:12px 22px;background:var(--bg);border-bottom:1px solid var(--border)}
+nav .logo{display:flex;align-items:center;gap:9px;font-weight:800;font-size:17px;color:var(--ink);text-decoration:none}
+nav .spacer{flex:1}nav a.nl{color:var(--muted);text-decoration:none;font-size:14px;font-weight:600}nav a.nl:hover{color:var(--accent2)}
+.btn{display:inline-flex;align-items:center;padding:11px 18px;border-radius:12px;font-weight:700;font-size:14.5px;text-decoration:none;background:linear-gradient(150deg,var(--accent),var(--accent2));color:#fff}
+main{width:min(920px,100% - 40px);margin:0 auto;padding:44px 0 80px}
+h1{font-size:clamp(30px,4.5vw,42px);letter-spacing:-.03em;margin:10px 0 12px}
+.tag{display:inline-block;font-size:11.5px;font-weight:800;letter-spacing:.09em;text-transform:uppercase;color:var(--accent2);background:var(--soft);padding:5px 11px;border-radius:999px}
+.lede{color:var(--muted);max-width:740px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;margin-top:24px}
+.card{background:var(--paper);border:1px solid var(--border);border-radius:16px;padding:22px;display:flex;flex-direction:column;gap:8px}
+.card.live{border-color:var(--accent)}
+.card h2{margin:4px 0;font-size:19px;letter-spacing:-.02em}
+.price{font-size:26px;font-weight:800;letter-spacing:-.02em}
+.price small{font-size:13px;font-weight:600;color:var(--muted)}
+.card p{margin:0;font-size:14px;color:var(--muted);flex:1}
+.badge{align-self:flex-start;font-size:10.5px;font-weight:800;letter-spacing:.07em;padding:3px 9px;border-radius:999px;background:var(--soft);color:var(--accent2)}
+.badge.hyp{background:rgba(161,98,7,.14);color:var(--amber)}
+@media (prefers-color-scheme:dark){.badge.hyp{color:#d97706}}
+.card a{color:var(--accent2);font-weight:700;font-size:14px;text-decoration:none}
+.note{margin-top:28px;border:1px dashed var(--border2);border-radius:14px;padding:16px 18px;font-size:14px;color:var(--muted)}
+.note b{color:var(--ink)}
+footer{border-top:1px solid var(--border);padding:26px 22px;color:var(--faint);font-size:13px;text-align:center}
+footer a{color:var(--accent2)}
+</style>
+</head>
+<body>
+<nav>
+  <a class="logo" href="/"><img src="/icon.png" width="24" height="24" alt="" /><span>MockMate</span></a>
+  <span class="spacer"></span>
+  <a class="nl" href="/">Home</a>
+  <a class="nl" href="/skills.html">Skills</a>
+  <a class="nl" href="/download.html">Download</a>
+  <a class="nl" href="/roadmap.html">Roadmap</a>
+  <a class="btn" href="/investors.html">Investors</a>
+</nav>
+<main>
+  <span class="tag">Pricing</span>
+  <h1>Free where it builds trust. Paid where it earns it.</h1>
+  <p class="lede">Two tiers are real today (free). Everything else on this page is an <b>explicitly labeled hypothesis</b> we intend to validate before building — no checkout exists, and nothing here is a live offer.</p>
+
+  <div class="grid">
+    <div class="card live">
+      <span class="badge">LIVE TODAY</span>
+      <h2>Agent Skills</h2>
+      <div class="price">Free <small>· no account</small></div>
+      <p>All nine MIT-licensed skills: design &amp; HLD rehearsal, role kits, coding, architecture critique, behavioral, resume gap, technical communication, readiness scoring. Install into Claude Code, Codex, Cursor, or any Agent Skills agent.</p>
+      <a href="/skills.html">Install in one command →</a>
+    </div>
+    <div class="card live">
+      <span class="badge">LIVE TODAY (PREVIEW)</span>
+      <h2>Desktop Preview</h2>
+      <div class="price">Free <small>· bring your own keys</small></div>
+      <p>Windows x64 preview: rehearsal modes, session history, kits, real-time assistant (organizer-authorized). You pay your AI provider directly (BYOK); an optional metered backend exists for users who prefer not to manage keys. Unsigned preview — disclosed.</p>
+      <a href="/download.html">Download →</a>
+    </div>
+    <div class="card">
+      <span class="badge hyp">HYPOTHESIS — NOT FOR SALE</span>
+      <h2>Pro</h2>
+      <div class="price">$8–12 <small>/month (proposed)</small></div>
+      <p>Candidate: deeper score history, unlimited role-specific kits, priority release channel, commercial skill packs. Validation plan: landing-page signal + paid-pilot conversations before a single line of billing code. Zero subscribers exist — by design, until validated.</p>
+      <a href="/investors.html">Why we're disciplined about this →</a>
+    </div>
+    <div class="card">
+      <span class="badge hyp">HYPOTHESIS — NOT FOR SALE</span>
+      <h2>Teams &amp; Partners</h2>
+      <div class="price">Quote <small>(untested)</small></div>
+      <p>Candidate: cohort readiness scoring for bootcamps/training partners, private deployment, SSO. Pipeline and pilot outlines live in the repository's GTM docs — 0 partners contacted to date. No pricing is published because nothing has been validated.</p>
+      <a href="https://github.com/vsv2014/MockMate/blob/main/docs/GTM_PIPELINE.md" target="_blank" rel="noopener">See the GTM pipeline →</a>
+    </div>
+  </div>
+
+  <div class="note"><b>How to read this page:</b> "Live" rows have shipped product behind them. "Hypothesis" rows are internal proposals — we do not fabricate subscriber counts, discounts, or urgency, and we will not charge for anything until the corresponding product exists and the price has been validated. Competitor reference points (for internal planning only): Solidroad ~$23K/yr enterprise median, Hyperbound ~$70/user/mo, InterviewFlowAI $1.99 per scored roleplay.</div>
+</main>
+<footer>MockMate — AI-powered professional readiness and rehearsal. · <a href="/">Home</a> · <a href="/roadmap.html">Roadmap</a> · <a href="/changelog.html">Changelog</a> · <a href="/trust.html">Trust</a></footer>
+</body>
+</html>

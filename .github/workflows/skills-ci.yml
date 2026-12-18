@@ -1,0 +1,102 @@
+name: Skills CI
+
+# Keeps the Agent Skills line verified: frontmatter/dir contract, packaging
+# pipeline tests, deterministic multi-skill artifacts, and public boundary.
+# This workflow only validates; publishing stays release-gated.
+
+on:
+  pull_request:
+    paths:
+      - 'skills/**'
+      - 'scripts/skill-package*'
+      - 'skills.sh.json'
+      - '.claude-plugin/**'
+      - '.cursor-plugin/**'
+      - '.github/workflows/skills-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: skills-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-skills:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.21.0
+      - run: npm ci --ignore-scripts
+      - name: Validate skill contracts (frontmatter, dir structure)
+        run: npm run skill:validate
+      - name: Website skills metadata is fresh (generated from frontmatter)
+        run: node scripts/generate-skills-data.mjs --check
+      - name: Packaging pipeline unit tests (incl. network-pattern scan)
+        run: npx vitest run scripts/skill-package.test.js
+      - name: Public boundary
+        run: npm run verify:public-boundary
+      - name: Package all skills and verify determinism
+        run: |
+          npm run skill:package
+          cp skills/dist/SHA256SUMS.txt /tmp/sums-first.txt
+          npm run skill:package
+          diff /tmp/sums-first.txt skills/dist/SHA256SUMS.txt
+      - name: Aggregate manifest covers every skill
+        run: |
+          node -e "
+          const fs = require('fs');
+          const manifest = JSON.parse(fs.readFileSync('skills/dist/manifest.json', 'utf8'));
+          const dirs = fs.readdirSync('skills')
+            .filter(d => d !== 'dist')
+            .filter(d => fs.statSync('skills/' + d).isDirectory());
+          const keys = Object.keys(manifest.skills);
+          if (keys.length !== dirs.length) {
+            console.error('manifest skills', keys.length, '!= skill dirs', dirs.length);
+            process.exit(1);
+          }
+          for (const d of dirs) {
+            if (!manifest.skills[d]) { console.error('missing from manifest:', d); process.exit(1); }
+          }
+          console.log('manifest covers', keys.length, 'skills');
+          "
+
+  # Executes the real skills CLI against the built packages — an agent-
+  # tooling smoke test (install -> verify SKILL.md -> remove). This is the
+  # automated execution test; live LLM agent runs remain manual evidence.
+  install-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.21.0
+      - name: Install every skill via the skills CLI into a clean directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          cd "$work"
+          count=0
+          for dir in "$GITHUB_WORKSPACE"/skills/*/; do
+            name="$(basename "$dir")"
+            [ "$name" = "dist" ] && continue
+            npx -y skills add "$dir" --agent claude-code -y >/dev/null
+            test -f "$work/.claude/skills/$name/SKILL.md"
+            count=$((count + 1))
+          done
+          echo "installed and verified $count skills"
+          test "$count" -ge 9
+          npx -y skills list --agent claude-code | tee list.txt
+          for dir in "$GITHUB_WORKSPACE"/skills/*/; do
+            name="$(basename "$dir")"
+            [ "$name" = "dist" ] && continue
+            npx -y skills remove "$name" -y --agent claude-code >/dev/null
+          done
+          test ! -d "$work/.claude/skills" || test -z "$(ls -A "$work/.claude/skills")"
+          echo "cleanup verified"

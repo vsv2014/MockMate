@@ -27,6 +27,7 @@ npm-debug.log*
 # Generated artifacts (reproducible, never source-controlled)
 artifacts/
 marketing-output/
+skills/dist/
 
 # OS / editor cruft
 .DS_Store

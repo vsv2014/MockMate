@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Guided demo — MockMate</title>
+<meta name="description" content="A zero-install guided walkthrough of a MockMate design rehearsal: scenario, honest clarification, changed requirement, and what an evidence-grounded scorecard looks like. No AI runs in your browser." />
+<link rel="icon" href="/icon.png" />
+<style>
+:root{--bg:#f4f0e9;--bg2:#efe9df;--paper:#fbf9f4;--surface:#fff;--ink:#1c1a16;--muted:#6d685e;--faint:#a39d91;--border:rgba(28,26,22,.10);--border2:rgba(28,26,22,.16);--accent:#0d9488;--accent2:#0f766e;--soft:rgba(13,148,136,.10);--red:rgba(160,40,40,.10);--shadow:0 18px 40px -16px rgba(28,26,22,.18);--radius:18px}
+@media (prefers-color-scheme:dark){:root{--bg:#141311;--bg2:#1b1a17;--paper:#1f1d1a;--surface:#24221f;--ink:#f2efe8;--muted:#a8a296;--faint:#78736a;--border:rgba(242,239,232,.12);--border2:rgba(242,239,232,.2);--soft:rgba(45,212,191,.12);--red:rgba(224,120,120,.12)}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+nav{position:sticky;top:0;z-index:50;display:flex;align-items:center;gap:18px;padding:12px 22px;background:var(--bg);border-bottom:1px solid var(--border)}
+nav .logo{display:flex;align-items:center;gap:9px;font-weight:800;font-size:17px;color:var(--ink);text-decoration:none}
+nav .spacer{flex:1}nav a.nl{color:var(--muted);text-decoration:none;font-size:14px;font-weight:600}nav a.nl:hover{color:var(--accent2)}
+.btn{display:inline-flex;align-items:center;gap:8px;padding:11px 18px;border-radius:12px;font-weight:700;font-size:14.5px;text-decoration:none;border:1px solid transparent;cursor:pointer}
+.btn-p{background:linear-gradient(150deg,var(--accent),var(--accent2));color:#fff}.btn-s{background:var(--paper);color:var(--ink);border-color:var(--border2)}
+main{width:min(860px,100% - 40px);margin:0 auto;padding:40px 0 80px}
+h1{font-size:clamp(28px,4vw,40px);letter-spacing:-.03em;margin:10px 0 10px}
+.tag{display:inline-block;font-size:11.5px;font-weight:800;letter-spacing:.09em;text-transform:uppercase;color:var(--accent2);background:var(--soft);padding:5px 11px;border-radius:999px}
+.lede{color:var(--muted);max-width:720px}
+.banner{margin-top:18px;background:var(--soft);border:1px solid var(--border2);border-radius:12px;padding:12px 16px;font-size:13.5px;color:var(--muted)}
+.banner b{color:var(--ink)}
+.progress{display:flex;gap:8px;margin:26px 0 6px}
+.progress span{height:6px;flex:1;border-radius:99px;background:var(--bg2)}
+.progress span.on{background:linear-gradient(90deg,var(--accent),var(--accent2))}
+.beat{background:var(--paper);border:1px solid var(--border);border-radius:var(--radius);padding:24px;margin-top:16px}
+.beat .step{font-size:11.5px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--accent2)}
+.beat h2{margin:6px 0 8px;font-size:21px;letter-spacing:-.02em}
+.beat p{color:var(--muted);font-size:15px}
+.quote{background:var(--bg2);border-left:3px solid var(--accent);border-radius:0 10px 10px 0;padding:12px 16px;font-size:14.5px;color:var(--ink);margin:12px 0}
+textarea{width:100%;min-height:110px;border:1px solid var(--border2);border-radius:12px;background:var(--surface);color:var(--ink);font:14.5px/1.55 ui-sans-serif,system-ui;padding:12px 14px;resize:vertical}
+button.beat-btn{margin-top:12px;padding:10px 18px;border-radius:12px;border:0;background:linear-gradient(150deg,var(--accent),var(--accent2));color:#fff;font:700 14.5px ui-sans-serif,system-ui;cursor:pointer}
+button.ghost{background:var(--paper);color:var(--ink);border:1px solid var(--border2)}
+.rows{width:100%;border-collapse:collapse;font-size:14px;margin-top:10px}
+.rows th,.rows td{border-bottom:1px solid var(--border);padding:9px 8px;text-align:left;vertical-align:top}
+.rows th{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--faint)}
+.rows td.q{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;color:var(--muted)}
+.score{font-weight:800;font-family:ui-monospace,Menlo,monospace}
+.tagline{display:inline-block;font-size:11px;font-weight:800;padding:3px 9px;border-radius:999px;background:var(--red);color:#a04141;letter-spacing:.05em}
+@media (prefers-color-scheme:dark){.tagline{color:#e08585}}
+.cta{margin-top:22px;display:flex;gap:12px;flex-wrap:wrap}
+footer{border-top:1px solid var(--border);padding:26px 22px;color:var(--faint);font-size:13px;text-align:center}
+footer a{color:var(--accent2)}
+</style>
+</head>
+<body>
+<nav>
+  <a class="logo" href="/"><img src="/icon.png" width="24" height="24" alt="" /><span>MockMate</span></a>
+  <span class="spacer"></span>
+  <a class="nl" href="/">Home</a>
+  <a class="nl" href="/skills.html">Skills</a>
+  <a class="nl" href="/download.html">Download</a>
+  <a class="nl" href="/investors.html">Investors</a>
+  <a class="btn btn-p" href="/skills.html">Get the skill</a>
+</nav>
+<main>
+  <span class="tag">Zero-install demo</span>
+  <h1>Run the rehearsal flow — in your browser.</h1>
+  <p class="lede">A guided walkthrough of the <code>mockmate-design-rehearsal</code> skill: scenario → honest clarification → your design → a changed requirement → what the evidence-grounded scorecard looks like.</p>
+  <div class="banner"><b>Honesty note:</b> no AI runs in your browser on this page. Your typed text stays in your tab and is never scored here — the scorecard below is the skill's published worked example, shown so you can see exactly how grading works. Real scoring of your own answers happens when you install the free skill (one command, no account).</div>
+
+  <div class="progress" id="progress" aria-hidden="true"><span class="on"></span><span></span><span></span><span></span><span></span></div>
+  <div id="stage"></div>
+
+  <div class="cta">
+    <a class="btn btn-p" href="/skills.html">Install the real skill →</a>
+    <button class="btn btn-s" type="button" id="restart" style="cursor:pointer">Restart walkthrough</button>
+  </div>
+</main>
+<footer>MockMate — AI-powered professional readiness and rehearsal. · <a href="/">Home</a> · <a href="/skills.html">Skills</a> · <a href="https://github.com/vsv2014/MockMate/blob/main/skills/mockmate-design-rehearsal/references/examples.md" target="_blank" rel="noopener">Worked examples in the repo</a></footer>
+<script>
+(function () {
+  var stage = document.getElementById('stage');
+  var beat = 0;
+  function setProgress(n) {
+    document.querySelectorAll('#progress span').forEach(function (s, i) { s.className = i <= n ? 'on' : ''; });
+  }
+  function html(s) { stage.innerHTML = s; }
+
+  var beats = [
+    function () { // 0 scenario
+      setProgress(0);
+      html('<div class="beat"><span class="step">Beat 1 of 5 · scenario</span><h2>Equipment lending desk</h2>' +
+        '<p>The interview gives you a system brief: a library lends equipment (cameras, recorders, kits). Members reserve items for date ranges. Staff manage inventory, maintenance, and returns. Your job: design the core system — clarify first, then design.</p>' +
+        '<div class="quote">In the real skill, scenarios come from a built-in bank (foundation → advanced) or you bring your own. The skill discloses only the facts in the brief — it never invents requirements.</div>' +
+        '<button class="beat-btn" id="next">Start with clarification →</button></div>');
+      document.getElementById('next').onclick = function () { beat = 1; beats[1](); };
+    },
+    function () { // 1 clarify
+      setProgress(1);
+      html('<div class="beat"><span class="step">Beat 2 of 5 · honest clarification</span><h2>Ask a clarifying question</h2>' +
+        '<p>What would you ask before designing? Pick one — or type your own below.</p>' +
+        '<div id="options"></div>' +
+        '<textarea id="myq" placeholder="Or type your own clarifying question…"></textarea>' +
+        '<button class="beat-btn ghost" id="submitq" type="button">Submit question →</button>' +
+        '<div id="answer" hidden></div></div>');
+      var options = [
+        'Are reservations single-item, or can one booking span a kit of items?',
+        'What happens when two members reserve the same item for overlapping dates?',
+        'Who is allowed to mark an item under maintenance?'
+      ];
+      var wrap = document.getElementById('options');
+      options.forEach(function (o) {
+        var b = document.createElement('button');
+        b.className = 'beat-btn ghost'; b.style.display = 'block'; b.style.width = '100%'; b.style.marginTop = '8px';
+        b.textContent = o;
+        b.onclick = function () { show(o); };
+        wrap.appendChild(b);
+      });
+      function show(q) {
+        document.getElementById('myq').value = q;
+        var a = document.getElementById('answer');
+        a.hidden = false;
+        a.innerHTML = '<div class="quote"><b>The skill\'s answer pattern:</b> it responds only from the disclosed brief. ' +
+          'Anything not in the brief comes back as <i>"not disclosed — state your assumption and continue"</i> — never a fabricated requirement. ' +
+          'This is the honesty contract every MockMate skill follows.</div>' +
+          '<button class="beat-btn" id="next2">Write your initial design →</button>';
+        document.getElementById('next2').onclick = function () { beat = 2; beats[2](); };
+      }
+      document.getElementById('submitq').onclick = function () {
+        var v = document.getElementById('myq').value.trim();
+        show(v || options[0]);
+      };
+    },
+    function () { // 2 design
+      setProgress(2);
+      html('<div class="beat"><span class="step">Beat 3 of 5 · initial design</span><h2>Sketch your design</h2>' +
+        '<p>Describe the core entities and how a reservation becomes atomic. A few sentences is enough for the walkthrough — your text is not scored in the browser.</p>' +
+        '<textarea id="design" placeholder="e.g. Members, Items, Reservations… how overlaps are rejected…"></textarea>' +
+        '<button class="beat-btn" id="submitd" type="button">Submit design →</button>' +
+        '<div id="dnote" hidden></div></div>');
+      document.getElementById('submitd').onclick = function () {
+        var a = document.getElementById('dnote');
+        a.hidden = false;
+        a.innerHTML = '<div class="quote"><b>What happens next in the real skill:</b> you\'d face a changed requirement mid-rehearsal, then receive a scorecard where every score above 0 must quote a contiguous line of <i>your</i> answer. ' +
+          'Below is the skill\'s published worked example — the <b>sample</b> weak answer and how it grades — so you can see the mechanics.</div>' +
+          '<button class="beat-btn" id="next3">Show me the changed requirement →</button>';
+        document.getElementById('next3').onclick = function () { beat = 3; beats[3](); };
+      };
+    },
+    function () { // 4 changed requirement + scorecard
+      setProgress(3);
+      html('<div class="beat"><span class="step">Beat 4 of 5 · changed requirement</span><h2>Mid-design twist</h2>' +
+        '<div class="quote"><b>The interviewer adds:</b> "Peak season: two lending desks in different cities share one inventory pool. Reservations must not double-book across desks, and a desk can go offline without blocking the other."</div>' +
+        '<p>In the real skill you revise your design against this twist — then the scorecard arrives. Continue to see the published example scorecard.</p>' +
+        '<button class="beat-btn" id="showcard">Show the example scorecard →</button></div>');
+      document.getElementById('showcard').onclick = function () { beat = 4; beats[4](); };
+    },
+    function () { // scorecard example
+      setProgress(4);
+      html('<div class="beat"><span class="step">Beat 5 of 5 · evidence-grounded scorecard</span>' +
+        '<h2>How grading works <span class="tagline">PUBLISHED EXAMPLE — NOT YOUR INPUT</span></h2>' +
+        '<p>Excerpt from the skill\'s worked example (<code>references/examples.md</code>): a deliberately weak sample answer — <i>"I will use classes and design patterns. There is a Library with items and members. Reservations go in a list…"</i> — graded as follows:</p>' +
+        '<table class="rows"><thead><tr><th>Criterion</th><th>Score</th><th>Why (quoted from the sample answer)</th></tr></thead><tbody>' +
+        '<tr><td>Correctness</td><td class="score">1/5</td><td class="q">"Reservations go in a list" — names reservation, no interval model</td></tr>' +
+        '<tr><td>Design quality</td><td class="score">1/5</td><td class="q">"There is a Library with items and members" — lists objects, no responsibilities</td></tr>' +
+        '<tr><td>State ownership</td><td class="score">0/5</td><td class="q">No authority defined anywhere in the answer</td></tr>' +
+        '<tr><td>Concurrency</td><td class="score">0/5</td><td class="q">"I check if the item is free and then add it" — check-then-add race, no atomicity</td></tr>' +
+        '<tr><td>Failure / testing / trade-offs</td><td class="score">0/5 each</td><td class="q">Absent from the sample — absence is graded, never assumed</td></tr>' +
+        '</tbody></table>' +
+        '<p style="margin-top:14px"><b>The rule that matters:</b> keyword-inference is forbidden. <i>"Design patterns"</i> earns nothing without a mechanism — and the corrective action quotes a real fix (half-open UTC intervals, one transaction, adjacent-interval tests). Critical violations (a broken invariant) cap the whole score at 59% — style cannot hide it.</p>' +
+        '<div class="quote">In the real skill this is <b>your</b> answer being quoted, criterion by criterion, with a before/after redo and one concrete next exercise. That requires an agent — which is why this page shows the published example instead of pretending to score you.</div>' +
+        '<div class="cta"><a class="btn btn-p" href="/skills.html">Run it for real — install the skill →</a></div></div>');
+    }
+  ];
+  document.getElementById('restart').onclick = function () { beat = 0; beats[0](); };
+  beats[0]();
+})();
+</script>
+</body>
+</html>
