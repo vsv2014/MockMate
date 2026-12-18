@@ -3,6 +3,9 @@ export const OPENROUTER_FREE_ROUTE = 'openrouter::openrouter/free'
 // Provider-specific lifecycle exclusions override discovery, including id-only records.
 // Deprecated is not the same as retired: exclude from new automatic selections.
 export const MODEL_LIFECYCLE = {
+  openrouter: {
+    'z-ai/glm-4.5': { status: 'deprecated', retirementAt: '2026-12-31', verifiedAt: '2026-12-18', source: 'https://openrouter.ai/z-ai/glm-4.5' },
+  },
   cerebras: {
     'zai-glm-4.7': {
       status: 'deprecated', announcedAt: '2026-08-17', verifiedAt: '2026-11-11',
@@ -13,7 +16,7 @@ export const MODEL_LIFECYCLE = {
   },
 }
 export function isExcludedModel(provider, model) {
-  return ['deprecated', 'retired'].includes(MODEL_LIFECYCLE[provider]?.[model]?.status)
+  return ['deprecated', 'retired'].includes(MODEL_LIFECYCLE[provider]?.[String(model || '').toLowerCase()]?.status)
 }
 
 // Provider/model configuration shared by UI and execution. Keys remain server-side.
