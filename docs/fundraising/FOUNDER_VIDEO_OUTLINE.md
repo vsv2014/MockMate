@@ -8,12 +8,12 @@ sayable from real records. Never fabricate metrics, background, or traction.
 ## Structure (60 seconds)
 
 1. **0:00–0:08 — Who + one-liner**
-   - [FILL: your name, one line of real background]
+   - [QB11: your name, one line of real background]
    - "I'm building MockMate — AI-powered professional rehearsal with
      evidence-grounded scoring, and authorized real-time assistance."
 
 2. **0:08–0:20 — Problem, personally felt**
-   - [FILL: ONE true story of your own or a real user's interview-practice
+   - [QB12: ONE true story of your own or a real user's interview-practice
      frustration — discovery-log source or personal experience]
    - One number only if defensible: e.g. "design rounds are where engineers
      fail most" — needs a source or drop it.
@@ -25,13 +25,13 @@ sayable from real records. Never fabricate metrics, background, or traction.
    - Optional second flash: desktop Live with its consent gate visible.
 
 4. **0:38–0:50 — Why us + why now**
-   - [FILL: real execution proof — "we shipped X, 1,853 tests, v1.7.0
-     preview on date" — all true from repo]
+   - [QA3 record line] — "we shipped v1.7.0 preview (2026-12-03),
+     1,975 tests passing (2026-12-18)" — all true from repo
    - Why now: open Agent Skills standard → one-command distribution inside
      the agents candidates already pay for.
 
 5. **0:50–1:00 — The ask + honest edge**
-   - Applying to Spring 2027 to turn this into [FILL: real goal]
+   - Applying to Spring 2027 to turn this into [QB13: real goal]
    - End on the differentiator, not a slogan: "Every score we give quotes
      your answer back. No vibes, evidence."
 

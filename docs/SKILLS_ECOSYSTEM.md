@@ -40,7 +40,7 @@ Pipeline: `npm run skill:validate` / `npm run skill:package`
 - **Licensing/version:** MIT · 1.0.0 · contract 1.0.0 · rubric 1.1.0.
 - **Verification:** 11 pipeline tests; skill validator; skills CLI lifecycle
   (install/list/remove/reinstall) + `--audit` pass; repo-root `--list` pass;
-  full suite 198 files / 1,853 tests green.
+  full suite 213 files / 1,975 tests green.
 
 ## Skill 2 — mockmate-hld-rehearsal (HIGH-LEVEL DESIGN REHEARSAL) ✅ v1.0.0
 

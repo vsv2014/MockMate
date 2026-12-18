@@ -24,7 +24,7 @@ outputs in the assignment (§20).
 |---|---|---|---|---|---|---|---|
 | 1 | Verified capability inventory | ✅ done | docs/CAPABILITY_INVENTORY.md | grounded in tree + test run | in-repo (uncommitted until user pushes) | no physical-device evidence anywhere | none (internal) |
 | 2 | Prioritized implementation backlog | ✅ done | docs/ROADMAP.md (new P0 skills row) + §C below | matches assignment priorities | in-repo | — | none |
-| 3 | Completed & tested public starter skills (priority order) | ✅ done (9 of 9) | skills/ contains all nine prioritized skills, all v1.0.0: design-rehearsal, hld-rehearsal, role-interview-kit, coding-practice, arch-critique, behavioral-rehearsal, resume-gap, tech-communication, professional-readiness | validators ✓; CLI lifecycle + `--audit` ✓ per skill; repo-root `--list` finds 9 ✓; full suite 198 files/1,853 tests ✓ | not on remote yet | GitHub install activates only after push | **push authorization** |
+| 3 | Completed & tested public starter skills (priority order) | ✅ done (9 of 9) | skills/ contains all nine prioritized skills, all v1.0.0: design-rehearsal, hld-rehearsal, role-interview-kit, coding-practice, arch-critique, behavioral-rehearsal, resume-gap, tech-communication, professional-readiness | validators ✓; CLI lifecycle + `--audit` ✓ per skill; repo-root `--list` finds 9 ✓; full suite 213 files/1,975 tests ✓ | not on remote yet | GitHub install activates only after push | **push authorization** |
 | 4 | Reusable skill packaging pipeline | ✅ done | scripts/skill-package.mjs, scripts/skill-package.test.js, `npm run skill:validate/package` | 12 tests; deterministic zip; aggregate manifest/checksums across skills (fixed overwrite defect found by 2nd skill) | in-repo | zip not accepted by `skills add` (CLI limitation — documented) | none |
 | 5 | Verified installation commands | ✅ (local) / ⏸ (GitHub) | skills/README.md, docs/DISTRIBUTION_REGISTRY.md | local path: install→list→remove→reinstall ✓; repo-root `--list` ✓; GitHub: clones, fails only on missing remote skill | in-repo | agent-specific routes (codex/cursor/copilot) syntax-verified only | **push authorization** to fully verify target command |
 | 6 | Marketplace submission-ready artifacts | ✅ prepared | skills.sh.json · .cursor-plugin/* · .claude-plugin/* · marketing/agensi-submission.md · skills/dist zip (gitignored) | JSON parse ✓; boundary gate ✓; discovery still finds skill ✓ | **none submitted** | schemas validated offline; live import untested | **submission authorization** per platform |
@@ -61,12 +61,13 @@ external actions or data that only the founder can supply.**
    directory forms (AgenticSkills/Suede).
 4. ~~Build all 9 prioritized skills~~ **done** — the full prioritized
    skill line ships at v1.0.0 (docs/SKILLS_ECOSYSTEM.md).
-5. ~~Node 24 authoritative run~~ **done** — `npm test` (198 files /
-   1,853 tests) and `npm run build` run green on Node 24.19.0; `npm run
-   doctor` reports only the sandbox-blocked electron binary (see
-   verification log).
-6. Founder: fill [FILL]s in YC draft; start discovery log; approve outreach
-   batches (docs/GTM_PIPELINE.md).
+5. ~~Node 24 authoritative run~~ **done** — `npm test` green on Node
+   24.19.0 (213 files / 1,975 tests after the main merge) and
+   `npm run build` green; `npm run doctor` reports only the
+   sandbox-blocked electron binary (see verification log).
+6. Founder: answer FOUNDER_QUESTIONNAIRE.md Section B — public drafts
+   now reference [Q…] IDs; start discovery log; approve outreach batches
+   (docs/GTM_PIPELINE.md).
 7. ~~Triage 11 moderate npm audit vulns~~ **done** — production
    (`--omit=dev`) is clean (0 vulnerabilities, exit 0 at
    `--audit-level=high`); the 11 moderates are dev-only electron-builder
@@ -80,7 +81,7 @@ external actions or data that only the founder can supply.**
 
 | Check | Result | When |
 |---|---|---|
-| `npx vitest run` (full) | 198 files passed, 1 skipped; **1,853 tests passed**, 6 skipped — re-run **authoritatively on Node 24.19.0** (same results) | 2026-12-18 |
+| `npx vitest run` (full) | 213 files passed, 1 skipped; **1,975 tests passed**, 10 skipped — **authoritatively on Node 24.19.0**, post-merge with main | 2026-12-18 |
 | `npm run verify:public-boundary` | passed | 2026-12-18 |
 | `node scripts/verify-public-release.mjs` | passed against v1.7.0 (after README/landing edits) | 2026-12-18 |
 | `npm run build` (vite) | ✓ built in 1.89s (pre-existing >550 kB chunk advisory only) | 2026-12-18 |
@@ -93,6 +94,7 @@ external actions or data that only the founder can supply.**
 | skills CLI lifecycle — Codex + Cursor agents | all 9 skills install → list → remove ✓ per agent (land in cross-agent `.agents/skills/`); compatibility matrix updated | 2026-12-18 |
 | Agensi submission pre-check | all 9 summaries ≤300 chars (main listing was 308 → trimmed to 288), tags ≤10, use cases ≤8; all 9 zips 6–8 files / ≤26 KB (limits 100 / 5 MB); appendix with copy for skills 2–9 added — still NOT submitted | 2026-12-18 |
 | Push + PR | branch pushed, **PR #194** raised against main (merged origin/main first — unshallow fix for unrelated-histories false alarm); all locally-runnable CI steps green on merged tree (1,965 tests); **all GitHub checks pass**: verify-desktop 2m29s, windows-tests 3m31s, verify-skills (new workflow) 28s, verify 1m26s, Vercel | 2026-12-18 |
+| Git-history exposure review | public history contains fundraising drafts with **placeholders only** (no answers, no financials, no correspondence); no credentials (boundary + network-pattern scans green) — no remediation needed; going forward answers live only in the private questionnaire | 2026-12-18 |
 | `npx skills add vsv2014/MockMate --skill mockmate-design-rehearsal` | clones repo, discovers skills layout, fails `SKILLS_NO_VALID_SKILLS` **only because skills/ not on remote yet** | 2026-12-18 |
 | Not run here | doctor's electron-binary bootstrap (sandbox blocks release-assets.githubusercontent.com), physical-device tests, live marketplace imports | pending |
 

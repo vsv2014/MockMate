@@ -32,7 +32,7 @@ Status legend: ☐ missing · ◐ partial (in public repo) · ✅ complete priva
   enforcement (verify:public-boundary)
 - ☐ FFmpeg licensing determination (local recording gate)
 - ☐ Commercial-layer license text (drafts in private folder)
-- ☐ Trademark/name clearance for "MockMate" [FILL: do a real search]
+- ☐ Trademark/name clearance for "MockMate" [QB14]
 
 ## 4. Security & privacy
 
@@ -46,9 +46,9 @@ Status legend: ☐ missing · ◐ partial (in public repo) · ✅ complete priva
 - ☐ Financial model (revenue tiers exist as hypotheses only —
   docs/COMMERCIAL_PRICING.md)
 - ☐ Revenue evidence (none — $0 to date; keep the empty folder honest)
-- ☐ Costs: AI infrastructure spend [FILL: real monthly numbers], hosting,
+- ☐ Costs: AI infrastructure spend [QB15: real monthly numbers], hosting,
   tooling
-- ☐ Bank/entity status [FILL]
+- ☐ Bank/entity status [QB16]
 
 ## 6. Analytics & metrics
 
@@ -68,13 +68,13 @@ Status legend: ☐ missing · ◐ partial (in public repo) · ✅ complete priva
 | Overlay/assistance misuse perception | open | authorization policy, no-stealth marketing, disclosure in all decks |
 | Unsigned builds / platform trust | open | signing workstream (external certs) |
 | Legal drafts unreviewed | open | counsel engagement before monetization |
-| Solo-founder capacity | open | [FILL: real plan] |
+| Solo-founder capacity | open | [QB6] |
 | Marketplace dependency | open | multi-channel registry (docs/DISTRIBUTION_REGISTRY.md) |
 | Provider cost/availability | open | metering + fail-closed caps (verified code) |
 
 ## 9. Verification evidence pack
 
-- ◐ Test/gate runs (198 files/1,853 tests 2026-12-18; boundary+release green)
+- ◐ Test/gate runs (213 files/1,975 tests 2026-12-18; boundary+release green)
 - ◐ Release provenance (v1.7.0 tag/commit/checksum in product-release.json)
 - ☐ Physical-device acceptance records (VALIDATION_STATUS.md — pending)
 

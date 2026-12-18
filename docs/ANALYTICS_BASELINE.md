@@ -56,7 +56,7 @@ does not exist yet.** No numbers in this file are measurements unless marked
 
 | Metric | Definition | Source | Status |
 |---|---|---|---|
-| Test suite | files/tests passing per run | vitest | measured 2026-12-18: 198 files, 1,853 passed, 6 skipped (Node 22 local) |
+| Test suite | files/tests passing per run | vitest | measured 2026-12-18: 213 files, 1,975 passed, 6 skipped (Node 22 local) |
 | Release gates | boundary + release + doctor green | npm scripts | measured: boundary ✅ release ✅ |
 | Crash-free sessions | sessions without crash / total | needs crash reporting | not configured (privacy review first) |
 | Provider failures | 4xx/5xx from provider routes | backend logs (no prompt logging) | not aggregated |

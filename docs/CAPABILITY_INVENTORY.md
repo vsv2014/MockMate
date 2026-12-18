@@ -2,7 +2,7 @@
 
 Classification of every MockMate capability against evidence in this
 repository. Denominator: 27 capability groups listed below. Evidence basis:
-full Vitest suite (198 files / 1,853 tests passing locally on Node 22 — not a
+full Vitest suite (213 files / 1,975 tests passing locally on Node 22 — not a
 Node 24 release gate), package scripts, docs/evidence/, open PRs/issues.
 
 **Status legend**
