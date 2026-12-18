@@ -42,6 +42,8 @@ export class CompanionSessionStore {
 export type CompanionCleanupResult = {
   relayStopped: boolean
   companionIdCleared: boolean
+  /** Account logout also reports recovery-owner key removal; relay-only cleanup omits it. */
+  ownerIdCleared?: boolean
 }
 
 /**

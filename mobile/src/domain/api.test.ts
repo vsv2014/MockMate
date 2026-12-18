@@ -12,15 +12,19 @@ const secure = vi.hoisted(() => {
 vi.mock('expo-secure-store', () => secure)
 
 const TOKEN_KEY = 'mockmate.auth.token'
+const OWNER_KEY = 'mockmate.auth.owner-id'
 const originalBase = process.env.EXPO_PUBLIC_API_BASE
 const fetchMock = vi.fn()
 
 beforeEach(() => {
   vi.resetModules()
   secure.values.clear()
-  secure.getItemAsync.mockClear()
-  secure.setItemAsync.mockClear()
-  secure.deleteItemAsync.mockClear()
+  secure.getItemAsync.mockReset()
+  secure.getItemAsync.mockImplementation(async (key: string) => secure.values.get(key) ?? null)
+  secure.setItemAsync.mockReset()
+  secure.setItemAsync.mockImplementation(async (key: string, value: string) => { secure.values.set(key, value) })
+  secure.deleteItemAsync.mockReset()
+  secure.deleteItemAsync.mockImplementation(async (key: string) => { secure.values.delete(key) })
   fetchMock.mockReset()
   vi.stubGlobal('fetch', fetchMock)
   process.env.EXPO_PUBLIC_API_BASE = 'https://api.mockmate.test'
@@ -102,6 +106,69 @@ describe('mobile authentication generations', () => {
       expect(secure.values.has(companionKey)).toBe(false)
     } finally {
       relayReply.resolve(Response.json({ ok: true }))
+      await pending.catch(() => {})
+    }
+  })
+
+  it('completes token revocation but reports an owner-key cleanup failure', async () => {
+    const companionId = '64f000000000000000000001'
+    const companionKey = `mockmate.phone-companion.id.${encodeURIComponent('account-a')}`
+    secure.values.set(TOKEN_KEY, 'token-a')
+    secure.values.set(OWNER_KEY, 'account-a')
+    secure.values.set(companionKey, companionId)
+    secure.deleteItemAsync
+      .mockImplementationOnce(async (key: string) => { secure.values.delete(key) })
+      .mockRejectedValueOnce(new Error('owner deletion failed'))
+    fetchMock.mockResolvedValue(Response.json({ ok: true }))
+    const { api } = await import('../api')
+    await expect(api.logout('account-a', companionId)).resolves.toEqual({
+      relayStopped: true,
+      companionIdCleared: true,
+      ownerIdCleared: false,
+    })
+    expect(secure.values.has(TOKEN_KEY)).toBe(false)
+    expect(secure.values.get(OWNER_KEY)).toBe('account-a')
+    expect(secure.values.has(companionKey)).toBe(false)
+  })
+
+  it('rejects a stale logout without clearing a replacement login or pairing', async () => {
+    const oldCompanionId = '64f000000000000000000001'
+    const newCompanionId = '64f000000000000000000002'
+    const companionKey = `mockmate.phone-companion.id.${encodeURIComponent('account-a')}`
+    const lookupStarted = Promise.withResolvers<void>()
+    const lookupReply = Promise.withResolvers<string | null>()
+    secure.values.set(TOKEN_KEY, 'token-a')
+    secure.values.set(OWNER_KEY, 'account-a')
+    secure.values.set(companionKey, oldCompanionId)
+    secure.getItemAsync.mockImplementation(async (key: string) => {
+      if (key === companionKey) {
+        lookupStarted.resolve()
+        return lookupReply.promise
+      }
+      return secure.values.get(key) ?? null
+    })
+    fetchMock.mockImplementation((url) => {
+      if (String(url).endsWith('/auth/login')) {
+        return Promise.resolve(Response.json({
+          token: 'token-b', user: { id: 'account-a', name: 'A', email: 'a@test.invalid' },
+        }))
+      }
+      throw new Error(`Unexpected URL ${url}`)
+    })
+    const { api } = await import('../api')
+    const pending = api.logout('account-a')
+    const rejection = expect(pending).rejects.toMatchObject({ name: 'ApiError', status: 401 })
+    try {
+      await lookupStarted.promise
+      await api.login('a@test.invalid', 'password')
+      await api.rememberCompanionId('account-a', newCompanionId)
+      lookupReply.resolve(oldCompanionId)
+      await rejection
+      expect(secure.values.get(TOKEN_KEY)).toBe('token-b')
+      expect(secure.values.get(companionKey)).toBe(newCompanionId)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    } finally {
+      lookupReply.resolve(oldCompanionId)
       await pending.catch(() => {})
     }
   })
@@ -254,7 +321,11 @@ describe('mobile restore and account deletion', () => {
     await deleteStarted.promise
     await api.login('b@test.invalid', 'password')
     deleteReply.resolve(Response.json({ ok: true }))
-    await pending
+    await expect(pending).resolves.toMatchObject({
+      ok: true,
+      localCredentialCleared: false,
+      localCredentialCleanupRequired: false,
+    })
     expect(secure.values.get(TOKEN_KEY)).toBe('token-b')
     expect(unauthorized).not.toHaveBeenCalled()
   })
@@ -266,13 +337,72 @@ describe('mobile restore and account deletion', () => {
     const { api, setUnauthorizedHandler } = await import('../api')
     const unauthorized = vi.fn()
     setUnauthorizedHandler(unauthorized)
-    await api.deleteAccount()
+    await expect(api.deleteAccount()).resolves.toMatchObject({
+      ok: true,
+      localCredentialCleared: true,
+      localCredentialCleanupRequired: false,
+    })
     expect(secure.values.has(TOKEN_KEY)).toBe(false)
     expect(unauthorized).toHaveBeenCalledOnce()
+  })
+
+  it('reports owner-key cleanup without reversing hosted deletion or token revocation', async () => {
+    secure.values.set(TOKEN_KEY, 'token-a')
+    secure.values.set(OWNER_KEY, 'account-a')
+    secure.deleteItemAsync
+      .mockImplementationOnce(async (key: string) => { secure.values.delete(key) })
+      .mockRejectedValueOnce(new Error('owner deletion failed'))
+    fetchMock.mockResolvedValue(Response.json({ ok: true }))
+    const { api, setUnauthorizedHandler } = await import('../api')
+    const unauthorized = vi.fn()
+    setUnauthorizedHandler(unauthorized)
+    await expect(api.deleteAccount()).resolves.toMatchObject({
+      ok: true,
+      localCredentialCleared: false,
+      localCredentialCleanupRequired: true,
+    })
+    expect(secure.values.has(TOKEN_KEY)).toBe(false)
+    expect(secure.values.get(OWNER_KEY)).toBe('account-a')
+    expect(unauthorized).toHaveBeenCalledOnce()
+  })
+
+  it.each(['read', 'delete'] as const)('reports incomplete local cleanup after hosted deletion when SecureStore %s fails', async (failure) => {
+    secure.values.set(TOKEN_KEY, 'token-a')
+    secure.values.set('mockmate.auth.owner-id', 'account-a')
+    if (failure === 'read') {
+      secure.getItemAsync.mockResolvedValueOnce('token-a').mockRejectedValueOnce(new Error('secure read failed'))
+    } else {
+      secure.deleteItemAsync.mockRejectedValueOnce(new Error('secure deletion failed'))
+    }
+    fetchMock.mockResolvedValue(Response.json({ ok: true }))
+    const { api, setUnauthorizedHandler } = await import('../api')
+    const unauthorized = vi.fn()
+    setUnauthorizedHandler(unauthorized)
+    await expect(api.deleteAccount()).resolves.toMatchObject({
+      ok: true,
+      localCredentialCleared: false,
+      localCredentialCleanupRequired: true,
+    })
+    expect(secure.values.get(TOKEN_KEY)).toBe('token-a')
+    expect(unauthorized).not.toHaveBeenCalled()
+    expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/me'), expect.objectContaining({ method: 'DELETE' }))
   })
 })
 
 describe('mobile logout credential-restore failures', () => {
+  it('stops before network cleanup when secure token revocation fails', async () => {
+    const companionId = '64f000000000000000000001'
+    const companionKey = `mockmate.phone-companion.id.${encodeURIComponent('account-a')}`
+    secure.values.set(TOKEN_KEY, 'token-a')
+    secure.values.set(companionKey, companionId)
+    secure.deleteItemAsync.mockRejectedValueOnce(new Error('secure deletion failed'))
+    const { api } = await import('../api')
+    await expect(api.logout('account-a', companionId)).rejects.toMatchObject({ name: 'ApiError', status: 0 })
+    expect(secure.values.get(TOKEN_KEY)).toBe('token-a')
+    expect(secure.values.get(companionKey)).toBe(companionId)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it('does not confuse SecureStore failure with a missing credential', async () => {
     const companionId = '64f000000000000000000001'
     const companionKey = `mockmate.phone-companion.id.${encodeURIComponent('account-a')}`

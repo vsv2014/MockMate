@@ -46,6 +46,15 @@ const tabs: { key: Tab; icon: string; label: string }[] = [
   { key: 'account', icon: '○', label: 'Account' },
 ]
 
+function showLogoutCleanupWarning(cleanup: CompanionCleanupResult) {
+  const warnings = [
+    !cleanup.relayStopped && 'MockMate could not confirm relay deletion. If a desktop session is still sharing, end Live there; any unreachable relay expires within two hours.',
+    !cleanup.companionIdCleared && 'This device could not clear its saved phone-companion ID.',
+    cleanup.ownerIdCleared === false && 'This device could not clear its saved account recovery key. Clear MockMate app storage through device settings before another account uses this installation.',
+  ].filter(Boolean)
+  if (warnings.length) Alert.alert('Signed out; cleanup incomplete', warnings.join(' '))
+}
+
 export default function App() {
   const [booting, setBooting] = useState(true)
   const [authenticated, setAuthenticated] = useState(false)
@@ -91,10 +100,14 @@ export default function App() {
       <Text style={styles.tagline}>{bootError}</Text>
       <PrimaryButton label="Retry connection" onPress={() => { setBooting(true); loadAccount().finally(() => setBooting(false)) }} />
       <PrimaryButton variant="secondary" label="Sign out on this device" onPress={async () => {
-        const cleanup = await api.logout()
-        setBootError('')
-        setAuthenticated(false)
-        if (!cleanup.relayStopped || !cleanup.companionIdCleared) Alert.alert('Signed out; companion cleanup incomplete', 'MockMate attempted relay deletion before clearing this device’s saved pairing. If a desktop session is still sharing, end Live there; any unreachable relay expires within two hours.')
+        try {
+          const cleanup = await api.logout()
+          setBootError('')
+          setAuthenticated(false)
+          showLogoutCleanupWarning(cleanup)
+        } catch (error) {
+          Alert.alert('Could not sign out', error instanceof Error ? error.message : 'Please try again.')
+        }
       }} />
     </View>
   </SafeAreaView>
@@ -512,7 +525,9 @@ function AccountScreen({ account, onRefresh, onSignOut, onAccountDeleted }: { ac
       setBusy(true)
       try {
         const cleanup = await onSignOut()
-        if (!cleanup.relayStopped || !cleanup.companionIdCleared) Alert.alert('Signed out; companion cleanup incomplete', 'MockMate attempted relay deletion before clearing this device’s saved pairing. If a desktop session is still sharing, end Live there; any unreachable relay expires within two hours.')
+        showLogoutCleanupWarning(cleanup)
+      } catch (error) {
+        Alert.alert('Could not sign out', error instanceof Error ? error.message : 'Please try again.')
       } finally { setBusy(false) }
     }} busy={busy} />
     <Pressable accessibilityRole="button" onPress={() => Alert.alert(
@@ -523,7 +538,7 @@ function AccountScreen({ account, onRefresh, onSignOut, onAccountDeleted }: { ac
         { text: 'Delete account', style: 'destructive', onPress: async () => {
           setBusy(true)
           try {
-            await api.deleteAccount()
+            const deletion = await api.deleteAccount()
             let localRecordingsRemoved = true
             if (account?.user.id) {
               try { await localRecordingStore.deleteAll(account.user.id) }
@@ -531,6 +546,7 @@ function AccountScreen({ account, onRefresh, onSignOut, onAccountDeleted }: { ac
             }
             const companionIdRemoved = await onAccountDeleted()
             const localCleanupWarnings = [
+              deletion.localCredentialCleanupRequired && 'MockMate could not confirm removal of the deleted account’s saved sign-in from secure storage. Clear MockMate app storage through device settings before another account uses this installation.',
               !localRecordingsRemoved && 'MockMate could not remove every local audio file. Clear MockMate app storage through device settings before another account uses this installation.',
               !companionIdRemoved && 'MockMate could not clear the saved phone-companion ID from secure storage.',
             ].filter(Boolean)

@@ -120,17 +120,48 @@ async function readLogoutCredential(): Promise<RequestCredential> {
   }
 }
 
+const credentialCleanupError = () => new ApiError(
+  'Could not clear the saved session. Check this device’s secure storage and retry.', 0,
+)
+
 /** Compare the exact token and revision inside the serialized storage write lane. */
-async function clearRequestCredential(credential: RequestCredential, { clearOwner = false } = {}) {
+async function clearRequestCredential(credential: RequestCredential, {
+  clearOwner = false,
+  requireRemoval = false,
+} = {}) {
   return credentialGeneration.exclusive(async () => {
-    if (!credentialGeneration.isCurrent(credential.revision)) return false
+    const stale = () => ({ credentialCleared: false, ownerCleared: true, stale: true })
+    const failed = () => ({ credentialCleared: false, ownerCleared: false, stale: false })
+    if (!credentialGeneration.isCurrent(credential.revision)) return stale()
     let latestToken: string | null
-    try { latestToken = await SecureStore.getItemAsync(TOKEN_KEY) } catch { return false }
-    if (!credentialGeneration.isCurrent(credential.revision) || latestToken !== credential.token) return false
+    try { latestToken = await SecureStore.getItemAsync(TOKEN_KEY) } catch {
+      if (requireRemoval) throw credentialCleanupError()
+      return failed()
+    }
+    if (!credentialGeneration.isCurrent(credential.revision) || latestToken !== credential.token) return stale()
+    try {
+      await SecureStore.deleteItemAsync(TOKEN_KEY)
+    } catch {
+      // Do not advance the generation or report ownership when the old token is
+      // still present. Hosted deletion remains best-effort; interactive logout
+      // and 401 cleanup fail visibly instead of running against an uncleared credential.
+      if (requireRemoval) throw credentialCleanupError()
+      return failed()
+    }
+    // Fence the captured credential only after SecureStore confirms removal.
+    // The exclusive lane prevents a replacement write between compare and delete.
     const revision = credentialGeneration.advance()
-    try { await SecureStore.deleteItemAsync(TOKEN_KEY) } catch {}
-    if (clearOwner) try { await SecureStore.deleteItemAsync(OWNER_ID_KEY) } catch {}
-    return credentialGeneration.isCurrent(revision)
+    let ownerCleared = true
+    if (clearOwner) {
+      try { await SecureStore.deleteItemAsync(OWNER_ID_KEY) } catch { ownerCleared = false }
+    }
+    const credentialCleared = credentialGeneration.isCurrent(revision)
+    return {
+      credentialCleared,
+      // A replacement login owns any remaining owner key; do not warn or clear it.
+      ownerCleared: credentialCleared ? ownerCleared : true,
+      stale: !credentialCleared,
+    }
   })
 }
 
@@ -175,8 +206,8 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     }
     if (!response.ok) {
       if (response.status === 401 && auth && credential) {
-        const cleared = await clearRequestCredential(credential)
-        if (!cleared) throw staleSession()
+        const clearance = await clearRequestCredential(credential, { requireRemoval: true })
+        if (!clearance.credentialCleared) throw staleSession()
         try { onUnauthorized?.() } catch {}
       }
       throw new ApiError(data?.error || 'Something went wrong. Try again.', response.status, {
@@ -337,11 +368,18 @@ export const api = {
     })
     // The server-side deletion is authoritative. Cleanup is compare-and-set so
     // a late success cannot erase a newer login; storage failures stay best-effort.
-    const cleared = await clearRequestCredential(credential, { clearOwner: true })
-    // Notify only when this deletion owned the local session. A late success
-    // for account A must not sign out account B's replacement login.
-    if (cleared) try { onUnauthorized?.() } catch {}
-    return result
+    const clearance = await clearRequestCredential(credential, { clearOwner: true })
+    const localCredentialCleared = clearance.credentialCleared && clearance.ownerCleared
+    // Notify when this deletion revoked the captured token, even if the owner
+    // key needs a warning. A late success must not sign out a replacement login.
+    if (clearance.credentialCleared) try { onUnauthorized?.() } catch {}
+    return {
+      ...result,
+      localCredentialCleared,
+      // A stale generation means a replacement login owns the device and must
+      // not be warned about or cleared by this late hosted deletion.
+      localCredentialCleanupRequired: Boolean(credential.token) && !clearance.stale && !localCredentialCleared,
+    }
   },
   logout: async (ownerId?: string, activeCompanionId?: string): Promise<CompanionCleanupResult> => {
     authenticationGeneration.invalidate()
@@ -361,11 +399,15 @@ export const api = {
 
     // Revoke locally before awaiting any network cleanup. The compare-and-set
     // inside clearRequestCredential makes a newer login win without being erased.
-    const credentialCleared = credential
-      ? await clearRequestCredential(credential, { clearOwner: true })
-      : false
-    if (credential && !credentialCleared) {
-      return { relayStopped: false, companionIdCleared: false }
+    const clearance = credential
+      ? await clearRequestCredential(credential, {
+        clearOwner: true,
+        requireRemoval: Boolean(credential.token),
+      })
+      : { credentialCleared: false, ownerCleared: true, stale: false }
+    if (credential && clearance.stale) throw staleSession()
+    if (credential && !clearance.credentialCleared) {
+      return { relayStopped: false, companionIdCleared: false, ownerIdCleared: false }
     }
     const cleanupRevision = credentialGeneration.current()
     const stopRelay = async (id: string) => {
@@ -401,6 +443,7 @@ export const api = {
     return {
       relayStopped: cleanup.relayStopped && companionLookupSucceeded,
       companionIdCleared: cleanup.companionIdCleared,
+      ownerIdCleared: clearance.ownerCleared,
     }
   },
 }
