@@ -73,6 +73,28 @@ describe('fetchPublicJobDescription', () => {
     expect(fetchImpl).toHaveBeenCalledOnce()
   })
 
+  it('preserves Lever section order and closing text in the reviewed preview', async () => {
+    const posting = {
+      id: 'role-123',
+      text: 'Backend Engineer',
+      description: '<p>Build services.</p>',
+      lists: [
+        { text: 'Qualifications', content: '<ul><li>Operate Kafka.</li></ul>' },
+        { text: 'Benefits', content: '<ul><li>Learning budget.</li></ul>' },
+      ],
+      additional: '<p>Join the on-call rotation.</p>',
+    }
+    const fetchImpl = vi.fn(async () => Response.json([posting]))
+    const input = await fetchPublicJobDescription(leverUrl, fetchImpl)
+    expect(input.text.split('\n\n').slice(1)).toEqual([
+      'Build services.',
+      'Qualifications\nOperate Kafka.',
+      'Benefits\nLearning budget.',
+      'Join the on-call rotation.',
+    ])
+    expect(fetchImpl).toHaveBeenCalledOnce()
+  })
+
   it('reports an expired or removed posting clearly', async () => {
     await expect(fetchPublicJobDescription(greenhouseUrl, async () => ({
       ok: false, status: 410, json: async () => ({}),
