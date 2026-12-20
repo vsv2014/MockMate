@@ -164,11 +164,10 @@ function unavailablePosting(message, status = 404) {
   return error
 }
 
-function postingInput({ posting, company, location, jobType, revision, board }) {
+function postingInput({ posting, company, location, jobType, revision, board, description = htmlToText(posting.content || posting.description || '') }) {
   const title = String(posting.title || posting.text || 'Role').trim()
   const companyName = String(company || board.org).trim()
   const locationName = String(location || '').trim()
-  const description = htmlToText(posting.content || posting.description || '')
   if (!description) throw unavailablePosting('This posting has no readable public description. It may have expired or require access.', 422)
   const metadata = [
     `Job title: ${title}`,
@@ -210,8 +209,14 @@ export async function fetchPublicJobDescription(value, fetchImpl = fetch) {
     const data = await leverPayload(board.org, fetchImpl)
     const posting = (Array.isArray(data) ? data : []).find(job => String(job.id) === board.id)
     if (!posting) throw unavailablePosting('This Lever posting is no longer available or is not public.')
+    const lists = Array.isArray(posting.lists) ? posting.lists : []
+    const description = [
+      htmlToText(posting.description || ''),
+      ...lists.map(section => [htmlToText(section?.text || ''), htmlToText(section?.content || '')].filter(Boolean).join('\n')),
+      htmlToText(posting.additional || ''),
+    ].filter(Boolean).join('\n\n')
     return postingInput({
-      posting, company: board.org,
+      posting, company: board.org, description,
       location: [posting.categories?.location, posting.categories?.workplace].filter(Boolean).join(' · '),
       jobType: posting.categories?.employment, revision: posting.createdAt, board,
     })
