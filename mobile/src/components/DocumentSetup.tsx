@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import * as DocumentPicker from 'expo-document-picker'
 import { api, type HostedDocument } from '../api'
@@ -20,6 +20,7 @@ export function DocumentSetup({ selectedIds, onSelectedIds, onError }: {
   const [loading, setLoading] = useState(true)
   const [adding, setAdding] = useState(false)
   const [saving, setSaving] = useState(false)
+  const savingRef = useRef(false)
   const [name, setName] = useState('')
   const [type, setType] = useState<HostedDocument['type']>('supporting')
   const [text, setText] = useState('')
@@ -41,7 +42,9 @@ export function DocumentSetup({ selectedIds, onSelectedIds, onError }: {
   }
 
   const save = async () => {
+    if (savingRef.current) return
     if (!name.trim() || !text.trim()) return onError('Add a document name and paste its text.')
+    savingRef.current = true
     setSaving(true)
     try {
       const document = (await api.addDocument({ name: name.trim(), type, text: text.trim() })).document
@@ -49,25 +52,27 @@ export function DocumentSetup({ selectedIds, onSelectedIds, onError }: {
       onSelectedIds(current => current.includes(document.id) ? current : [...current, document.id])
       setName(''); setText(''); setType('supporting'); setAdding(false)
     } catch (error) { onError(error instanceof Error ? error.message : 'Could not save the document.') }
-    finally { setSaving(false) }
+    finally { savingRef.current = false; setSaving(false) }
   }
 
   const pickFile = async () => {
-    const result = await DocumentPicker.getDocumentAsync({
-      type: ['application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'text/plain', 'text/markdown'],
-      copyToCacheDirectory: true,
-    })
-    if (result.canceled) return
-    const asset = result.assets[0]
-    if (!asset) return onError('No document was selected.')
+    if (savingRef.current) return
+    savingRef.current = true
     setSaving(true)
     try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: ['application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'text/plain', 'text/markdown'],
+        copyToCacheDirectory: true,
+      })
+      if (result.canceled) return
+      const asset = result.assets[0]
+      if (!asset) return onError('No document was selected.')
       const document = (await api.uploadDocument({ uri: asset.uri, name: asset.name, mimeType: asset.mimeType }, type)).document
       setDocuments(current => [document, ...current])
       onSelectedIds(current => current.includes(document.id) ? current : [...current, document.id])
       setAdding(false)
     } catch (error) { onError(error instanceof Error ? error.message : 'Could not upload the document.') }
-    finally { setSaving(false) }
+    finally { savingRef.current = false; setSaving(false) }
   }
 
   const remove = (document: HostedDocument) => Alert.alert(

@@ -334,7 +334,19 @@ export function InterviewSession({ session, draft, user, onEnd }: {
       </View>
       {recorderState.isRecording && <Text accessibilityLiveRegion="polite" style={styles.recordingLive}>● MICROPHONE RECORDING · {Math.floor(recorderState.durationMillis / 1000)} / {LOCAL_RECORDING_LIMITS.maxClipDurationSeconds} sec</Text>}
       {mockMode ? <>
-        <View style={styles.questionCard}><Text style={styles.label}>INTERVIEWER</Text>{currentQuestion ? <Text style={styles.question}>{currentQuestion}</Text> : <Text style={styles.muted}>{busy ? 'Preparing your next question…' : 'No active question. Retry after resolving the error below.'}</Text>}</View>
+        <View style={styles.questionCard}>
+          <Text style={styles.label}>INTERVIEWER</Text>
+          {currentQuestion ? <Text style={styles.question}>{currentQuestion}</Text> : (
+            <>
+              <Text style={styles.muted}>{busy ? 'Preparing your next question…' : 'No active question.'}</Text>
+              {turns.length === 0 && !busy && (
+                <Pressable accessibilityRole="button" disabled={sessionBusy} onPress={() => void nextQuestion(turnsRef.current)} style={[styles.button, sessionBusy && styles.disabled]}>
+                  <Text style={styles.buttonText}>Retry first question</Text>
+                </Pressable>
+              )}
+            </>
+          )}
+        </View>
         {turns.filter(turn => turn.role === 'candidate').length > 0 && <Text style={styles.progress}>{turns.filter(turn => turn.role === 'candidate').length} answers completed</Text>}
       </> : <>
         <Text style={styles.intro}>Record or type the exact question you heard. MockMate applies this attempt’s playbook and only the documents you selected.</Text>
