@@ -33,12 +33,18 @@ issues, changing third-party systems or credentials, merging, tagging, publishin
 installers, deploying, and marking release gates complete all require explicit user
 authorization for that action or workflow.
 
-## Optional gstack evaluation (development only)
+## Optional gstack integration (development only)
 
 - Keep the existing project roles, architecture rules, CI checks, and release
   authorization gates as the source of truth. Do not add gstack to production,
   packaged assets, npm dependencies, CI, or mandatory global hooks.
-- When a developer explicitly enables a reviewed, pinned local gstack install,
+- When a developer explicitly requests gstack, use the project-local
+  .agents/skills/mockmate-gstack/SKILL.md. The portable workflow uses the pinned
+  upstream command checker (`node tools/gstack/check-command.mjs doctor`) and
+  upstream review references. Run the focused regression suite with
+  `node --test tools/gstack/guard.selftest.mjs`. A command preflight is advisory,
+  never an authorization or an automatic shell hook.
+- When a developer explicitly enables a reviewed, pinned local **full** gstack install,
   use office-hours/CEO review only for uncertain product scope; use engineering
   planning for cross-runtime changes; try a single review pass on risky diffs;
   and use QA against consent-free local/staging fixtures. Do not treat browser

@@ -1,12 +1,26 @@
 # Optional gstack workflow pilot
 
-Status: proposed, docs-only. No install or runtime benchmark has been completed.
+Status: portable integration implemented; full upstream install and paired
+outcome/cost benchmark are pending. The local Linux integration is executable.
+See tools/gstack/README.md and .agents/skills/mockmate-gstack/SKILL.md.
+
+The repository includes the exact pinned upstream careful command checker,
+its supporting files, MIT license, and portable review references. The
+Node wrapper runs the checker with isolated temporary state, validates the
+vendored bytes, and returns a local advisory decision without executing the
+inspected command. Run `node tools/gstack/check-command.mjs doctor` and
+`node --test tools/gstack/guard.selftest.mjs` from the checkout root.
+A clear decision does not establish safety or permission. Full gstack setup
+could not be verified in the pilot environment (normal TLS validation failed
+on the direct clone and Bun was not installed); source files were obtained
+through the authorized GitHub connector and checked against exact blob hashes.
+No TLS validation was disabled.
 Reviewed upstream: https://github.com/garrytan/gstack (MIT), commit
 9b070988efb5f0c82266efd4deeebd94d0f35884, version 1.113.1.0.
 MockMate baseline commit: 1204af41258bd8ca185d4ec1950dbc749b961ed7.
 Existing AGENTS.md and .codex/config.toml remain authoritative.
 
-## Scope and prerequisites
+## Full upstream install (optional future evaluation)
 - Install only on an isolated developer host with normal verified TLS, Git, a
   supported Bun version, and a compatible Codex CLI or Claude Code. Review the
   setup script and dependency tree at the pinned ref, isolate HOME and agent
