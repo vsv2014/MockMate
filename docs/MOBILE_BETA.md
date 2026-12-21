@@ -1,6 +1,6 @@
 # MockMate mobile beta runbook
 
-The iOS and Android client is private-beta source at mobile version `1.7.1`, using Expo SDK 58, React 19.3.0, React Native 0.88.2 and TypeScript 7. For this coordinated personal test, mobile and desktop share the source version. Existing mobile beta availability and signing requirements remain unchanged. See the [1.7.1 test guide](TEST_RELEASE_v1.7.1.md). [Mobile package](../mobile/package.json) · [Expo app configuration](../mobile/app.json)
+The iOS and Android client is private-beta source at mobile version `1.7.1`, using Expo SDK 58 (iOS builds require Xcode 26.4 or later; CI selects Xcode 26.5 on macOS 26), React 19.3.0, React Native 0.88.2 and TypeScript 7. For this coordinated personal test, mobile and desktop share the source version. Existing mobile beta availability and signing requirements remain unchanged. See the [1.7.1 test guide](TEST_RELEASE_v1.7.1.md). [Mobile package](../mobile/package.json) · [Expo app configuration](../mobile/app.json)
 
 Mobile supports interview preparation, practice and a phone companion for a desktop-hosted live interview. It does not attempt to capture another conferencing app’s call audio on iOS or Android. Its own microphone remains limited to user-initiated practice clips.
 

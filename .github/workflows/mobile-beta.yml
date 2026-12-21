@@ -136,7 +136,7 @@ jobs:
   ios-simulator:
     needs: verify
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'release/test-v1.7.1'
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 60
     env:
       CI: 'true'
@@ -150,14 +150,14 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-      - name: Select Xcode 26.2 (Swift 6.2 toolchain)
+      - name: Select Xcode 26.5 (Expo SDK 58 requires Xcode 26.4+)
         run: |
           set -euo pipefail
-          test -d /Applications/Xcode_26.2.app/Contents/Developer
-          sudo xcode-select --switch /Applications/Xcode_26.2.app/Contents/Developer
+          test -d /Applications/Xcode_26.5.app/Contents/Developer
+          sudo xcode-select --switch /Applications/Xcode_26.5.app/Contents/Developer
           xcodebuild -version
           swift --version
-          swift --version | grep -Eq 'Swift version (6\.[2-9]|[7-9]\.)'
+          swift --version | grep -Eq 'Swift version (6\.[3-9]|[7-9]\.)'
           xcrun --sdk iphonesimulator --show-sdk-path
       - name: Confirm exact test revision
         env:
