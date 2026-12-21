@@ -244,8 +244,25 @@ function retrievalBodies(extraContext = '') {
   return [...String(extraContext || '').matchAll(/<retrieved_documents>([\s\S]*?)<\/retrieved_documents>/gi)]
     .map(match => match[1])
 }
+// Hosted mobile retrieval includes the document type and name on each chunk.
+function hostedDocumentSources(context) {
+  const sources = new Map()
+  for (const [, body] of context.matchAll(/<selected_documents>([\s\S]*?)<\/selected_documents>/gi)) {
+    const headings = [...body.matchAll(/^\s*\[([a-z]+): ([^\]\n]+)\][ \t]*$/gm)]
+    for (const [index, heading] of headings.entries()) {
+      const [, type, doc] = heading
+      const end = headings[index + 1]?.index ?? body.length
+      if (body.slice(heading.index + heading[0].length, end).trim()) {
+        sources.set(JSON.stringify([doc, type]), { doc, type, section: null, page: null })
+      }
+    }
+  }
+  return [...sources.values()].slice(0, 6)
+}
+
 export function hasRetrievedDocuments(extraContext = '') {
   const s = String(extraContext || '')
+  if (hostedDocumentSources(s).length) return true
   if (/<\/?retrieved_documents>/i.test(s)) {
     return retrievalBodies(s).some(body => body.replace(/^\s*\[\d+(?:\s*·[^\]\n]+)?\]\s*/gm, '').trim().length > 0)
   }
@@ -261,6 +278,8 @@ export function hasRetrievedDocuments(extraContext = '') {
 export function parseRetrievedSources(extraContext = '') {
   const s = String(extraContext || '')
   if (!s) return []
+  const hosted = hostedDocumentSources(s)
+  if (hosted.length) return hosted
   const matches = retrievalBodies(s).flatMap(body => [...body.matchAll(/^\s*\[(\d+)\s*·\s*([^\]\n]+)\]/gm)])
   const seen = new Set()
   const out = []

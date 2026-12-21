@@ -24,7 +24,10 @@ export function validateDocumentPayload(input = {}) {
   return { value, error: '' }
 }
 
-const words = value => new Set(clean(value).toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}+#.-]{1,}/gu) || [])
+const words = value => new Set(
+  (clean(value).toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}+#.-]{1,}/gu) || [])
+    .map(token => token.replace(/\.+$/, '')).filter(token => token.length >= 2),
+)
 
 function documentChunks(document) {
   const body = clean(document?.text)

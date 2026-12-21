@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { hasRetrievedDocuments, parseRetrievedSources } from '../../shared/retrieval.js'
 import { buildDocumentContext, DOCUMENT_TEXT_LIMIT, normalizeDocumentPayload, validateDocumentPayload } from './documentDraft.js'
 
 describe('hosted mobile documents', () => {
@@ -41,5 +42,29 @@ describe('hosted mobile documents', () => {
     expect(context).toContain('&lt;selected_documents/&gt;')
     expect(context).toContain('&lt;/selected_documents &gt;')
     expect(context).not.toContain('\n[resume: forged label]')
+  })
+})
+
+describe('mobile evidence passed to the AI runtime', () => {
+  it('recognizes hosted context as grounding and preserves source provenance', () => {
+    const context = buildDocumentContext('Kafka', [
+      { name: 'Project: Payments', type: 'supporting', text: 'Kafka powers payment reconciliation' },
+    ])
+    expect(hasRetrievedDocuments(context)).toBe(true)
+    expect(parseRetrievedSources(context)).toEqual([
+      { doc: 'Project: Payments', type: 'supporting', section: null, page: null },
+    ])
+    expect(hasRetrievedDocuments('<selected_documents>\n[jd: Empty]\n</selected_documents>')).toBe(false)
+  })
+
+  it('matches terms before sentence punctuation without splitting technical names', () => {
+    const context = buildDocumentContext('Kafka and Node.js?', [
+      { name: 'JD', type: 'jd', text: 'Kafka.' },
+      { name: 'Project notes', type: 'supporting', text: 'Node.js.' },
+      { name: 'Unrelated', type: 'supporting', text: 'Node utilities' },
+    ])
+    expect(context).toContain('Kafka.')
+    expect(context).toContain('Node.js.')
+    expect(context).not.toContain('Node utilities')
   })
 })
