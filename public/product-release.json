@@ -56,7 +56,7 @@
     "branch": "release/test-v1.7.1",
     "status": "pending-validation",
     "published": false,
-    "web": "preview-only",
+    "web": "production-available",
     "windows": "isolated-actions-artifact",
     "android": "test-signed-actions-artifact",
     "ios": "unsigned-simulator-only",

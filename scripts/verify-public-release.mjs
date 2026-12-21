@@ -16,7 +16,7 @@ verify(p.schemaVersion === 1 && p.sourceVersion === pkg.version, 'source version
 verify(mobile.version === mobileLock.version && mobile.version === mobileLock.packages?.['']?.version && mobile.version === expo.version, 'mobile package/lock/Expo version drift')
 if (candidate) {
   verify(candidate.version === pkg.version && candidate.version === mobile.version, 'coordinated candidate version drift')
-  verify(candidate.status === 'pending-validation' && candidate.published === false && candidate.ios === 'unsigned-simulator-only', 'candidate must not claim published or signed device availability')
+  verify(candidate.status === 'pending-validation' && candidate.published === false && candidate.ios === 'unsigned-simulator-only' && ['preview-only', 'production-available'].includes(candidate.web), 'candidate must not claim published or signed device availability')
 }
 verify(/^v\d+\.\d+\.\d+(?:[-.][\w.-]+)?$/.test(r.tag), 'invalid release tag')
 verify(/^\d{4}-\d{2}-\d{2}$/.test(r.date), 'invalid release date')
@@ -36,7 +36,7 @@ for (const id of ['nav-download', 'hero-download', 'cta-download', 'mobile-downl
   verify(link?.includes('href="' + r.url + '"'), id + ' is not using the verified release')
 }
 if (candidate) {
-  const marker = 'v' + candidate.version + ' test candidate — not publicly released'
+  const marker = 'v' + candidate.version + ' native test candidate — not publicly released'
   for (const file of [landing, dashboard, readme, read('public/download.html'), read('public/changelog.html')]) verify(file.includes(marker), 'missing coordinated candidate disclosure')
 }
 verify(dashboard.includes(r.checksum) && readme.includes(r.installer) && readme.includes(r.checksum), 'checksum or installer link missing')
