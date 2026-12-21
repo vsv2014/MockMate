@@ -145,7 +145,7 @@ jobs:
           Do not enter any secrets into GitHub Actions; configure your API keys inside the preview app.
           Physical Windows Live/Solo, device/share-preview and upgrade acceptance are not certified.
           MockMate sends no recording notification to participants; platform or OS indicators may vary. Do not record unless everyone has been told and agreed.
-          The local recorder has no media-upload path; MockMate does not encrypt recordings at rest. Exported MP4 files are not removed when the app-managed source is deleted.
+          The local recorder has no media-upload path. App-managed media, manifests and retention preferences are encrypted at rest with OS-wrapped account keys. Physical storage acceptance is pending; local consent assertions are not verified participant consent. Exported MP4 files are not removed when the app-managed source is deleted.
           '@ | Set-Content staged/PERSONAL-PREVIEW-NOTICE.txt -Encoding utf8
           if (@(Get-ChildItem staged -Include '*.yml','*.yaml','*.blockmap' -Recurse).Count -gt 0) {
             throw 'Updater metadata must never be staged for unsigned preview publication.'

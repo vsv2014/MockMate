@@ -2,7 +2,7 @@ name: Personal Android APK (no store publication)
 
 on:
   push:
-    branches: [ci/android-personal-build-20261217]
+    branches: [ci/android-personal-build-20261217, 'release/test-v1.7.1']
     paths:
       - '.github/workflows/mobile-personal-apk.yml'
       - 'mobile/**'
@@ -42,6 +42,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Verify candidate version metadata
+        run: node ../scripts/verify-public-release.mjs
       - name: Verify runner-provided Android SDK
         run: |
           test -d "$ANDROID_HOME"
@@ -120,6 +122,7 @@ jobs:
           "$signer" verify --verbose --print-certs "$output" > "$dest/SIGNATURE.txt"
           "$aapt" dump badging "$output" > "$dest/APK-METADATA.txt"
           grep -q "package: name='com.mockmate.mobile'" "$dest/APK-METADATA.txt"
+          grep -Fq "versionName='$version'" "$dest/APK-METADATA.txt"
           unzip -Z1 "$output" > "$RUNNER_TEMP/mockmate-apk-entries.txt"
           grep -Fx 'assets/index.android.bundle' "$RUNNER_TEMP/mockmate-apk-entries.txt" >/dev/null
           printf 'Source commit: %s\nPersonal testing only; not a store release. Signing keys may change between builds. Physical-device testing is still required.\n' "$GITHUB_SHA" > "$dest/BUILD-NOTICE.txt"

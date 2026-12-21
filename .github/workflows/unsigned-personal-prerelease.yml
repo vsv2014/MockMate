@@ -211,7 +211,7 @@ jobs:
           - Back up your local data before installation. Uninstalling MockMate can delete app data.
           - CI verifies code, API, packaged Windows startup and React renderer, NOT real audio devices, share-preview privacy or hosted billing.
           - MockMate does not send a recording notification to participants; platform or OS indicators may vary. Record only after everyone has been told and agreed.
-          - The local recorder has no media-upload path; MockMate does not encrypt recordings at rest. Exported MP4 files are not removed when the app-managed source is deleted.
+          - The local recorder has no media-upload path. App-managed media, manifests and retention preferences are encrypted at rest with OS-wrapped account keys. Physical storage acceptance is pending; local consent assertions are not verified participant consent. Exported MP4 files are not removed when the app-managed source is deleted.
           - Verify the EXE SHA256 hash with the included SHA256SUMS.txt.
 
           Scope and known gates: https://github.com/vsv2014/MockMate/blob/main/docs/RELEASE_NOTES_v1.6.0.md

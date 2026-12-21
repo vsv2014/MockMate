@@ -63,12 +63,14 @@ footer a{color:var(--accent2)}
     <button data-os="macos" aria-pressed="false">macOS</button>
     <button data-os="linux" aria-pressed="false">Linux</button>
     <button data-os="android" aria-pressed="false">Android</button>
+    <button data-os="ios" aria-pressed="false">iOS</button>
     <button data-os="skills" aria-pressed="false">Just the skills</button>
   </div>
 
   <div id="panels"></div>
+  <div class="honest"><b>v1.7.1 test candidate — not publicly released.</b> Web preview, Windows personal installer, test-signed Android APK and iOS Simulator builds are pending validation. <a href="https://github.com/vsv2014/MockMate/actions">Build status</a>. Physical iPhones require Apple signing.</div>
 
-  <div class="honest"><b>Why this page looks like this:</b> MockMate does not advertise platforms it has not shipped on. Installers are currently unsigned previews; macOS/Linux builds exist in source but have no published installer; Android is a private beta. When signing, notarization, or a store listing ships, it appears here with checksums and a date.</div>
+  <div class="honest"><b>Why this page looks like this:</b> MockMate does not advertise platforms it has not shipped on. Installers are currently unsigned previews; macOS/Linux builds exist in source but have no published installer; Android and iOS are private betas. When signing, notarization, or a store listing ships, it appears here with checksums and a date.</div>
 </main>
 <footer>MockMate — AI-powered professional readiness and rehearsal. · <a href="/">Home</a> · <a href="/skills.html">Skills</a> · <a href="https://github.com/vsv2014/MockMate/blob/main/docs/evidence/VALIDATION_STATUS.md" target="_blank" rel="noopener">Validation status</a></footer>
 <script>
@@ -116,6 +118,14 @@ footer a{color:var(--accent2)}
       steps: ['No Play Store listing exists; none is claimed.',
         'Physical-device acceptance is tracked in docs/evidence/VALIDATION_STATUS.md.']
     },
+    ios: {
+      title: 'iOS / iPadOS',
+      badges: [['b-beta','PRIVATE BETA · NO APP STORE LISTING']],
+      sub: 'An unsigned simulator build can only run in Xcode Simulator on a Mac. Testing on an iPhone or iPad requires Apple signing and provisioning or a signed TestFlight build.',
+      actions: '<a class="btn btn-s" href="https://github.com/vsv2014/MockMate/blob/main/docs/MOBILE_BETA.md">Beta runbook →</a>',
+      cmd: 'npm run mobile:ios',
+      steps: ['No public IPA or App Store listing is claimed.', 'Use the mobile runbook for signed-device testing.']
+    },
     skills: {
       title: 'Agent Skills (any platform)',
       badges: [['b-beta','FREE · NO ACCOUNT']],
@@ -124,15 +134,16 @@ footer a{color:var(--accent2)}
       cmd: 'npx skills add vsv2014/MockMate --skill mockmate-design-rehearsal',
       steps: ['Works with Claude Code, Codex, Cursor (CLI-verified) and any Agent Skills-compatible agent.',
         'No account, no desktop app, no network calls from the skill itself.',
-        'GitHub route activates when skills/ is on the default branch (PR #194); until then install from a local checkout.']
+        'Skills are present on the default branch; review the skill instructions before installing.']
     }
   };
-  var order = ['windows','macos','linux','android','skills'];
+  var order = ['windows','macos','linux','android','ios','skills'];
   var current = null;
   function detect() {
     var p = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent;
     p = p.toLowerCase();
-    if (/android/.test(p)) return 'android';
+    if (/iphone|ipad|ipod/i.test(navigator.userAgent) || (/mac/i.test(p) && navigator.maxTouchPoints > 1)) return 'ios';
+    if (/android/.test(p + ' ' + navigator.userAgent.toLowerCase())) return 'android';
     if (/mac/.test(p)) return 'macos';
     if (/linux/.test(p)) return 'linux';
     if (/win/.test(p)) return 'windows';

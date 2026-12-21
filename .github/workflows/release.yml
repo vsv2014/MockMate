@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'New release tag (e.g. v1.6.2); must equal v + package.json.version'
+        description: 'New signed stable release tag; must equal v + package.json.version'
         required: true
 
 permissions:
@@ -101,6 +101,7 @@ jobs:
           fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n')
           NODE
 
+      - run: node scripts/verify-public-release.mjs
       - run: npm run verify:platform
       - run: npm run verify:react19
       - run: npm run verify:vitest5
