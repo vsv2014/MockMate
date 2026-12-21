@@ -33,6 +33,34 @@ issues, changing third-party systems or credentials, merging, tagging, publishin
 installers, deploying, and marking release gates complete all require explicit user
 authorization for that action or workflow.
 
+## Optional gstack integration (development only)
+
+- Keep the existing project roles, architecture rules, CI checks, and release
+  authorization gates as the source of truth. Do not add gstack to production,
+  packaged assets, npm dependencies, CI, or mandatory global hooks.
+- When a developer explicitly requests gstack, use the project-local
+  .agents/skills/mockmate-gstack/SKILL.md. The portable workflow uses the pinned
+  upstream command checker (`node tools/gstack/check-command.mjs doctor`) and
+  upstream review references. Run the focused regression suite with
+  `node --test tools/gstack/guard.selftest.mjs`. A command preflight is advisory,
+  never an authorization or an automatic shell hook.
+- When a developer explicitly enables a reviewed, pinned local **full** gstack install,
+  use office-hours/CEO review only for uncertain product scope; use engineering
+  planning for cross-runtime changes; try a single review pass on risky diffs;
+  and use QA against consent-free local/staging fixtures. Do not treat browser
+  QA as physical desktop/mobile or signed-package evidence.
+- Run a paired evaluation before making any gstack activity mandatory. Keep
+  ordinary low-risk edits on the existing workflow. Record exact baseline and
+  candidate refs, model, unique confirmed defects, false positives, tests,
+  total tokens/cost (unknown if unavailable), wall time, and manual review time.
+- Disable telemetry, automatic updates, artifact sync, outside-model review,
+  external publishing and deployment unless expressly authorized for the pilot.
+  Do not send private plans, customer data, credentials, or code to another
+  provider. Unavailable gstack is a normal fallback to existing roles.
+- Review, QA and ship output is advisory. Never use gstack shipping or merge
+  tooling to supersede existing user authorization, exact-head CI, cross-
+  platform contract evidence, or manual signing/physical-device gates.
+
 ## Cross-platform contract record
 
 Every PR that adds, moves, or changes a `shared/` runtime contract, or changes the same behavior in multiple runtimes, must include all ten fields below in its description. Use `N/A` with a reason for a genuinely unaffected platform; do not omit a field. Other PRs must state why the record is not applicable. The copyable form is in `PULL_REQUEST_TEMPLATE.md`.

@@ -1,0 +1,2 @@
+# Keep exact upstream bytes on Windows as well as Unix for Git-blob verification.
+vendor/** -text

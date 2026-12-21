@@ -1,0 +1,16 @@
+{
+  "upstream": "https://github.com/garrytan/gstack",
+  "commit": "9b070988efb5f0c82266efd4deeebd94d0f35884",
+  "version": "1.113.1.0",
+  "license": "MIT",
+  "gitBlobSha1": {
+    "careful/bin/check-careful.sh": "03d0494c4bec161f286806c5543bcf6975bdd433",
+    "careful/bin/hook-extract.sh": "87c1df085ace31573702de4d4bb3c834991ed0d4",
+    "careful/bin/mask-commit-message.awk": "4f55934bdbd2e29d513ccdeebc4677c7e2dcfb5a",
+    "bin/gstack-state-root.sh": "3436a85f1e9b711af85781a32d586b3c136a5eaa",
+    "LICENSE": "35029511144443297cad2d26e4bac17d0e352f93",
+    "agents-digest/gstack-AGENTS.md": "7323f14758745f059682938f8cd7871df9ba5e76",
+    "review/checklist.md": "8efcac1a0bba6edadb936f9dcdfd5e48b8325d58",
+    "review/references/blocker-gate.md": "4365f4f3486166c5dc2d25e480ccaab5fed55596"
+  }
+}
