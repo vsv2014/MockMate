@@ -1,8 +1,10 @@
 name: Build Isolated Windows Test Preview
 
-# Manually build a BYOK-only unsigned test installer from the selected branch.
+# Build a BYOK-only unsigned test installer from a manually selected branch or the dedicated personal test branch.
 # Never publishes GitHub Releases or updater metadata. Stable release gates are separate.
 on:
+  push:
+    branches: ['release/test-v1.7.1']
   workflow_dispatch:
     inputs:
       allow_known_advisories:
@@ -33,6 +35,7 @@ jobs:
         with:
           node-version: 24.21.0
           cache: npm
+      - run: node scripts/verify-public-release.mjs
 
       - name: Verify dependency and platform contracts
         shell: bash
@@ -154,7 +157,7 @@ jobs:
           Security advisory override: $env:AUDIT_OVERRIDE
           This unsigned installer is BYOK/local-only, is NOT security certified, and never auto-updates.
           It includes the provisional ffmpeg-static package; do not redistribute this test installer. Public distribution remains blocked pending documented Windows and license gates.
-          The local recorder has no media-upload path and MockMate does not encrypt recordings at rest; participant consent is not persisted as proof.
+          The local recorder has no media-upload path. App-managed media, manifests and retention preferences are encrypted at rest with OS-wrapped account keys. Physical storage acceptance is pending; local consent assertions are not verified participant consent. Exported MP4 files are not removed when the app-managed source is deleted.
           It has a separate app/shortcut/userData identity from stable MockMate. Do not test with sensitive accounts while advisories are unresolved.
           Windows physical Live/audio/share-preview and other release checks are NOT certified by GitHub Actions.
           MockMate sends no recording notification to participants; platform or OS indicators may vary. Do not record unless everyone has been told and agreed.

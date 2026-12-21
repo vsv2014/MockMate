@@ -6,9 +6,18 @@ const read = file => fs.readFileSync(path.join(root, file), 'utf8')
 function verify(ok, message) { if (!ok) throw new Error('Public release consistency: ' + message) }
 const p = JSON.parse(read('public/product-release.json'))
 const pkg = JSON.parse(read('package.json'))
+const mobile = JSON.parse(read('mobile/package.json'))
+const mobileLock = JSON.parse(read('mobile/package-lock.json'))
+const expo = JSON.parse(read('mobile/app.json')).expo
+const candidate = p.testCandidate
 const r = p.published
 const prefix = 'https://github.com/vsv2014/MockMate/releases/'
 verify(p.schemaVersion === 1 && p.sourceVersion === pkg.version, 'source version drift')
+verify(mobile.version === mobileLock.version && mobile.version === mobileLock.packages?.['']?.version && mobile.version === expo.version, 'mobile package/lock/Expo version drift')
+if (candidate) {
+  verify(candidate.version === pkg.version && candidate.version === mobile.version, 'coordinated candidate version drift')
+  verify(candidate.status === 'pending-validation' && candidate.published === false && candidate.ios === 'unsigned-simulator-only', 'candidate must not claim published or signed device availability')
+}
 verify(/^v\d+\.\d+\.\d+(?:[-.][\w.-]+)?$/.test(r.tag), 'invalid release tag')
 verify(/^\d{4}-\d{2}-\d{2}$/.test(r.date), 'invalid release date')
 verify(/^[a-f0-9]{40}$/.test(r.commit) && /^[a-f0-9]{64}$/.test(r.sha256), 'missing release provenance')
@@ -25,6 +34,10 @@ for (const [name, content] of [['landing', landing], ['dashboard', dashboard], [
 for (const id of ['nav-download', 'hero-download', 'cta-download', 'mobile-download']) {
   const link = [...landing.matchAll(/<a\b[^>]*>/g)].map(m => m[0]).find(a => a.includes('id="' + id + '"'))
   verify(link?.includes('href="' + r.url + '"'), id + ' is not using the verified release')
+}
+if (candidate) {
+  const marker = 'v' + candidate.version + ' test candidate — not publicly released'
+  for (const file of [landing, dashboard, readme, read('public/download.html'), read('public/changelog.html')]) verify(file.includes(marker), 'missing coordinated candidate disclosure')
 }
 verify(dashboard.includes(r.checksum) && readme.includes(r.installer) && readme.includes(r.checksum), 'checksum or installer link missing')
 verify(landing.includes('NEW IN SOURCE · NOT IN THE PUBLISHED INSTALLER') && p.sourceFeatures.designRehearsal.availability === 'source-only' && readme.includes('not included in the December 3 installer'), 'source-only feature disclosure missing')

@@ -62,6 +62,7 @@ jobs:
       - run: npm run verify:duplication
       - run: npm --prefix backend ci
       - run: npm --prefix mobile ci
+      - run: node scripts/verify-public-release.mjs
       - name: Fail on any mobile dependency advisory
         run: npm --prefix mobile audit --audit-level=low
       - run: npm run mobile:verify
@@ -129,3 +130,67 @@ jobs:
           args=(build --platform "$PLATFORM" --profile "$profile" --non-interactive --wait)
           if [ "$SUBMIT_TESTFLIGHT" = true ]; then args+=(--auto-submit-with-profile production); fi
           eas "${args[@]}"
+
+  # Dedicated test PR only, no Apple credentials or publication. Signed device
+  # builds continue through the separately authorized EAS workflow above.
+  ios-simulator:
+    needs: verify
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'release/test-v1.7.1'
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      CI: 'true'
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Confirm exact test revision
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - run: npm ci
+      - run: npm run typecheck && npm test
+      - name: Generate native project
+        run: npx --no-install expo prebuild --platform ios --no-install
+      - name: Install native iOS dependencies
+        run: cd ios && pod install
+      - name: Compile unsigned simulator app
+        shell: bash
+        run: |
+          set -euo pipefail
+          workspaces=(ios/*.xcworkspace)
+          [[ "${#workspaces[@]}" -eq 1 && -d "${workspaces[0]}" ]]
+          scheme="$(basename "${workspaces[0]}" .xcworkspace)"
+          xcodebuild -workspace "${workspaces[0]}" -scheme "$scheme" -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/mockmate-ios-build" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Verify and archive simulator-only product
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          apps=("$RUNNER_TEMP/mockmate-ios-build/Build/Products/Release-iphonesimulator/"*.app)
+          [[ "${#apps[@]}" -eq 1 && -d "${apps[0]}" ]]
+          app="${apps[0]}"
+          version="$(node -p 'require("./package.json").version')"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Info.plist")" = "$version"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")" = com.mockmate.mobile
+          binary="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Info.plist")"
+          test -s "$app/$binary"
+          xcrun vtool -show-build "$app/$binary" | grep -q 'IOSSIMULATOR'
+          dest="$GITHUB_WORKSPACE/artifacts/ios-simulator"
+          mkdir -p "$dest"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$dest/MockMate-iOS-$version-SIMULATOR.zip"
+          printf 'Source commit: %s\nUnsigned iOS Simulator build for Mac only; not an IPA or a physical iPhone installation. No backend configured in this simulator candidate. Device signing, real login and physical acceptance are separate.\n' "$EXPECTED_HEAD" > "$dest/BUILD-NOTICE.txt"
+          (cd "$dest" && shasum -a 256 ./*.zip > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mockmate-ios-simulator-${{ github.event.pull_request.head.sha }}
+          path: artifacts/ios-simulator/
+          if-no-files-found: error
+          retention-days: 7

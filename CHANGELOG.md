@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.7.1 source test candidate — unreleased
+
+- Align desktop, web source metadata and mobile app/package/lock versions for coordinated personal QA. Separate test artifacts from public distribution; the published v1.7.0 installer remains unchanged.
+- See [test release guide](docs/TEST_RELEASE_v1.7.1.md). All new build and physical acceptance claims remain pending.
+
 ## Unreleased — after the December 3 Windows preview
 
 - Managed speech: shared single-use STT ticket ownership and lifecycle hardening ([#179](https://github.com/vsv2014/MockMate/pull/179)); crash reconciliation and hosted multi-instance acceptance remain open.
