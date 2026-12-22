@@ -186,7 +186,7 @@
     "jsonwebtoken": "^9.0.3",
     "jspdf": "^4.2.1",
     "livekit-client": "^2.26.3",
-    "livekit-server-sdk": "^2.20.2",
+    "livekit-server-sdk": "^2.21.0",
     "mammoth": "1.13.1",
     "mermaid": "^13.0.0",
     "mongoose": "9.13.6",

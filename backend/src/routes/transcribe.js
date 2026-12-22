@@ -4,6 +4,7 @@ import { requireAuth } from '../middleware/auth.js'
 import { effectivePlan, limitFor } from '../plans.js'
 import { store, currentPeriod } from '../store.js'
 import { executeTranscription } from '../arch.js'
+import { SPEECH_MODELS } from '../../../shared/modelRegistry.js'
 
 const router = Router()
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024, files: 1 } })
@@ -137,7 +138,7 @@ async function releaseLease(req, lease, seconds = lease?.seconds || 0) {
 
 async function transcribeWithDeepgram(file, language, signal) {
   const url = new URL('https://api.deepgram.com/v1/listen')
-  url.searchParams.set('model', 'nova-3')
+  url.searchParams.set('model', SPEECH_MODELS.primary)
   url.searchParams.set('smart_format', 'true')
   url.searchParams.set('language', language)
   const timeout = AbortSignal.timeout(28_000)

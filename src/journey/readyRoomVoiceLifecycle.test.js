@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushQueuedPcm } from '../lib/deepgramTransport.js'
+import { flushQueuedPcm, SPEECH_MODELS } from '../lib/deepgramTransport.js'
 
 const readSource = url => readFileSync(url, 'utf8').replace(/\r\n/g, '\n')
 const readyRoom = readSource(new URL('./JourneyScreens.jsx', import.meta.url))
@@ -95,6 +95,7 @@ it('stops System Audio input and rejects PCM after the readiness Finalize', asyn
     setCaptureStalled: vi.fn(), samplePcmActivity: () => ({ audible: false, rms: 0 }),
     createDeepgramAudioGraph: async (_input, graph) => { sendPCM = graph.sendPCM },
     enqueueOrSendPcm: frame => socket.send(frame), flushQueuedPcm,
+    SPEECH_MODELS,
   }
   const fromHook = name => {
     const source = systemAudioHook.split(`const ${name} = useCallback(`)[1].split(', [])')[0]
