@@ -615,6 +615,136 @@ describe('native connected account security and sync', () => {
     } finally { alternate.close() }
   })
 
+  it.each(['metadata', 'media'])('discards a Drive sync paused during %s when Live starts', async stage => {
+    const started = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    const content = 'Updated project notes from the approved document.'
+    const calls = []
+    let heldSignal
+    const alternate = createConnectorGateway({
+      userData: dir,
+      safeStorage: {
+        isEncryptionAvailable: () => true,
+        encryptString: value => Buffer.from(value),
+        decryptString: value => value.toString(),
+      },
+      fetchImpl: async (url, { signal }) => {
+        const kind = url.endsWith('?alt=media') ? 'media' : 'metadata'
+        calls.push(kind)
+        if (!heldSignal && kind === stage) {
+          heldSignal = signal
+          started.resolve()
+          // Simulate a provider response that has already raced with cancellation.
+          await release.promise
+        }
+        return kind === 'media' ? new Response(content) : fakeResponse({
+          id: 'testFileA1', name: 'Notes.txt', mimeType: 'text/plain', modifiedTime: 'rev2',
+        })
+      },
+    })
+    const owner = 'account-a'
+    const initialSha = 'a'.repeat(64)
+    try {
+      const account = alternate._forTests.saveConnected(owner, 'googledrive',
+        { subject: 'owner123', label: 'fixture@example.test' }, { access_token: 'unit-key' })
+      alternate.subscribe(owner, { importId: 'imp_google', provider: 'googledrive',
+        accountId: account.id, sourceId: 'testFileA1', sha256: initialSha })
+      const pass = alternate.syncNow(owner)
+      await started.promise
+      alternate.setLivePaused(true)
+      const duringLive = await alternate.syncNow(owner)
+      // The original pass must stay cancelled even if Live has already ended.
+      alternate.setLivePaused(false)
+      release.resolve()
+      const interrupted = await pass
+
+      assert.deepEqual(calls, stage === 'media' ? ['metadata', 'media'] : ['metadata'])
+      assert.equal(heldSignal.aborted, true)
+      assert.equal(duringLive.paused, true)
+      assert.equal(interrupted.runStatus, 'paused')
+      assert.deepEqual(interrupted.updates, [])
+      assert.deepEqual(interrupted.failures, [])
+      const [subscription] = alternate.state(owner).subscriptions
+      assert.equal(subscription.appliedSha, initialSha)
+      assert.equal(subscription.pendingSha, undefined)
+      assert.equal(subscription.nextRetryAt, undefined)
+
+      const resumed = await alternate.syncNow(owner)
+      assert.equal(resumed.updates.length, 1)
+      assert.equal(resumed.updates[0].text, content)
+      alternate.acknowledgeSync(owner, 'imp_google', resumed.updates[0].sha256)
+      assert.deepEqual((await alternate.syncNow(owner)).updates, [])
+    } finally {
+      release.resolve()
+      alternate.close()
+    }
+  })
+
+  it('pauses source sync without cancelling a refresh shared with account verification', async () => {
+    const refreshStarted = Promise.withResolvers()
+    const refreshResponse = Promise.withResolvers()
+    const owner = 'account-a'
+    const tokenUrl = 'https://oauth2.googleapis.com/token'
+    const identityUrl = 'https://www.googleapis.com/oauth2/v3/userinfo'
+    const fileUrl = 'https://www.googleapis.com/drive/v3/files/testFileA1'
+    const calls = []
+    const scoped = createConnectorGateway({
+      userData: dir,
+      safeStorage: {
+        isEncryptionAvailable: () => true,
+        encryptString: value => Buffer.from('sealed:' + value),
+        decryptString: value => value.toString().slice(7),
+      },
+      fetchImpl: async (url, options) => {
+        calls.push(url)
+        if (url === tokenUrl) {
+          refreshStarted.resolve(options.signal)
+          return refreshResponse.promise
+        }
+        assert.equal(options.headers.Authorization, 'Bearer new-access')
+        if (url === identityUrl) return fakeResponse({ sub: 'drive-subject' })
+        if (url.startsWith(fileUrl + '?fields=')) return fakeResponse({
+          name: 'Notes.txt', mimeType: 'text/plain', modifiedTime: 'rev2',
+        })
+        if (url === fileUrl + '?alt=media') return new Response('Updated project notes.')
+        throw new Error('Unexpected fixture endpoint')
+      },
+    })
+    try {
+      const account = scoped._forTests.saveConnected(owner, 'googledrive',
+        { subject: 'drive-subject', label: 'fixture@example.test' },
+        { access_token: 'old-access', refresh_token: 'old-refresh', expires_in: 1 },
+        { clientId: 'fixture-client' })
+      scoped.subscribe(owner, { importId: 'imp_refresh', provider: 'googledrive',
+        accountId: account.id, sourceId: 'testFileA1', sha256: 'a'.repeat(64) })
+
+      const sync = scoped.syncNow(owner)
+      const signal = await refreshStarted.promise
+      const verification = scoped.verifyAccount(owner, 'googledrive', account.id)
+      scoped.setLivePaused(true)
+      const whileLive = await scoped.syncNow(owner)
+      scoped.setLivePaused(false)
+      refreshResponse.resolve(fakeResponse({
+        access_token: 'new-access', refresh_token: 'new-refresh', expires_in: 3600,
+      }))
+      const [paused, verified] = await Promise.all([sync, verification])
+
+      assert.deepEqual(calls, [tokenUrl, identityUrl], 'the paused sync must not read source metadata')
+      assert.equal(signal.aborted, false, 'the foreground verification still needs the shared refresh')
+      assert.equal(whileLive.paused, true)
+      assert.equal(verified.ok, true)
+      assert.equal(paused.runStatus, 'paused')
+      assert.deepEqual(paused.updates, [])
+      assert.deepEqual(paused.failures, [])
+      assert.equal(scoped.state(owner).subscriptions[0].pendingSha, undefined)
+
+      const resumed = await scoped.syncNow(owner)
+      assert.equal(resumed.updates[0].text, 'Updated project notes.')
+      assert.equal(calls.filter(url => url === tokenUrl).length, 1,
+        'retry should reuse the persisted refreshed credential')
+    } finally { scoped.close() }
+  })
+
   it('recovers a pending approved-source revision after process restart without duplicate writes', async () => {
     const safeStorage = { isEncryptionAvailable: () => true,
       encryptString: value => Buffer.from('sealed:' + value),
