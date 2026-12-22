@@ -17,6 +17,15 @@ export const MODEL_LIFECYCLE = {
     'anthropic/claude-opus-4.1': { status: 'deprecated', retirementAt: '2027-01-08', source: 'https://openrouter.ai/anthropic/claude-opus-4.1' },
     'z-ai/glm-4.5': { status: 'deprecated', retirementAt: '2026-12-31', verifiedAt: '2026-12-18', source: 'https://openrouter.ai/z-ai/glm-4.5' },
   },
+  claude_sonnet: {
+    ...Object.fromEntries(['claude-opus-4-5','claude-opus-4-5-20251101'].map(id => [id, { status: 'deprecated', retirementAt: '2027-01-22', announcedAt: '2026-11-23', source: 'https://platform.claude.com/docs/en/about-claude/model-deprecations' }])),
+    ...Object.fromEntries(['claude-sonnet-4-5','claude-sonnet-4-5-20250929'].map(id => [id, { status: 'retired', retirementAt: '2026-11-30', source: 'https://platform.claude.com/docs/en/about-claude/model-deprecations' }])),
+    ...Object.fromEntries(['claude-opus-4-1','claude-opus-4-1-20250805','claude-opus-4-20250514','claude-sonnet-4-20250514','claude-3-7-sonnet-20250219','claude-3-5-haiku-20241022','claude-3-haiku-20240307'].map(id => [id, { status: 'retired', source: 'https://platform.claude.com/docs/en/about-claude/model-deprecations' }])),
+  },
+  groq: {
+    ...Object.fromEntries(['groq/compound','groq/compound-mini','qwen/qwen3-32b','meta-llama/llama-4-scout-17b-16e-instruct'].map(id => [id, { status: 'retired', source: 'https://console.groq.com/docs/changelog' }])),
+    ...Object.fromEntries(['qwen/qwen3.6-27b','llama-3.1-8b-instant','llama-3.3-70b-versatile'].map(id => [id, { status: 'deprecated', source: 'https://console.groq.com/docs/changelog', note: 'Enterprise committed-spend contracts may retain access' }])),
+  },
   cerebras: {
     'zai-glm-4.7': {
       status: 'deprecated', announcedAt: '2026-08-17', verifiedAt: '2026-11-11',
@@ -27,7 +36,7 @@ export const MODEL_LIFECYCLE = {
   },
 }
 export function isExcludedModel(provider, model) {
-  return ['deprecated', 'retired'].includes(MODEL_LIFECYCLE[provider]?.[String(model || '').toLowerCase()]?.status)
+  return ['deprecated', 'retired'].includes(MODEL_LIFECYCLE[provider]?.[String(model || '').trim().toLowerCase()]?.status)
 }
 
 // Provider/model configuration shared by UI and execution. Keys remain server-side.
