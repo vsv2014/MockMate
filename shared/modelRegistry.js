@@ -60,16 +60,16 @@ export function configuredModel(alias, env = {}) {
 
 export const MODEL_PRIORITIES = {
   fast: { gemini: [MODEL_CATALOG.gemini_flash_lite.defaultModel], openai: [MODEL_CATALOG.openai_mini.defaultModel], claude_sonnet: [MODEL_CATALOG.claude_haiku.defaultModel, CLAUDE_PREVIOUS.haiku] },
-  strong: { openai: [MODEL_CATALOG.openai.defaultModel, "gpt-6-sol"], claude_sonnet: [MODEL_CATALOG.claude_sonnet.defaultModel, CLAUDE_PREVIOUS.sonnet], gemini: [MODEL_CATALOG.gemini_3_flash.defaultModel, MODEL_CATALOG.gemini.defaultModel], openrouter: [MODEL_CATALOG.openrouter.defaultModel] },
-  best: { openai: [MODEL_CATALOG.gpt_6_astra.defaultModel, MODEL_CATALOG.openai.defaultModel, "gpt-6-sol"], claude_sonnet: [MODEL_CATALOG.claude_fable.defaultModel, MODEL_CATALOG.claude_opus.defaultModel, MODEL_CATALOG.claude_sonnet.defaultModel], gemini: [MODEL_CATALOG.gemini_3_flash.defaultModel, MODEL_CATALOG.gemini.defaultModel], openrouter: [MODEL_CATALOG.openrouter.defaultModel] },
+  strong: { openai: ['gpt-6.2-sol', MODEL_CATALOG.openai.defaultModel, "gpt-6-sol"], claude_sonnet: ['claude-sonnet-5-6', MODEL_CATALOG.claude_sonnet.defaultModel, CLAUDE_PREVIOUS.sonnet], gemini: [MODEL_CATALOG.gemini_3_flash.defaultModel, MODEL_CATALOG.gemini.defaultModel], openrouter: [MODEL_CATALOG.openrouter.defaultModel] },
+  best: { openai: ['gpt-6.3-astra', MODEL_CATALOG.gpt_6_astra.defaultModel, MODEL_CATALOG.openai.defaultModel, "gpt-6-sol"], claude_sonnet: [MODEL_CATALOG.claude_fable.defaultModel, 'claude-opus-5-6', MODEL_CATALOG.claude_opus.defaultModel, MODEL_CATALOG.claude_sonnet.defaultModel], gemini: [MODEL_CATALOG.gemini_3_flash.defaultModel, MODEL_CATALOG.gemini.defaultModel], openrouter: [MODEL_CATALOG.openrouter.defaultModel] },
 }
 
 // Curated secondary candidates share policy with the preferred defaults above.
 const EXTRA_SCORES = {
-  openai: { 'gpt-6-sol': 190 },
+  openai: { 'gpt-6.3-astra': 245, 'gpt-6.2-sol': 225, 'gpt-6-sol': 190 },
   groq: { 'qwen/qwen3.8-27b': 160, 'openai/gpt-oss-20b': 125 },
 
-  claude_sonnet: { [CLAUDE_PREVIOUS.sonnet]: 190, [CLAUDE_PREVIOUS.haiku]: 120 },
+  claude_sonnet: { 'claude-opus-5-6': 225, 'claude-sonnet-5-6': 205, [CLAUDE_PREVIOUS.sonnet]: 190, [CLAUDE_PREVIOUS.haiku]: 120 },
 }
 // Anthropic publishes undated aliases and dated snapshots (claude-haiku-4-5-20251001).
 const withoutAnthropicDate = id => String(id || '').replace(/-\d{8}$/, '')
@@ -93,9 +93,9 @@ export function modelPreferenceScore(model) {
 // pricing, latency, or answer-quality benchmark. Only provider-discovered model
 // IDs are eligible; the runtime must still successfully probe the chosen model.
 export const EFFICIENT_MODEL_ORDER = {
-  openai: ['gpt-6.1-sol', 'gpt-6-luna', 'gpt-6-sol', 'gpt-6-astra'],
+  openai: ['gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6-luna', 'gpt-6-sol', 'gpt-6.3-astra', 'gpt-6-astra'],
   gemini: ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'],
-  claude_sonnet: ['claude-sonnet-5-5', 'claude-sonnet-5', 'claude-haiku-5-5', 'claude-haiku-4-5-20251001', 'claude-opus-5', 'claude-fable-5'],
+  claude_sonnet: ['claude-sonnet-5-6', 'claude-sonnet-5-5', 'claude-sonnet-5', 'claude-haiku-5-5', 'claude-haiku-4-5-20251001', 'claude-opus-5-6', 'claude-opus-5', 'claude-fable-5'],
   groq: ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'],
   cerebras: ['gpt-oss-120b'],
   openrouter: [MODEL_CATALOG.openrouter.defaultModel],
