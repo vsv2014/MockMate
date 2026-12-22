@@ -615,6 +615,71 @@ describe('native connected account security and sync', () => {
     } finally { alternate.close() }
   })
 
+  it.each(['metadata', 'media'])('discards a Drive sync paused during %s when Live starts', async stage => {
+    const started = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    const content = 'Updated project notes from the approved document.'
+    const calls = []
+    let heldSignal
+    const alternate = createConnectorGateway({
+      userData: dir,
+      safeStorage: {
+        isEncryptionAvailable: () => true,
+        encryptString: value => Buffer.from(value),
+        decryptString: value => value.toString(),
+      },
+      fetchImpl: async (url, { signal }) => {
+        const kind = url.endsWith('?alt=media') ? 'media' : 'metadata'
+        calls.push(kind)
+        if (!heldSignal && kind === stage) {
+          heldSignal = signal
+          started.resolve()
+          // Simulate a provider response that has already raced with cancellation.
+          await release.promise
+        }
+        return kind === 'media' ? new Response(content) : fakeResponse({
+          id: 'testFileA1', name: 'Notes.txt', mimeType: 'text/plain', modifiedTime: 'rev2',
+        })
+      },
+    })
+    const owner = 'account-a'
+    const initialSha = 'a'.repeat(64)
+    try {
+      const account = alternate._forTests.saveConnected(owner, 'googledrive',
+        { subject: 'owner123', label: 'fixture@example.test' }, { access_token: 'unit-key' })
+      alternate.subscribe(owner, { importId: 'imp_google', provider: 'googledrive',
+        accountId: account.id, sourceId: 'testFileA1', sha256: initialSha })
+      const pass = alternate.syncNow(owner)
+      await started.promise
+      alternate.setLivePaused(true)
+      const duringLive = await alternate.syncNow(owner)
+      // The original pass must stay cancelled even if Live has already ended.
+      alternate.setLivePaused(false)
+      release.resolve()
+      const interrupted = await pass
+
+      assert.deepEqual(calls, stage === 'media' ? ['metadata', 'media'] : ['metadata'])
+      assert.equal(heldSignal.aborted, true)
+      assert.equal(duringLive.paused, true)
+      assert.equal(interrupted.runStatus, 'paused')
+      assert.deepEqual(interrupted.updates, [])
+      assert.deepEqual(interrupted.failures, [])
+      const [subscription] = alternate.state(owner).subscriptions
+      assert.equal(subscription.appliedSha, initialSha)
+      assert.equal(subscription.pendingSha, undefined)
+      assert.equal(subscription.nextRetryAt, undefined)
+
+      const resumed = await alternate.syncNow(owner)
+      assert.equal(resumed.updates.length, 1)
+      assert.equal(resumed.updates[0].text, content)
+      alternate.acknowledgeSync(owner, 'imp_google', resumed.updates[0].sha256)
+      assert.deepEqual((await alternate.syncNow(owner)).updates, [])
+    } finally {
+      release.resolve()
+      alternate.close()
+    }
+  })
+
   it('recovers a pending approved-source revision after process restart without duplicate writes', async () => {
     const safeStorage = { isEncryptionAvailable: () => true,
       encryptString: value => Buffer.from('sealed:' + value),
