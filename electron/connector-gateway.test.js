@@ -792,7 +792,6 @@ describe('native connected account security and sync', () => {
       scoped.close()
     }
   })
-
   it('recovers a pending approved-source revision after process restart without duplicate writes', async () => {
     const safeStorage = { isEncryptionAvailable: () => true,
       encryptString: value => Buffer.from('sealed:' + value),
