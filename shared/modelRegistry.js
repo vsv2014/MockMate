@@ -8,8 +8,13 @@ export const MODEL_LIFECYCLE = {
     'gemini-3.7-flash': { status: 'deprecated', suggestedAlternative: 'gemini-3.8-flash', source: 'https://ai.google.dev/gemini-api/docs/deprecations' },
     'gemini-3.5-flash': { status: 'deprecated', suggestedAlternative: 'gemini-3.6-flash', source: 'https://ai.google.dev/gemini-api/docs/deprecations' },
   },
-  openai: Object.fromEntries(["gpt-5","gpt-5-2025-08-07","gpt-5-mini","gpt-5-mini-2025-08-07","gpt-5-nano","gpt-5-nano-2025-08-07","gpt-5-pro","gpt-5-pro-2025-10-06","o3","o3-2025-04-16","o3-pro","o3-pro-2025-06-10"].map(id => [id, { status: 'retired', retirementAt: '2026-12-11', announcedAt: '2026-06-11', source: 'https://developers.openai.com/api/docs/deprecations' }])),
+  openai: {
+    ...Object.fromEntries(["gpt-5","gpt-5-2025-08-07","gpt-5-mini","gpt-5-mini-2025-08-07","gpt-5-nano","gpt-5-nano-2025-08-07","gpt-5-pro","gpt-5-pro-2025-10-06","o3","o3-2025-04-16","o3-pro","o3-pro-2025-06-10"].map(id => [id, { status: 'retired', retirementAt: '2026-12-11', announcedAt: '2026-06-11', source: 'https://developers.openai.com/api/docs/deprecations' }])),
+    ...Object.fromEntries(["gpt-4o","gpt-4o-2024-08-06","gpt-4o-2024-11-20","gpt-4o-mini","gpt-4o-mini-2024-07-18","gpt-4.1","gpt-4.1-2025-04-14","gpt-4.1-mini","gpt-4.1-mini-2025-04-14"].map(id => [id, { status: 'deprecated', retirementAt: '2027-01-14', announcedAt: '2026-10-14', suggestedAlternative: 'gpt-6-luna', source: 'https://developers.openai.com/api/docs/deprecations' }])),
+  },
   openrouter: {
+    'mistralai/codestral-2508': { status: 'deprecated', retirementAt: '2026-12-31', source: 'https://openrouter.ai/mistralai/codestral-2508' },
+    'anthropic/claude-opus-4.1': { status: 'deprecated', retirementAt: '2027-01-08', source: 'https://openrouter.ai/anthropic/claude-opus-4.1' },
     'z-ai/glm-4.5': { status: 'deprecated', retirementAt: '2026-12-31', verifiedAt: '2026-12-18', source: 'https://openrouter.ai/z-ai/glm-4.5' },
   },
   cerebras: {
