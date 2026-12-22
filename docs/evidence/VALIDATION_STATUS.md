@@ -10,6 +10,11 @@ Candidate worktree: `arena/8046264c-mockmate`, branched from `74e73bef1f19e49923
 - **Desktop connector sync cancellation (FIX-4):** integrated PR #201 per-sync `AbortController` in `electron/connector-gateway.cjs` and extended `purgeOwner(owner)` and `close()` to abort active syncs so sign-out/purge and shutdown cancel in-flight provider reads without reviving owner state. Red-before-green test run failed **3/64** before implementation and passed **66/66** after (including `purge` and `close` abort cases).
 - **Public metadata & docs consistency (FIX-5):** removed the dead `skills-v1.0.0` release link and stale PR #194 claims in `public/skills.html` and `public/roadmap.html`, and updated the stale Web preview row in `docs/TEST_RELEASE_v1.7.1.md` to reflect live `web.production: "1.7.1"` from `public/product-release.json`.
 - **Optional gstack self-test diagnosis (FIX-6):** confirmed `tools/gstack/guard.selftest.mjs` passes **19/19** on a dirty working tree; the clean-tree failures (`git reset --hard` returning `'clear'`) come from upstream pinned `vendor/careful/bin/check-careful.sh` checking for tracked dirty changes before warning. Pinned vendor hashes were left untouched.
+- **Follow-up reconciliation (same day, PR #204 update):**
+  - Added PR #203's stronger `isDiscoveredChatModel` capability-override & provider-scoping regression assertions to `shared/modelLifecyclePolicy.test.js` (making PR #204 a strict superset of PRs #203, #202, and #201).
+  - Cleared stale `account` snapshot (`setAccount(null)`) in `mobile/App.tsx` on 401, `bootError` sign-out, and `onSignedOut` (FIX-7).
+  - Updated stale pre-merge `skills/` claims in `docs/DISTRIBUTION_REGISTRY.md`, `docs/GTM_PIPELINE.md`, and `docs/fundraising/FOUNDER_QUESTIONNAIRE.md:30`.
+  - Evaluated PR #199 (`tools/intent-revision/`, CI green, synthetic parity with versioned memoization) as **WATCH / dev-only** and added full 27-open-issue triage, Agensi code-path mapping, and stale `.github/release-request.json` (`v1.6.2`) flag to `docs/EXECUTION_LEDGER_2026-12-22.md`.
 - **Full verification suite (local Node `v22.22.3`):**
   - `npm test`: **219 passed, 1 skipped (220 files); 2,031 passed, 10 skipped (2,041 tests)** in 49.30s.
   - `npm run smoke:api`: **25/25 passed**.
