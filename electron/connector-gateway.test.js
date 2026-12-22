@@ -745,6 +745,53 @@ describe('native connected account security and sync', () => {
     } finally { scoped.close() }
   })
 
+  it.each(['purge', 'close'])('aborts an active Drive sync on %s without reviving or mutating owner state', async action => {
+    const started = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    let heldSignal
+    const calls = []
+    const scoped = createConnectorGateway({
+      userData: dir,
+      safeStorage: {
+        isEncryptionAvailable: () => true,
+        encryptString: value => Buffer.from(value),
+        decryptString: value => value.toString(),
+      },
+      fetchImpl: async (url, { signal }) => {
+        calls.push(url)
+        heldSignal = signal
+        started.resolve()
+        await release.promise
+        return fakeResponse({ id: 'testFileA1', name: 'Notes.txt', mimeType: 'text/plain', modifiedTime: 'rev2' })
+      },
+    })
+    const owner = 'account-a'
+    try {
+      const account = scoped._forTests.saveConnected(owner, 'googledrive',
+        { subject: 'owner123', label: 'fixture@example.test' }, { access_token: 'unit-key' })
+      scoped.subscribe(owner, { importId: 'imp_abort', provider: 'googledrive',
+        accountId: account.id, sourceId: 'testFileA1', sha256: 'a'.repeat(64) })
+      const pass = scoped.syncNow(owner)
+      await started.promise
+      if (action === 'purge') scoped.purgeOwner(owner)
+      else scoped.close()
+      assert.equal(heldSignal.aborted, true)
+      release.resolve()
+      const result = await pass
+      assert.equal(calls.length, 1, 'aborted sync must not fetch media after metadata')
+      assert.deepEqual(result.updates, [])
+      assert.deepEqual(result.failures, [])
+      assert.equal(result.paused, true)
+      if (action === 'purge') {
+        assert.equal(scoped._forTests.readVault().owners[owner], undefined)
+      } else {
+        assert.equal(scoped.state(owner).subscriptions[0].pendingSha, undefined)
+      }
+    } finally {
+      release.resolve()
+      scoped.close()
+    }
+  })
   it('recovers a pending approved-source revision after process restart without duplicate writes', async () => {
     const safeStorage = { isEncryptionAvailable: () => true,
       encryptString: value => Buffer.from('sealed:' + value),

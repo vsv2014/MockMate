@@ -121,4 +121,41 @@ describe('managed upload transcription quota reservation', () => {
     })
     expect(storeMock.releaseSttUsage).toHaveBeenCalledWith('u1', '2026-10', 32)
   })
+
+  it('keeps actual usage charged and returns 200 if refunding the unused rounding margin fails', async () => {
+    storeMock.reserveSttUsage.mockResolvedValue(true)
+    storeMock.releaseSttUsage.mockRejectedValueOnce(new Error('transient db write failure'))
+    executeTranscriptionMock.mockResolvedValue({
+      ok: true,
+      degraded: false,
+      provider: 'deepgram',
+      result: { transcript: 'completed transcript', duration: 60, typedInputRequired: false },
+    })
+    await withServer(async base => {
+      const res = await postAudio(base, mp4(60))
+      expect(res.status).toBe(200)
+      expect((await res.json()).transcript).toBe('completed transcript')
+    })
+    expect(storeMock.releaseSttUsage).toHaveBeenCalledTimes(1)
+    expect(storeMock.releaseSttUsage).toHaveBeenCalledWith('u1', '2026-10', 2)
+  })
+
+  it('keeps the original reservation charged and returns 402 when provider duration exceeds remaining quota', async () => {
+    storeMock.reserveSttUsage
+      .mockResolvedValueOnce(true)   // initial 62s lease
+      .mockResolvedValueOnce(false)  // top-up for extra 18s fails
+    executeTranscriptionMock.mockResolvedValue({
+      ok: true,
+      degraded: false,
+      provider: 'deepgram',
+      result: { transcript: 'longer than container', duration: 80, typedInputRequired: false },
+    })
+    await withServer(async base => {
+      const res = await postAudio(base, mp4(60))
+      expect(res.status).toBe(402)
+      expect((await res.json()).code).toBe('stt_quota_exhausted')
+    })
+    expect(storeMock.reserveSttUsage).toHaveBeenNthCalledWith(2, 'u1', '2026-10', 1800, 18)
+    expect(storeMock.releaseSttUsage).not.toHaveBeenCalled()
+  })
 })

@@ -801,6 +801,7 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
   }
   function purgeOwner(owner) {
     assertOwner(owner)
+    activeSyncs.get(owner)?.abort()
     const vault = readVault()
     delete vault.owners[owner]
     for (const [flowId, flow] of flows) {
@@ -816,7 +817,11 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
     livePaused = value === true
     if (livePaused) for (const controller of activeSyncs.values()) controller.abort()
   }
-  function close() { for (const flow of flows.values()) { try { flow.server?.close() } catch {} }; flows.clear() }
+  function close() {
+    for (const controller of activeSyncs.values()) controller.abort()
+    for (const flow of flows.values()) { try { flow.server?.close() } catch {} }
+    flows.clear()
+  }
   return { state, setActive, removeAccount, verifyAccount, startGithub, startGoogle, pollFlow, listSources, readSource,
     subscribe, setSync, unsubscribe, syncNow, acknowledgeSync, reportApplyFailure, purgeOwner, setLivePaused, close,
     _forTests: { saveConnected, readVault, sourceCheck } }
