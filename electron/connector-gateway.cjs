@@ -35,7 +35,12 @@ function sourceCheck(provider, sourceId) {
   }
   return id
 }
-async function request(url, { method = 'GET', headers = {}, body, timeoutMs = 12000, fetchImpl = fetch } = {}) {
+function requestSignal(signal, timeoutMs = 12000) {
+  signal?.throwIfAborted()
+  const deadline = AbortSignal.timeout(timeoutMs)
+  return signal ? AbortSignal.any([signal, deadline]) : deadline
+}
+async function request(url, { method = 'GET', headers = {}, body, timeoutMs = 12000, fetchImpl = fetch, signal } = {}) {
   const parsed = new URL(url)
   if (parsed.protocol !== 'https:' || ![
     'api.github.com', 'github.com', 'accounts.google.com', 'oauth2.googleapis.com',
@@ -44,7 +49,7 @@ async function request(url, { method = 'GET', headers = {}, body, timeoutMs = 12
   const response = await fetchImpl(url, {
     method, headers: { 'Accept': 'application/json', ...headers },
     ...(body ? { body } : {}),
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: requestSignal(signal, timeoutMs),
     redirect: 'error',
   })
   if (!response.ok) {
@@ -75,7 +80,7 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
   if (!userData || !safeStorage) fail('Connector gateway requires secure desktop storage')
   const file = path.join(userData, 'connected-accounts.v1.bin')
   const flows = new Map()
-  const busy = new Set()
+  const activeSyncs = new Map()
   const refreshes = new Map()
   let livePaused = false
   function ensureEncryption() {
@@ -108,7 +113,7 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
     return {
       accounts: row.accounts.map(accountPublic), active: { ...row.active },
       subscriptions: row.subscriptions.map(s => ({ ...s })),
-      syncRuns: publicSyncRuns(row, { active: busy.has(owner) }),
+      syncRuns: publicSyncRuns(row, { active: activeSyncs.has(owner) }),
       paused: livePaused,
     }
   }
@@ -416,12 +421,13 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
       throw error
     }
   }
-  async function authorized(owner, provider, accountId, endpoint) {
+  async function authorized(owner, provider, accountId, endpoint, signal) {
+    signal?.throwIfAborted()
     const accessToken = await bearer(owner, provider, accountId)
     return request(endpoint, { headers: {
       Authorization: 'Bearer ' + accessToken, ...(provider === 'github' ? { 'User-Agent': 'MockMate-Desktop',
         'X-GitHub-Api-Version': '2022-11-28' } : {}),
-    }, fetchImpl })
+    }, fetchImpl, signal })
   }
   async function listSources(owner, provider, accountId, query = '', cursor = null) {
     providerCheck(provider)
@@ -468,7 +474,7 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
       !/^[\x21-\x7e]+$/.test(nextCursor))) fail('Provider returned invalid pagination data')
     return { sources, nextCursor, partial }
   }
-  async function readSource(owner, provider, accountId, sourceId, { knownRevision = null } = {}) {
+  async function readSource(owner, provider, accountId, sourceId, { knownRevision = null, signal } = {}) {
     providerCheck(provider)
     const id = sourceCheck(provider, sourceId)
     let title, revision, text
@@ -476,7 +482,7 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
       const at = id.indexOf(':')
       const repo = id.slice(0, at), filePath = id.slice(at + 1)
       const raw = await authorized(owner, provider, accountId,
-        'https://api.github.com/repos/' + repo + '/contents/' + filePath.split('/').map(encodeURIComponent).join('/'))
+        'https://api.github.com/repos/' + repo + '/contents/' + filePath.split('/').map(encodeURIComponent).join('/'), signal)
       if (raw.type !== 'file' || raw.encoding !== 'base64' || raw.size > MAX_BYTES) fail('Selected GitHub source must be a small text file')
       title = raw.name; revision = raw.sha
       if (knownRevision && revision === knownRevision)
@@ -484,7 +490,7 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
       text = Buffer.from(String(raw.content || '').replace(/\s/g, ''), 'base64').toString('utf8')
     } else if (provider === 'googledrive') {
       const raw = await authorized(owner, provider, accountId,
-        'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(id) + '?fields=id,name,mimeType,modifiedTime,size')
+        'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(id) + '?fields=id,name,mimeType,modifiedTime,size', signal)
       if (raw.size && Number(raw.size) > MAX_BYTES) fail('Selected Drive file is too large')
       if (!['application/vnd.google-apps.document', 'text/plain'].includes(raw.mimeType)) fail('Only Google Docs or plain text are supported')
       title = raw.name; revision = raw.modifiedTime
@@ -493,9 +499,10 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
       const target = raw.mimeType === 'text/plain'
         ? 'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(id) + '?alt=media'
         : 'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(id) + '/export?mimeType=text%2Fplain'
+      signal?.throwIfAborted()
       const accessToken = await bearer(owner, provider, accountId)
       const response = await fetchImpl(target, {
-        headers: { Authorization: 'Bearer ' + accessToken }, signal: AbortSignal.timeout(12000), redirect: 'error',
+        headers: { Authorization: 'Bearer ' + accessToken }, signal: requestSignal(signal), redirect: 'error',
       })
       if (!response.ok) fail('Selected Drive document download failed: HTTP ' + response.status)
       const buffer = Buffer.from(await response.arrayBuffer())
@@ -505,7 +512,7 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
       const [calendarId, eventId] = id.split('::')
       const raw = await authorized(owner, provider, accountId,
         'https://www.googleapis.com/calendar/v3/calendars/' + encodeURIComponent(calendarId)
-        + '/events/' + encodeURIComponent(eventId))
+        + '/events/' + encodeURIComponent(eventId), signal)
       title = raw.summary || 'Untitled event'; revision = raw.updated || raw.etag
       if (knownRevision && revision && revision === knownRevision)
         return { provider, accountId, sourceId: id, title, revision, unchanged: true }
@@ -596,8 +603,10 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
   async function syncNow(owner, { manual = false, importId = null } = {}) {
     assertOwner(owner)
     if (livePaused) return { paused: true, updates: [], failures: [], checked: 0, deferred: 0 }
-    if (busy.has(owner)) return { busy: true, updates: [], failures: [], checked: 0, deferred: 0 }
-    busy.add(owner)
+    if (activeSyncs.has(owner)) return { busy: true, updates: [], failures: [], checked: 0, deferred: 0 }
+    const controller = new AbortController()
+    const { signal } = controller
+    activeSyncs.set(owner, controller)
     try {
       const snapshot = readVault().owners[owner]
       // Manual checks are an explicit user action and must work for an approved
@@ -622,7 +631,7 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
       const updates = [], failures = [], checkedStatus = []
       let deferredByBackoff = 0
       for (const sub of batch) {
-        if (livePaused) break // Do not start more network work after entering Live.
+        if (signal.aborted) break
         // Persisted nextRetryAt survives restarts. Manual refresh intentionally
         // bypasses this cooldown so an operator can repair access immediately.
         if (!manual && sub.nextRetryAt && Date.parse(sub.nextRetryAt) > now()) {
@@ -638,7 +647,8 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
           const revisionCheck = !manual && !sub.pendingSha && !sub.lastError &&
             sub.sourceRevision && (now() - lastFull < 24 * 60 * 60 * 1000)
           const source = await readSource(owner, sub.provider, sub.accountId, sub.sourceId,
-            { knownRevision: revisionCheck ? sub.sourceRevision : null })
+            { knownRevision: revisionCheck ? sub.sourceRevision : null, signal })
+          if (signal.aborted) break
           // If the previous delivery was never acknowledged, even a revert
           // to the acknowledged hash must reconcile what the renderer saved.
           const changed = !source.unchanged && (source.sha256 !== sub.appliedSha || !!sub.pendingSha)
@@ -660,6 +670,7 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
             lastFullCheckedAt: source.unchanged ? sub.lastFullCheckedAt : checkedAt,
           })
         } catch (error) {
+          if (signal.aborted) break
           const failure = classifySyncFailure(error)
           const failuresSoFar = Math.min(10, (Number(sub.consecutiveFailures) || 0) + 1)
           // 30s, 60s, 120s ... capped at 15 min. Access-denied and
@@ -675,6 +686,14 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
             tombstone: failure.code === 'source_unavailable',
           })
         }
+      }
+      // A paused run leaves its subscriptions untouched for the next pass,
+      // including when the network completed after cancellation.
+      const paused = signal.aborted
+      if (paused) {
+        updates.length = 0
+        failures.length = 0
+        checkedStatus.length = 0
       }
       // readSource may refresh and persist OAuth credentials. Re-read the vault
       // before saving sync metadata to avoid overwriting freshly rotated tokens.
@@ -723,20 +742,20 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
         if (currentRun) {
           finishRun(currentRun, {
             checked: checkedStatus.length, changed: approvedUpdates.length,
-            failures: failures.length, paused: livePaused, at: now(),
+            failures: failures.length, paused, at: now(),
           })
           runStatus = currentRun.status
         }
-        if (!importId) row[cursorKey] = selected.length ? (start + checkedStatus.length) % selected.length : 0
+        if (!importId && !paused) row[cursorKey] = selected.length ? (start + checkedStatus.length) % selected.length : 0
         writeVault(latest)
       }
       return {
-        runId: run.id, runStatus, paused: livePaused, updates: approvedUpdates,
+        runId: run.id, runStatus, paused, updates: approvedUpdates,
         failures, checked: checkedStatus.length,
         deferred: Math.max(0, selected.length - checkedStatus.length),
         retryDeferred: deferredByBackoff,
       }
-    } finally { busy.delete(owner) }
+    } finally { activeSyncs.delete(owner) }
   }
   function acknowledgeSync(owner, importId, sha256) {
     const vault = readVault(), row = accountState(vault, owner)
@@ -782,6 +801,7 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
   }
   function purgeOwner(owner) {
     assertOwner(owner)
+    activeSyncs.get(owner)?.abort()
     const vault = readVault()
     delete vault.owners[owner]
     for (const [flowId, flow] of flows) {
@@ -793,8 +813,15 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
     writeVault(vault)
     return { ok: true }
   }
-  function setLivePaused(value) { livePaused = value === true }
-  function close() { for (const flow of flows.values()) { try { flow.server?.close() } catch {} }; flows.clear() }
+  function setLivePaused(value) {
+    livePaused = value === true
+    if (livePaused) for (const controller of activeSyncs.values()) controller.abort()
+  }
+  function close() {
+    for (const controller of activeSyncs.values()) controller.abort()
+    for (const flow of flows.values()) { try { flow.server?.close() } catch {} }
+    flows.clear()
+  }
   return { state, setActive, removeAccount, verifyAccount, startGithub, startGoogle, pollFlow, listSources, readSource,
     subscribe, setSync, unsubscribe, syncNow, acknowledgeSync, reportApplyFailure, purgeOwner, setLivePaused, close,
     _forTests: { saveConnected, readVault, sourceCheck } }

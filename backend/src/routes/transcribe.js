@@ -224,8 +224,12 @@ router.post('/', requireAuth, upload.single('audio'), async (req, res) => {
         }
         lease.seconds += extra
       }
+      // Mark settled before refunding only the rounding margin: if the margin
+      // refund fails transiently, do NOT fall into catch and refund the entire
+      // consumed lease or fail a completed transcription with HTTP 503.
+      settled = true
       const unused = Math.max(0, lease.seconds - actual)
-      if (unused) await releaseLease(req, lease, unused)
+      if (unused) await releaseLease(req, lease, unused).catch(() => {})
     }
     settled = true
     res.json({ transcript, duration, degraded: outcome.degraded, provider: outcome.provider })

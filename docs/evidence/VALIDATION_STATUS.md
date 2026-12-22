@@ -1,5 +1,28 @@
 # Validation status
 
+## December 22, 2026 — execution remediation & CI recovery candidate
+
+Candidate worktree: `arena/8046264c-mockmate`, branched from `74e73bef1f19e49923616708f7505ebe0f84c5ae` (`main`). Local sandbox runs Node `v22.22.3` (`package.json` and `backend/package.json` require `>=24 <25`), so exact-head Node 24 GitHub Actions CI remains authoritative. See [execution ledger](../EXECUTION_LEDGER_2026-12-22.md) for workstream status and external blockers.
+
+- **Security / Mobile `plist` override (FIX-1):** added `"plist": "6.0.1"` override in `mobile/package.json` and updated `mobile/package-lock.json` (`simple-plist@1.3.1` → `plist@6.0.1`). `npm --prefix mobile audit --audit-level=low` dropped from **11 high** to **0 vulnerabilities**. `npm --prefix backend audit --audit-level=low` reported **0 vulnerabilities**, and root `npm audit --omit=dev --audit-level=high` reported **0 vulnerabilities**. Root full audit still reports **7 high** (`plist@3.1.0` under `@electron/universal` / `@electron/osx-sign`), which cannot be overridden to `6.0.1` because those packages use ESM default imports (`import plist from 'plist'`).
+- **Model lifecycle & Dec 2026 updates (FIX-2):** integrated and repaired PR #202 in `shared/modelRegistry.js` and `shared/modelRegistry.test.js` against official OpenAI, Anthropic, OpenRouter, Groq, and Gemini deprecation notices (including Jan 2027 / Dec 2026 retirements, `.trim()` in `isExcludedModel`, and `gpt-6.2-sol`, `gpt-6.3-astra`, `claude-sonnet-5-6`, `claude-opus-5-6` ordering/thinking checks). `modelRegistry.test.js` (37/37) and `modelLifecycle.test.js` (13/13) passed **50/50**.
+- **STT margin-release settlement fix (FIX-3):** `backend/src/routes/transcribe.js` now marks `settled = true` before releasing the unused 2-second rounding margin (`.catch(() => {})`), preventing a transient refund failure from returning `503` and triggering a full-lease refund. Red-before-green regression test in `backend/src/routes/transcribe.test.js` failed with `503` before the fix and passed **6/6** after (including 402 top-up exhaustion retaining the original lease).
+- **Desktop connector sync cancellation (FIX-4):** integrated PR #201 per-sync `AbortController` in `electron/connector-gateway.cjs` and extended `purgeOwner(owner)` and `close()` to abort active syncs so sign-out/purge and shutdown cancel in-flight provider reads without reviving owner state. Red-before-green test run failed **3/64** before implementation and passed **66/66** after (including `purge` and `close` abort cases).
+- **Public metadata & docs consistency (FIX-5):** removed the dead `skills-v1.0.0` release link and stale PR #194 claims in `public/skills.html` and `public/roadmap.html`, and updated the stale Web preview row in `docs/TEST_RELEASE_v1.7.1.md` to reflect live `web.production: "1.7.1"` from `public/product-release.json`.
+- **Optional gstack self-test diagnosis (FIX-6):** confirmed `tools/gstack/guard.selftest.mjs` passes **19/19** on a dirty working tree; the clean-tree failures (`git reset --hard` returning `'clear'`) come from upstream pinned `vendor/careful/bin/check-careful.sh` checking for tracked dirty changes before warning. Pinned vendor hashes were left untouched.
+- **Full verification suite (local Node `v22.22.3`):**
+  - `npm test`: **219 passed, 1 skipped (220 files); 2,031 passed, 10 skipped (2,041 tests)** in 49.30s.
+  - `npm run smoke:api`: **25/25 passed**.
+  - `npm run verify:architecture`: **276 modules, 9 canonical contracts, 8 owned privileged exceptions** — pass.
+  - `npm run verify:duplication -- --base origin/main`: **492 files, 0 unapproved pairs** — pass.
+  - `npm run verify:platform`, `npm run verify:public-boundary` (source and `--dist`), `node scripts/verify-public-release.mjs`, and `npm run skill:validate` (9/9 skills@1.0.0) — all pass.
+  - `npm run build` (1.72s, existing >550 kB chunk advisory) & `npm run verify:vite-output` (**249 assets**) — pass.
+  - `npm run mobile:verify`: TypeScript clean, Android/iOS static graphs clean (18 modules, 8 shared each), **4 files / 41 tests passed**.
+  - `EXPO_OFFLINE=1 npx expo export`: Android (**646 modules, 1.8 MB HBC**) and iOS (**648 modules, 1.8 MB HBC**) — pass.
+  - `scripts/check-dry-run-evidence.mjs` still exits `1` (live/physical dry-run evidence remains pending).
+
+Still open: exact-head Node 24 CI, root devDep `plist@3.1.0` upstream fix, hosted backend (`/health`, `/ready`) & MongoDB/auth/provider smoke, physical Windows/Android/iOS acceptance, FFmpeg license/counsel sign-off, Windows Authenticode / Android keystore / Apple Developer signing, `skills-v1.0.0` tag release, Agensi submission approval, YouTube/Metricool authentication, and founder §B inputs.
+
 ## December 18, 2026 — shared runtime contract candidate
 
 Candidate worktree: `arena/35e9182d-mockmate`, based on `224ce0cc68bcd958665d4bc881edd193d696d9dc`. The remote base was refreshed to `80712acc0d8adeeb8f3ea765e18e5176141b0c78` (`main`, including merged PRs #189 and #190); its only tree difference from the candidate base is `shared/modelRegistry.js`, which this candidate does not edit. The exact pushed PR head and its CI results are authoritative for this candidate; the counts below are local source checks, not hosted or device acceptance.

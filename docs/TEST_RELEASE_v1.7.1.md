@@ -4,7 +4,7 @@ This source release is for coordinated QA, not a published or signed release. It
 
 | Target | Test path | Acceptance still required |
 | --- | --- | --- |
-| Web | Vercel preview of `release/test-v1.7.1`; no production promotion | Auth, navigation, supported account/provider and version/availability copy |
+| Web | Web v1.7.1 is live in production at `https://mock-mate-theta-nine.vercel.app` (matches `public/product-release.json` `web.production: "1.7.1"`); preview deploys also run on `release/test-v1.7.1` | End-to-end prod smoke of auth, `/api/health` rewrite/endpoint routing, Managed/BYOK flows, and post-release version/availability copy |
 | Windows | Isolated Personal Preview Actions artifact; unsigned and BYOK, no updater | Safe test account, clean installation, start, Solo, authorized capture, encryption and retention, uninstall/rollback |
 | Android | Personal APK Actions artifact, test-signed, checksum and emulator startup gate | Real phone, startup, reconnect, permissions, clip persistence, login, companion, API configuration |
 | iOS Simulator | Unsigned simulator ZIP from macOS CI; no IPA or physical phone | Simulator launch; real-device acceptance requires signed build |
