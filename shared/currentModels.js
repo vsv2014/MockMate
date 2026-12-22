@@ -1,4 +1,4 @@
-import { CURRENT_MODELS, MODEL_CATALOG, isExcludedModel } from './modelRegistry.js'
+import { CURRENT_MODELS, MODEL_CATALOG, isExcludedModel, isAutoSelectableModel } from './modelRegistry.js'
 // Single source of truth for the curated *current* chat-model picker. This is a
 // UI/automatic-routing allowlist, not a claim that every other model is retired.
 // Older models can be active but are intentionally omitted from the compact picker.
@@ -53,9 +53,11 @@ export function isModelUnavailableError(error) {
 // Discovery is distinct from the compact curated picker. Future generations of
 // supported chat families can recover a retired default without a new release.
 // Persisted IDs have already passed backend discovery, but can still be retired.
+// Tier-scoped unavailable models are dropped too: the runtime cannot tell whether
+// a BYOK key sits on a retained enterprise contract, so it must not guess yes.
 export function isEligibleDiscoveredModelId(provider, model) {
   return typeof model === 'string' && /^[a-z0-9][a-z0-9._/-]{0,159}$/i.test(model)
-    && !isExcludedModel(provider, model)
+    && isAutoSelectableModel(provider, model)
     && !/preview|experimental/i.test(model)
     // Argon redirects to Carbon at Carbon rates.
     && !(provider === 'gemini' && model.toLowerCase() === 'gemini-4-argon')

@@ -2,20 +2,10 @@ import { useEffect, useRef, useState, useCallback } from 'react'
 import { diagnostic } from './lib/diagnostics'
 import { watchAudioTrackEnded, shouldRecoverEndedTrack } from './lib/audioTrackRecovery'
 import {
-  MAX_RECONNECTS,
-  KEEPALIVE_MS,
-  FATAL_CLOSE,
-  PERMANENT_TOKEN_STATUSES,
-  computeReconnectDelayMs,
-  WAKE_RECONNECT_DELAY_MS,
-  buildDeepgramListenUrl,
-  abandonDeepgramSocket,
-  enqueueOrSendPcm,
-  flushQueuedPcm,
-  createDeepgramAudioGraph,
-  requestDeepgramToken,
-  deepgramSocketConfig,
-  clearDeepgramTokenCache,
+  MAX_RECONNECTS, KEEPALIVE_MS, FATAL_CLOSE, PERMANENT_TOKEN_STATUSES,
+  computeReconnectDelayMs, WAKE_RECONNECT_DELAY_MS, buildDeepgramListenUrl, SPEECH_MODELS,
+  abandonDeepgramSocket, enqueueOrSendPcm, flushQueuedPcm, createDeepgramAudioGraph,
+  requestDeepgramToken, deepgramSocketConfig, clearDeepgramTokenCache,
 } from './lib/deepgramTransport'
 
 /** Solo / Duo mic transcription via Deepgram. */
@@ -154,7 +144,7 @@ export function useDeepgram(onFinal, onFail, lang = 'en-US') {
       return scheduleReconnect(`token grant ${tokenStatus || 'error'}`, retryAfterMs)
     }
 
-    const model = degradedAudio.current ? 'nova-2' : 'nova-3'
+    const model = degradedAudio.current ? SPEECH_MODELS.degraded : SPEECH_MODELS.primary
     const url = buildDeepgramListenUrl({ degraded: degradedAudio.current, language: langRef.current, diarize: false })
     let sock
     try {
@@ -236,7 +226,7 @@ export function useDeepgram(onFinal, onFail, lang = 'en-US') {
     if (!degradedAudio.current) {
       degradedAudio.current = true
       reconnectAttempts.current = 0
-      diagnostic('stt', 'degraded_fallback', { mode: 'microphone', fromModel: 'nova-3', toModel: 'nova-2', reason }, 'warn')
+      diagnostic('stt', 'degraded_fallback', { mode: 'microphone', fromModel: SPEECH_MODELS.primary, toModel: SPEECH_MODELS.degraded, reason }, 'warn')
       connectSocket()
       return
     }
