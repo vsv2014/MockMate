@@ -8,9 +8,23 @@ export const MODEL_LIFECYCLE = {
     'gemini-3.7-flash': { status: 'deprecated', suggestedAlternative: 'gemini-3.8-flash', source: 'https://ai.google.dev/gemini-api/docs/deprecations' },
     'gemini-3.5-flash': { status: 'deprecated', suggestedAlternative: 'gemini-3.6-flash', source: 'https://ai.google.dev/gemini-api/docs/deprecations' },
   },
-  openai: Object.fromEntries(["gpt-5","gpt-5-2025-08-07","gpt-5-mini","gpt-5-mini-2025-08-07","gpt-5-nano","gpt-5-nano-2025-08-07","gpt-5-pro","gpt-5-pro-2025-10-06","o3","o3-2025-04-16","o3-pro","o3-pro-2025-06-10"].map(id => [id, { status: 'retired', retirementAt: '2026-12-11', announcedAt: '2026-06-11', source: 'https://developers.openai.com/api/docs/deprecations' }])),
+  openai: {
+    ...Object.fromEntries(["gpt-5","gpt-5-2025-08-07","gpt-5-mini","gpt-5-mini-2025-08-07","gpt-5-nano","gpt-5-nano-2025-08-07","gpt-5-pro","gpt-5-pro-2025-10-06","o3","o3-2025-04-16","o3-pro","o3-pro-2025-06-10"].map(id => [id, { status: 'retired', retirementAt: '2026-12-11', announcedAt: '2026-06-11', source: 'https://developers.openai.com/api/docs/deprecations' }])),
+    ...Object.fromEntries(["gpt-4o","gpt-4o-2024-08-06","gpt-4o-2024-11-20","gpt-4o-mini","gpt-4o-mini-2024-07-18","gpt-4.1","gpt-4.1-2025-04-14","gpt-4.1-mini","gpt-4.1-mini-2025-04-14"].map(id => [id, { status: 'deprecated', retirementAt: '2027-01-14', announcedAt: '2026-10-14', suggestedAlternative: 'gpt-6-luna', source: 'https://developers.openai.com/api/docs/deprecations' }])),
+  },
   openrouter: {
+    'mistralai/codestral-2508': { status: 'deprecated', retirementAt: '2026-12-31', source: 'https://openrouter.ai/mistralai/codestral-2508' },
+    'anthropic/claude-opus-4.1': { status: 'deprecated', retirementAt: '2027-01-08', source: 'https://openrouter.ai/anthropic/claude-opus-4.1' },
     'z-ai/glm-4.5': { status: 'deprecated', retirementAt: '2026-12-31', verifiedAt: '2026-12-18', source: 'https://openrouter.ai/z-ai/glm-4.5' },
+  },
+  claude_sonnet: {
+    ...Object.fromEntries(['claude-opus-4-5','claude-opus-4-5-20251101'].map(id => [id, { status: 'deprecated', retirementAt: '2027-01-22', announcedAt: '2026-11-23', source: 'https://platform.claude.com/docs/en/about-claude/model-deprecations' }])),
+    ...Object.fromEntries(['claude-sonnet-4-5','claude-sonnet-4-5-20250929'].map(id => [id, { status: 'retired', retirementAt: '2026-11-30', source: 'https://platform.claude.com/docs/en/about-claude/model-deprecations' }])),
+    ...Object.fromEntries(['claude-opus-4-1','claude-opus-4-1-20250805','claude-opus-4-20250514','claude-sonnet-4-20250514','claude-3-7-sonnet-20250219','claude-3-5-haiku-20241022','claude-3-haiku-20240307'].map(id => [id, { status: 'retired', source: 'https://platform.claude.com/docs/en/about-claude/model-deprecations' }])),
+  },
+  groq: {
+    ...Object.fromEntries(['groq/compound','groq/compound-mini','qwen/qwen3-32b','meta-llama/llama-4-scout-17b-16e-instruct'].map(id => [id, { status: 'retired', source: 'https://console.groq.com/docs/changelog' }])),
+    ...Object.fromEntries(['qwen/qwen3.6-27b','llama-3.1-8b-instant','llama-3.3-70b-versatile'].map(id => [id, { status: 'deprecated', source: 'https://console.groq.com/docs/changelog', note: 'Enterprise committed-spend contracts may retain access' }])),
   },
   cerebras: {
     'zai-glm-4.7': {
@@ -22,7 +36,7 @@ export const MODEL_LIFECYCLE = {
   },
 }
 export function isExcludedModel(provider, model) {
-  return ['deprecated', 'retired'].includes(MODEL_LIFECYCLE[provider]?.[String(model || '').toLowerCase()]?.status)
+  return ['deprecated', 'retired'].includes(MODEL_LIFECYCLE[provider]?.[String(model || '').trim().toLowerCase()]?.status)
 }
 
 // Provider/model configuration shared by UI and execution. Keys remain server-side.
@@ -55,16 +69,16 @@ export function configuredModel(alias, env = {}) {
 
 export const MODEL_PRIORITIES = {
   fast: { gemini: [MODEL_CATALOG.gemini_flash_lite.defaultModel], openai: [MODEL_CATALOG.openai_mini.defaultModel], claude_sonnet: [MODEL_CATALOG.claude_haiku.defaultModel, CLAUDE_PREVIOUS.haiku] },
-  strong: { openai: [MODEL_CATALOG.openai.defaultModel, "gpt-6-sol"], claude_sonnet: [MODEL_CATALOG.claude_sonnet.defaultModel, CLAUDE_PREVIOUS.sonnet], gemini: [MODEL_CATALOG.gemini_3_flash.defaultModel, MODEL_CATALOG.gemini.defaultModel], openrouter: [MODEL_CATALOG.openrouter.defaultModel] },
-  best: { openai: [MODEL_CATALOG.gpt_6_astra.defaultModel, MODEL_CATALOG.openai.defaultModel, "gpt-6-sol"], claude_sonnet: [MODEL_CATALOG.claude_fable.defaultModel, MODEL_CATALOG.claude_opus.defaultModel, MODEL_CATALOG.claude_sonnet.defaultModel], gemini: [MODEL_CATALOG.gemini_3_flash.defaultModel, MODEL_CATALOG.gemini.defaultModel], openrouter: [MODEL_CATALOG.openrouter.defaultModel] },
+  strong: { openai: ['gpt-6.2-sol', MODEL_CATALOG.openai.defaultModel, "gpt-6-sol"], claude_sonnet: ['claude-sonnet-5-6', MODEL_CATALOG.claude_sonnet.defaultModel, CLAUDE_PREVIOUS.sonnet], gemini: [MODEL_CATALOG.gemini_3_flash.defaultModel, MODEL_CATALOG.gemini.defaultModel], openrouter: [MODEL_CATALOG.openrouter.defaultModel] },
+  best: { openai: ['gpt-6.3-astra', MODEL_CATALOG.gpt_6_astra.defaultModel, MODEL_CATALOG.openai.defaultModel, "gpt-6-sol"], claude_sonnet: [MODEL_CATALOG.claude_fable.defaultModel, 'claude-opus-5-6', MODEL_CATALOG.claude_opus.defaultModel, MODEL_CATALOG.claude_sonnet.defaultModel], gemini: [MODEL_CATALOG.gemini_3_flash.defaultModel, MODEL_CATALOG.gemini.defaultModel], openrouter: [MODEL_CATALOG.openrouter.defaultModel] },
 }
 
 // Curated secondary candidates share policy with the preferred defaults above.
 const EXTRA_SCORES = {
-  openai: { 'gpt-6-sol': 190 },
+  openai: { 'gpt-6.3-astra': 245, 'gpt-6.2-sol': 225, 'gpt-6-sol': 190 },
   groq: { 'qwen/qwen3.8-27b': 160, 'openai/gpt-oss-20b': 125 },
 
-  claude_sonnet: { [CLAUDE_PREVIOUS.sonnet]: 190, [CLAUDE_PREVIOUS.haiku]: 120 },
+  claude_sonnet: { 'claude-opus-5-6': 225, 'claude-sonnet-5-6': 205, [CLAUDE_PREVIOUS.sonnet]: 190, [CLAUDE_PREVIOUS.haiku]: 120 },
 }
 // Anthropic publishes undated aliases and dated snapshots (claude-haiku-4-5-20251001).
 const withoutAnthropicDate = id => String(id || '').replace(/-\d{8}$/, '')
@@ -88,9 +102,9 @@ export function modelPreferenceScore(model) {
 // pricing, latency, or answer-quality benchmark. Only provider-discovered model
 // IDs are eligible; the runtime must still successfully probe the chosen model.
 export const EFFICIENT_MODEL_ORDER = {
-  openai: ['gpt-6.1-sol', 'gpt-6-luna', 'gpt-6-sol', 'gpt-6-astra'],
+  openai: ['gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6-luna', 'gpt-6-sol', 'gpt-6.3-astra', 'gpt-6-astra'],
   gemini: ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'],
-  claude_sonnet: ['claude-sonnet-5-5', 'claude-sonnet-5', 'claude-haiku-5-5', 'claude-haiku-4-5-20251001', 'claude-opus-5', 'claude-fable-5'],
+  claude_sonnet: ['claude-sonnet-5-6', 'claude-sonnet-5-5', 'claude-sonnet-5', 'claude-haiku-5-5', 'claude-haiku-4-5-20251001', 'claude-opus-5-6', 'claude-opus-5', 'claude-fable-5'],
   groq: ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'],
   cerebras: ['gpt-oss-120b'],
   openrouter: [MODEL_CATALOG.openrouter.defaultModel],
