@@ -70,6 +70,7 @@ export default function App() {
       setAuthenticated(true)
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
+        setAccount(null)
         setAuthenticated(false)
         return
       }
@@ -103,6 +104,7 @@ export default function App() {
         try {
           const cleanup = await api.logout()
           setBootError('')
+          setAccount(null)
           setAuthenticated(false)
           showLogoutCleanupWarning(cleanup)
         } catch (error) {
@@ -112,7 +114,7 @@ export default function App() {
     </View>
   </SafeAreaView>
   if (!authenticated) return <AuthScreen onAuthenticated={async () => { await loadAccount() }} />
-  return <MainApp account={account} onAccount={setAccount} onSignedOut={() => setAuthenticated(false)} />
+  return <MainApp account={account} onAccount={setAccount} onSignedOut={() => { setAccount(null); setAuthenticated(false) }} />
 }
 
 function AuthScreen({ onAuthenticated }: { onAuthenticated: () => Promise<void> }) {

@@ -4,6 +4,7 @@ import { requireAuth } from '../middleware/auth.js'
 import { effectivePlan, limitFor } from '../plans.js'
 import { store, currentPeriod } from '../store.js'
 import { executeTranscription } from '../arch.js'
+import { SPEECH_MODELS } from '../../../shared/modelRegistry.js'
 
 const router = Router()
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024, files: 1 } })
@@ -137,7 +138,7 @@ async function releaseLease(req, lease, seconds = lease?.seconds || 0) {
 
 async function transcribeWithDeepgram(file, language, signal) {
   const url = new URL('https://api.deepgram.com/v1/listen')
-  url.searchParams.set('model', 'nova-3')
+  url.searchParams.set('model', SPEECH_MODELS.primary)
   url.searchParams.set('smart_format', 'true')
   url.searchParams.set('language', language)
   const timeout = AbortSignal.timeout(28_000)
@@ -224,8 +225,12 @@ router.post('/', requireAuth, upload.single('audio'), async (req, res) => {
         }
         lease.seconds += extra
       }
+      // Mark settled before refunding only the rounding margin: if the margin
+      // refund fails transiently, do NOT fall into catch and refund the entire
+      // consumed lease or fail a completed transcription with HTTP 503.
+      settled = true
       const unused = Math.max(0, lease.seconds - actual)
-      if (unused) await releaseLease(req, lease, unused)
+      if (unused) await releaseLease(req, lease, unused).catch(() => {})
     }
     settled = true
     res.json({ transcript, duration, degraded: outcome.degraded, provider: outcome.provider })
