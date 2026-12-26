@@ -10,6 +10,15 @@ describe('Claude model generation', () => {
     expect(MODEL_PRIORITIES.fast.claude_sonnet).toEqual(['claude-haiku-5-5', 'claude-haiku-4-5-20251001'])
   })
 
+  it('ranks the new stable OpenAI and Claude defaults first while retaining fallbacks', () => {
+    expect(MODEL_PRIORITIES.strong.openai).toEqual(['gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6-sol'])
+    expect(MODEL_PRIORITIES.best.openai[0]).toBe('gpt-6.3-astra')
+    expect(MODEL_PRIORITIES.best.claude_sonnet).toEqual(['claude-fable-5-2', 'claude-fable-5', 'claude-opus-5-5', 'claude-opus-5', 'claude-sonnet-5-5'])
+    // Managed catalog defaults stay addressable for keys that cannot reach the newest ids yet.
+    expect(MODEL_PRIORITIES.strong.openai).toContain(MODEL_CATALOG.openai.defaultModel)
+    expect(MODEL_PRIORITIES.best.claude_sonnet).toContain(MODEL_CATALOG.claude_sonnet.defaultModel)
+  })
+
   it('treats both Claude generations as current chat models', () => {
     for (const id of ['claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-sonnet-5', 'claude-haiku-4-5-20251001', 'claude-haiku-4-5']) {
       expect(isCurrentChatModel('claude_sonnet', id)).toBe(true)

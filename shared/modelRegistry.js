@@ -52,7 +52,7 @@ export const LIFECYCLE_STATUSES = Object.freeze({
 })
 const EXCLUDED_STATUSES = ['deprecated', 'retired']
 const SCOPED_UNAVAILABLE = 'unavailable'
-const lifecycleKey = model => String(model || '').toLowerCase()
+const lifecycleKey = model => String(model || '').trim().toLowerCase()
 // 'anthropic' is the UI provider id for the same family the catalog calls claude_sonnet;
 // resolving both here keeps lifecycle entries from silently going unread.
 const lifecycleFamily = provider => (provider === 'anthropic' ? 'claude_sonnet' : provider)
@@ -273,7 +273,7 @@ export function modelLifecycleStatus(provider, model) {
   const record = lifecycleRecord(provider, model)
   if (record) return record.status
   const family = lifecycleFamily(provider)
-  const id = String(model || '')
+  const id = lifecycleKey(model)
   if (!id) return null
   if (Object.values(MODEL_CATALOG).some(r => catalogFamily(r) === family && r.defaultModel === id)) return LIFECYCLE_STATUSES.PREFERRED
   if (family === 'claude_sonnet' && Object.values(CLAUDE_PREVIOUS).includes(id)) return LIFECYCLE_STATUSES.LEGACY

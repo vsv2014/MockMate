@@ -267,3 +267,79 @@ describe('access permissions stay separate from lifecycle', () => {
     expect(isExcludedModel('groq', 'anthropic/claude-opus-4.1')).toBe(false)
   })
 })
+
+describe('Dec 22 provider retirement and deprecation coverage', () => {
+  it('excludes the upcoming GPT-4o and GPT-4.1 deprecations from picker and discovery', () => {
+    for (const id of ['gpt-4o', 'gpt-4o-2024-08-06', 'gpt-4o-mini', 'gpt-4.1', 'gpt-4.1-2025-04-14', 'gpt-4.1-mini']) {
+      expect(isExcludedModel('openai', id)).toBe(true)
+      expect(isCurrentChatModel('openai', id)).toBe(false)
+      expect(isCurrentProviderChoice(`openai::${id}`)).toBe(false)
+      expect(preferredEfficientModel('openai', [id, 'gpt-6-luna'])).toBe('gpt-6-luna')
+      expect(MODEL_LIFECYCLE.openai[id]).toMatchObject({ status: 'deprecated', suggestedAlternative: 'gpt-6-luna' })
+    }
+    // The exclusion is scoped to OpenAI ids; the same text on other providers stays eligible.
+    expect(isExcludedModel('groq', 'gpt-4o')).toBe(false)
+  })
+
+  it('excludes deprecated OpenRouter gateway routes', () => {
+    for (const id of ['mistralai/codestral-2508', 'anthropic/claude-opus-4.1']) {
+      expect(isExcludedModel('openrouter', id)).toBe(true)
+      expect(isCurrentChatModel('openrouter', id)).toBe(false)
+      expect(isCurrentProviderChoice(`openrouter::${id}`)).toBe(false)
+    }
+    expect(isCurrentChatModel('openrouter', 'anthropic/claude-sonnet-5.5')).toBe(true)
+  })
+
+  it('excludes retired and deprecated Anthropic 4.x records even for affirmative capability metadata', () => {
+    expect(isExcludedModel('claude_sonnet', 'claude-sonnet-4-5')).toBe(true)
+    expect(isExcludedModel('claude_sonnet', 'claude-opus-4-5-20251101')).toBe(true)
+    expect(isExcludedModel('claude_sonnet', 'claude-3-5-haiku-20241022')).toBe(true)
+    expect(isCurrentProviderChoice('claude_sonnet::claude-sonnet-4-5')).toBe(false)
+    // Discovery metadata that would otherwise admit the model cannot bypass the lifecycle map.
+    expect(isDiscoveredChatModel('claude_sonnet', 'claude-sonnet-4-5', {
+      type: 'model', line: 'sonnet', capabilities: { structured_outputs: { supported: true } },
+    })).toBe(false)
+    // Current 5.x generations stay eligible.
+    expect(isCurrentChatModel('claude_sonnet', 'claude-sonnet-5-5')).toBe(true)
+    expect(isCurrentChatModel('claude_sonnet', 'claude-sonnet-5-6')).toBe(true)
+  })
+
+  it('excludes Groq retired ids and drops tier-restricted ids from automatic discovery', () => {
+    for (const id of ['qwen/qwen3-32b', 'meta-llama/llama-4-scout-17b-16e-instruct']) {
+      expect(isExcludedModel('groq', id)).toBe(true)
+      // Positive chat capability alone must not resurrect a lifecycle-excluded id.
+      expect(isDiscoveredChatModel('groq', id, { capabilities: { chat: true } })).toBe(false)
+    }
+    for (const id of ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant']) {
+      expect(isExcludedModel('groq', id)).toBe(false)
+      expect(isAutoSelectableModel('groq', id)).toBe(false)
+      expect(isDiscoveredChatModel('groq', id, { capabilities: { chat: true } })).toBe(false)
+    }
+    expect(isCurrentChatModel('groq', 'openai/gpt-oss-120b')).toBe(true)
+    expect(preferredEfficientModel('groq', ['llama-3.3-70b-versatile', 'openai/gpt-oss-120b'])).toBe('openai/gpt-oss-120b')
+  })
+
+  it('trims whitespace before applying lifecycle exclusions to configured overrides', () => {
+    expect(isExcludedModel('openai', '  gpt-4o ')).toBe(true)
+    // A deprecated env override falls back to the managed default instead of routing.
+    expect(configuredModel('openai', { OPENAI_MODEL: ' gpt-4o ' })).toBe('gpt-6.2-sol')
+    expect(configuredModel('claude_sonnet', { ANTHROPIC_SONNET_MODEL: 'claude-sonnet-4-5' })).toBe('claude-sonnet-5-5')
+    expect(configuredModel('groq', { GROQ_MODEL: ' llama-3.1-8b-instant ' })).toBe('llama-3.1-8b-instant')
+    // Non-excluded overrides still win.
+    expect(configuredModel('openai', { OPENAI_MODEL: 'gpt-6.2-sol' })).toBe('gpt-6.2-sol')
+  })
+
+  it('scores the new stable defaults above older models without promoting Claude 5.6', () => {
+    const score = (provider, model) => modelPreferenceScore({ provider, model })
+    expect(score('openai', 'gpt-6.3-astra')).toBeGreaterThan(score('openai', 'gpt-6.1-sol'))
+    expect(score('openai', 'gpt-6.2-sol')).toBeGreaterThan(score('openai', 'gpt-6.1-sol'))
+    expect(score('openai', 'gpt-6.2-sol')).toBeGreaterThan(score('openai', 'gpt-6-sol'))
+    expect(score('claude_sonnet', 'claude-opus-5-5')).toBeGreaterThan(score('claude_sonnet', 'claude-opus-5'))
+    expect(score('claude_sonnet', 'claude-sonnet-5-5')).toBeGreaterThan(score('claude_sonnet', 'claude-sonnet-5-6'))
+    // A 5.6 model remains selectable, but the live lane prefers the stable default.
+    expect(preferredEfficientModel('openai', ['gpt-6-luna', 'gpt-6.2-sol'])).toBe('gpt-6.2-sol')
+    expect(preferredEfficientModel('claude_sonnet', ['claude-sonnet-5-5', 'claude-sonnet-5-6'])).toBe('claude-sonnet-5-5')
+    expect(preferredEfficientModel('claude_sonnet', ['claude-sonnet-5-6'])).toBe('claude-sonnet-5-6')
+    expect(MODEL_PRIORITIES.best.openai[0]).toBe('gpt-6.3-astra')
+  })
+})
