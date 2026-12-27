@@ -285,8 +285,16 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
     if (flow.status === 'success') { flows.delete(id); return { status: 'connected', account: flow.account } }
     if (flow.status === 'error') { flows.delete(id); return { status: 'error', error: flow.error } }
     if (flow.provider !== 'github') return { status: 'pending' }
+    // A renderer tick can arrive after the poll interval while the previous
+    // token exchange, identity lookup or session check is still in flight.
+    if (flow.polling) return { status: 'pending' }
     if (now() < flow.nextPoll) return { status: 'pending', retryAfterMs: flow.nextPoll - now() }
     flow.nextPoll = now() + flow.interval
+    flow.polling = true
+    try { return await pollGithub(owner, id, flow) }
+    finally { flow.polling = false }
+  }
+  async function pollGithub(owner, id, flow) {
     const token = await request('https://github.com/login/oauth/access_token', {
       method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ client_id: flow.clientId, device_code: flow.deviceCode,
