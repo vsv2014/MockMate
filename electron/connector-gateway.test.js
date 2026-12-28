@@ -86,6 +86,44 @@ describe('native connected account security and sync', () => {
     gateway.purgeOwner('account-a')
     assert.deepEqual(gateway.state('account-a').accounts, [])
   })
+  it.each(['access_denied', 'expired_token'])('releases the GitHub retry slot after %s', async error => {
+    let starts = 0
+    let exchanges = 0
+    const scoped = createConnectorGateway({
+      userData: dir,
+      safeStorage: { isEncryptionAvailable: () => true,
+        encryptString: value => Buffer.from(value),
+        decryptString: value => value.toString() },
+      fetchImpl: async url => {
+        if (url.endsWith('/login/device/code')) {
+          starts += 1
+          return fakeResponse({ device_code: 'code-' + starts, user_code: 'CODE' })
+        }
+        if (url.endsWith('/login/oauth/access_token')) {
+          exchanges += 1
+          return fakeResponse(exchanges <= 3 ? { error } : { access_token: 'fixture-token' })
+        }
+        if (url === 'https://api.github.com/user') return fakeResponse({ id: 1234, login: 'dev' })
+        throw new Error('Unexpected endpoint')
+      },
+    })
+    try {
+      const clientId = 'Iv1abcdef12345'
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const { flowId } = await scoped.startGithub('account-a', clientId)
+        // The renderer consumes the terminal result and stops polling this ID.
+        assert.deepEqual(await scoped.pollFlow('account-a', flowId), {
+          status: 'error', error: 'GitHub authorization: ' + error,
+        })
+      }
+      assert.deepEqual(scoped.state('account-a').accounts, [])
+      const retry = await scoped.startGithub('account-a', clientId)
+      assert.equal((await scoped.pollFlow('account-a', retry.flowId)).status, 'connected')
+      assert.equal(exchanges, 4)
+      assert.equal(scoped.state('account-a').accounts.length, 1)
+    } finally { scoped.close() }
+  })
+
   it.each(['token', 'identity', 'pending'])('serializes GitHub device polling during a slow %s response', async phase => {
     let clock = 1000
     let exchanges = 0

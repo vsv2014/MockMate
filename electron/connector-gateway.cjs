@@ -307,8 +307,10 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
         flow.nextPoll = now() + flow.interval
         return { status: 'pending', retryAfterMs: flow.interval }
       }
-      flow.status = 'error'; flow.error = 'GitHub authorization: ' + clean(token.error, 90)
-      return { status: 'error', error: flow.error }
+      // This poll delivers the terminal result. The renderer stops polling
+      // immediately, so release the attempt slot before returning it.
+      flows.delete(id)
+      return { status: 'error', error: 'GitHub authorization: ' + clean(token.error, 90) }
     }
     if (!token.access_token) fail('GitHub authorization returned no access token')
     const github = await request('https://api.github.com/user', {
