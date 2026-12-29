@@ -86,7 +86,9 @@ describe('native connected account security and sync', () => {
     gateway.purgeOwner('account-a')
     assert.deepEqual(gateway.state('account-a').accounts, [])
   })
-  it.each(['access_denied', 'expired_token'])('releases the GitHub retry slot after %s', async error => {
+  it.each([
+    'access_denied', 'expired_token', 'token HTTP error', 'identity HTTP error',
+  ])('releases the GitHub retry slot after %s', async failure => {
     let starts = 0
     let exchanges = 0
     const scoped = createConnectorGateway({
@@ -101,9 +103,16 @@ describe('native connected account security and sync', () => {
         }
         if (url.endsWith('/login/oauth/access_token')) {
           exchanges += 1
-          return fakeResponse(exchanges <= 3 ? { error } : { access_token: 'fixture-token' })
+          if (exchanges <= 3) {
+            if (failure === 'token HTTP error') return fakeResponse({}, 503)
+            if (failure !== 'identity HTTP error') return fakeResponse({ error: failure })
+          }
+          return fakeResponse({ access_token: 'fixture-token' })
         }
-        if (url === 'https://api.github.com/user') return fakeResponse({ id: 1234, login: 'dev' })
+        if (url === 'https://api.github.com/user') {
+          if (exchanges <= 3 && failure === 'identity HTTP error') return fakeResponse({}, 503)
+          return fakeResponse({ id: 1234, login: 'dev' })
+        }
         throw new Error('Unexpected endpoint')
       },
     })
@@ -112,9 +121,13 @@ describe('native connected account security and sync', () => {
       for (let attempt = 0; attempt < 3; attempt++) {
         const { flowId } = await scoped.startGithub('account-a', clientId)
         // The renderer consumes the terminal result and stops polling this ID.
-        assert.deepEqual(await scoped.pollFlow('account-a', flowId), {
-          status: 'error', error: 'GitHub authorization: ' + error,
-        })
+        if (failure.endsWith('HTTP error')) {
+          await assert.rejects(scoped.pollFlow('account-a', flowId), /Connector request HTTP 503/)
+        } else {
+          assert.deepEqual(await scoped.pollFlow('account-a', flowId), {
+            status: 'error', error: 'GitHub authorization: ' + failure,
+          })
+        }
       }
       assert.deepEqual(scoped.state('account-a').accounts, [])
       const retry = await scoped.startGithub('account-a', clientId)
