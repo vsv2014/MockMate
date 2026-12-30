@@ -1,6 +1,10 @@
 import { apiFetch, managedSttGatewayUrl } from './apiClient'
 import { diagnostic } from './diagnostics'
 import { getRetryAfterMs } from '../../shared/llm-errors.js'
+import { SPEECH_MODELS } from '../../shared/modelRegistry.js'
+
+// Re-exported so every transport consumer reads the ids from one place.
+export { SPEECH_MODELS }
 import { toPCM16 } from '../audio-pcm'
 
 export const MAX_RECONNECTS = 150
@@ -45,7 +49,7 @@ export function buildDeepgramListenUrl({
   keyterms = [],
   turnDetection = 'balanced',
 } = {}) {
-  const model = degraded ? 'nova-2' : 'nova-3'
+  const model = degraded ? SPEECH_MODELS.degraded : SPEECH_MODELS.primary
   const pause = Object.hasOwn(DEEPGRAM_TURN_PROFILES, turnDetection)
     ? DEEPGRAM_TURN_PROFILES[turnDetection] : DEEPGRAM_TURN_PROFILES.balanced
   const base = `wss://api.deepgram.com/v1/listen?model=${model}&encoding=linear16&sample_rate=16000&channels=1`
@@ -102,7 +106,7 @@ export function flushQueuedPcm({
   pcmQueueBytesRef,
   pcmDroppedBytesRef,
   mode = 'microphone',
-  model = 'nova-3',
+  model = SPEECH_MODELS.primary,
   warnOnDrop = false,
 } = {}) {
   if (!pcmQueueRef?.current?.length) return

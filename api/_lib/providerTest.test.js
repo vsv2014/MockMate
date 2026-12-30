@@ -199,9 +199,9 @@ describe('provider connection test', () => {
       return req.stream ? streamingAnswer(req.model) : jsonAnswer()
     }))
     await expect(testProviderConnection('openai_mini')).resolves.toMatchObject({
-      ok: true, provider: 'openai_mini', model: 'gpt-6.1-sol',
+      ok: true, provider: 'openai_mini', model: 'gpt-6.2-sol',
     })
-    expect(models).toEqual(['gpt-6-luna', 'gpt-6.1-sol'])
+    expect(models).toEqual(['gpt-6-luna', 'gpt-6.2-sol'])
   })
 
   it('does not present a blocking-only key as ready when streaming is rejected', async () => {

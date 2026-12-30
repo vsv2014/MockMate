@@ -10,6 +10,7 @@
 // including masking, fragmentation, ping/close, frame caps and backpressure.
 import crypto from 'node:crypto'
 import { store, currentPeriod } from './store.js'
+import { SPEECH_MODEL_IDS } from '../../shared/modelRegistry.js'
 import { effectivePlan, limitFor } from './plans.js'
 
 export const STT_LEASE_SECONDS = 300
@@ -124,7 +125,7 @@ export function validatedListenUrl(rawUrl) {
     }
   }
   const model = url.searchParams.get('model')
-  if (!['nova-3', 'nova-2'].includes(model)) throw new Error('Invalid STT model')
+  if (!SPEECH_MODEL_IDS.includes(model)) throw new Error('Invalid STT model')
   if (url.searchParams.get('encoding') !== 'linear16'
       || url.searchParams.get('sample_rate') !== '16000'
       || url.searchParams.get('channels') !== '1') throw new Error('Invalid PCM format')
