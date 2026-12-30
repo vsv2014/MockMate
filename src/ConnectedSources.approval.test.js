@@ -108,3 +108,38 @@ describe('connected source approval lifecycle', () => {
     expect(harness.setBusy).toHaveBeenLastCalledWith(null)
   })
 })
+
+describe('desktop authorization cancellation', () => {
+  it.each(['cancelled', 'already ended', 'failed'])('handles a gateway result of %s', async outcome => {
+    const connectorRequest = vi.fn(async () => {
+      if (outcome === 'failed') throw new Error('Gateway unavailable')
+      return { cancelled: outcome === 'cancelled' }
+    })
+    const deps = {
+      oauthFlow: { flowId: 'fixture-flow' },
+      cancellingOAuthRef: { current: false },
+      mountedRef: { current: true },
+      setConnectorBusy: vi.fn(), setOauthFlow: vi.fn(), setMessage: vi.fn(),
+      fetchConnections: vi.fn(async () => {}),
+      readableError: error => error.message,
+      connectorRequest,
+    }
+    const cancelOAuth = new Function(...Object.keys(deps), `
+      ${functionBody('cancelOAuth', 'changeActive')}
+      return cancelOAuth
+    `)(...Object.values(deps))
+
+    expect(source).toMatch(/onClick=\{cancelOAuth\}>Cancel authorization/)
+    await cancelOAuth()
+    expect(connectorRequest).toHaveBeenCalledExactlyOnceWith({ op: 'flow-cancel', flowId: 'fixture-flow' })
+    if (outcome === 'failed') {
+      expect(deps.setOauthFlow).not.toHaveBeenCalled()
+      expect(deps.setMessage).toHaveBeenCalledWith('⚠ Gateway unavailable')
+    } else {
+      expect(deps.setOauthFlow).toHaveBeenCalledExactlyOnceWith(null)
+    }
+    expect(deps.fetchConnections).toHaveBeenCalledTimes(outcome === 'already ended' ? 1 : 0)
+    expect(deps.cancellingOAuthRef.current).toBe(false)
+    expect(deps.setConnectorBusy).toHaveBeenLastCalledWith(false)
+  })
+})
