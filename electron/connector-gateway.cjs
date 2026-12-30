@@ -285,8 +285,20 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
     if (flow.status === 'success') { flows.delete(id); return { status: 'connected', account: flow.account } }
     if (flow.status === 'error') { flows.delete(id); return { status: 'error', error: flow.error } }
     if (flow.provider !== 'github') return { status: 'pending' }
+    // A renderer tick can arrive after the poll interval while the previous
+    // token exchange, identity lookup or session check is still in flight.
+    if (flow.polling) return { status: 'pending' }
     if (now() < flow.nextPoll) return { status: 'pending', retryAfterMs: flow.nextPoll - now() }
     flow.nextPoll = now() + flow.interval
+    flow.polling = true
+    try { return await pollGithub(owner, id, flow) }
+    catch (error) {
+      // The renderer also stops polling when the IPC request rejects.
+      flows.delete(id)
+      throw error
+    } finally { flow.polling = false }
+  }
+  async function pollGithub(owner, id, flow) {
     const token = await request('https://github.com/login/oauth/access_token', {
       method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ client_id: flow.clientId, device_code: flow.deviceCode,
@@ -299,8 +311,10 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
         flow.nextPoll = now() + flow.interval
         return { status: 'pending', retryAfterMs: flow.interval }
       }
-      flow.status = 'error'; flow.error = 'GitHub authorization: ' + clean(token.error, 90)
-      return { status: 'error', error: flow.error }
+      // This poll delivers the terminal result. The renderer stops polling
+      // immediately, so release the attempt slot before returning it.
+      flows.delete(id)
+      return { status: 'error', error: 'GitHub authorization: ' + clean(token.error, 90) }
     }
     if (!token.access_token) fail('GitHub authorization returned no access token')
     const github = await request('https://api.github.com/user', {
@@ -309,16 +323,11 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
     // The session can change while the device-token/identity requests are in
     // flight. Revalidate immediately before persisting, as Google OAuth does.
     // Consume failed attempts so they cannot be resumed after signing back in.
-    try {
-      if (typeof currentOwner === 'function' && await currentOwner() !== owner)
-        fail('MockMate account changed during external authorization; no credential was stored')
-      // Purge, shutdown, or expiry can invalidate this attempt while either
-      // the provider or session verification is pending. Do not revive it.
-      if (activeFlow(owner, id) !== flow) fail('Authorization flow not found for this account')
-    } catch (error) {
-      flows.delete(id)
-      throw error
-    }
+    if (typeof currentOwner === 'function' && await currentOwner() !== owner)
+      fail('MockMate account changed during external authorization; no credential was stored')
+    // Purge, shutdown, or expiry can invalidate this attempt while either
+    // the provider or session verification is pending. Do not revive it.
+    if (activeFlow(owner, id) !== flow) fail('Authorization flow not found for this account')
     flow.account = saveConnected(owner, 'github',
       { subject: github.id, label: github.login || github.name || 'GitHub account' },
       token, { clientId: flow.clientId, scopes: flow.requestedScopes })

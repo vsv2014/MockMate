@@ -86,6 +86,112 @@ describe('native connected account security and sync', () => {
     gateway.purgeOwner('account-a')
     assert.deepEqual(gateway.state('account-a').accounts, [])
   })
+  it.each([
+    'access_denied', 'expired_token', 'token HTTP error', 'identity HTTP error',
+  ])('releases the GitHub retry slot after %s', async failure => {
+    let starts = 0
+    let exchanges = 0
+    const scoped = createConnectorGateway({
+      userData: dir,
+      safeStorage: { isEncryptionAvailable: () => true,
+        encryptString: value => Buffer.from(value),
+        decryptString: value => value.toString() },
+      fetchImpl: async url => {
+        if (url.endsWith('/login/device/code')) {
+          starts += 1
+          return fakeResponse({ device_code: 'code-' + starts, user_code: 'CODE' })
+        }
+        if (url.endsWith('/login/oauth/access_token')) {
+          exchanges += 1
+          if (exchanges <= 3) {
+            if (failure === 'token HTTP error') return fakeResponse({}, 503)
+            if (failure !== 'identity HTTP error') return fakeResponse({ error: failure })
+          }
+          return fakeResponse({ access_token: 'fixture-token' })
+        }
+        if (url === 'https://api.github.com/user') {
+          if (exchanges <= 3 && failure === 'identity HTTP error') return fakeResponse({}, 503)
+          return fakeResponse({ id: 1234, login: 'dev' })
+        }
+        throw new Error('Unexpected endpoint')
+      },
+    })
+    try {
+      const clientId = 'Iv1abcdef12345'
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const { flowId } = await scoped.startGithub('account-a', clientId)
+        // The renderer consumes the terminal result and stops polling this ID.
+        if (failure.endsWith('HTTP error')) {
+          await assert.rejects(scoped.pollFlow('account-a', flowId), /Connector request HTTP 503/)
+        } else {
+          assert.deepEqual(await scoped.pollFlow('account-a', flowId), {
+            status: 'error', error: 'GitHub authorization: ' + failure,
+          })
+        }
+      }
+      assert.deepEqual(scoped.state('account-a').accounts, [])
+      const retry = await scoped.startGithub('account-a', clientId)
+      assert.equal((await scoped.pollFlow('account-a', retry.flowId)).status, 'connected')
+      assert.equal(exchanges, 4)
+      assert.equal(scoped.state('account-a').accounts.length, 1)
+    } finally { scoped.close() }
+  })
+
+  it.each(['token', 'identity', 'pending'])('serializes GitHub device polling during a slow %s response', async phase => {
+    let clock = 1000
+    let exchanges = 0
+    let identities = 0
+    const started = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    const scoped = createConnectorGateway({
+      userData: dir, now: () => clock, currentOwner: async () => 'account-a',
+      safeStorage: { isEncryptionAvailable: () => true,
+        encryptString: value => Buffer.from('encrypted:' + value),
+        decryptString: value => value.toString().slice(10) },
+      fetchImpl: async url => {
+        if (url.endsWith('/login/device/code')) return fakeResponse({ device_code: 'dc', user_code: 'CODE', interval: 5 })
+        if (url.endsWith('/login/oauth/access_token')) {
+          exchanges += 1
+          if (exchanges === 1 && phase !== 'identity') {
+            started.resolve()
+            await release.promise
+            if (phase === 'pending') return fakeResponse({ error: 'authorization_pending' })
+          }
+          if (exchanges > 1 && !releaseFinished) return fakeResponse({ error: 'expired_token' })
+          return fakeResponse({ access_token: 'PRIVATE_TOKEN' })
+        }
+        if (url === 'https://api.github.com/user') {
+          identities += 1
+          if (phase === 'identity') { started.resolve(); await release.promise }
+          return fakeResponse({ id: 1234, login: 'dev' })
+        }
+        throw new Error('Unexpected endpoint')
+      },
+    })
+    let releaseFinished = false
+    try {
+      const { flowId } = await scoped.startGithub('account-a', 'Iv1abcdef12345')
+      const first = scoped.pollFlow('account-a', flowId)
+      await started.promise
+      clock += 5500
+      const overlap = await scoped.pollFlow('account-a', flowId)
+      const exchangesBeforeRelease = exchanges
+      releaseFinished = true
+      release.resolve()
+      let result = await first
+      assert.equal(overlap.status, 'pending')
+      assert.equal(exchangesBeforeRelease, 1)
+      if (phase === 'pending') {
+        assert.equal(result.status, 'pending')
+        result = await scoped.pollFlow('account-a', flowId)
+        assert.equal(exchanges, 2)
+      }
+      assert.equal(result.status, 'connected')
+      assert.equal(identities, 1)
+      assert.equal(scoped.state('account-a').accounts.length, 1)
+      assert.deepEqual(scoped.state('account-b').accounts, [])
+    } finally { release.resolve(); scoped.close() }
+  })
   it.each(['account-a', 'account-b', null, 'revoked'])('rechecks the session after GitHub identity resolves: %s', async nextOwner => {
     let owner = 'account-a', releaseIdentity, identityStarted
     const started = new Promise(resolve => { identityStarted = resolve })
