@@ -214,7 +214,7 @@
   "overrides": {
     "@electron/asar": "4.3.4",
     "@electron/universal": "3.0.6",
-    "glob": "14.0.9",
+    "glob": "15.0.14",
     "app-builder-lib": {
       "minimatch": "11.0.18"
     },
@@ -230,9 +230,6 @@
     "proxy-addr": "2.0.8",
     "shell-quote": "1.12.0",
     "semver": "7.8.6",
-    "tar": "8.1.9",
-    "@sentry/bundler-plugins": {
-      "glob": "15.0.14"
-    }
+    "tar": "8.1.9"
   }
 }
