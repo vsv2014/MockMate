@@ -85,6 +85,17 @@ npx skills add vsv2014/MockMate --skill mockmate-design-rehearsal
 
 The example above installs the starter skill: a structured low-level design rehearsal (clarify → initial design → changed requirement → evidence-grounded scorecard). Swap the `--skill` value for any skill in the index. Manual install instructions, update/uninstall commands, and the full skill index are in [skills/README.md](skills/README.md). Skill content is MIT-licensed and makes no network requests of its own.
 
+Agent-specific ready commands (the form used by [ANG Skills](https://angskills.com/k/mockmate-vsv2014) and other directories) and the integrity-verified discovery index are generated from the canonical `SKILL.md` sources:
+
+```bash
+npx skills add https://github.com/vsv2014/MockMate --skill mockmate-design-rehearsal -a claude-code
+npx skills add https://github.com/vsv2014/MockMate --skill mockmate-design-rehearsal -a codex
+npx skills add https://github.com/vsv2014/MockMate --skill mockmate-design-rehearsal -a cursor
+```
+
+- [Publisher registry manifest](skills/registry.json) — exact ready commands for all nine skills and supported agents.
+- [Agent Skills Discovery index source](public/.well-known/agent-skills/index.json) — a draft v0.2.0 index with SHA-256 digests (`npm run skills:discovery` regenerates the index, archives, and registry). After deployment it is served at `https://mock-mate-theta-nine.vercel.app/.well-known/agent-skills/index.json`.
+
 ## Privacy and responsible use
 
 Use authorized capture and comply with meeting and assessment rules. The source-only local recorder keeps media on this device, separate from transcript/session data, and has no media-upload path. App-managed media, manifests, and retention preferences are encrypted at rest with per-account keys wrapped by OS secure storage. New recordings persist only the local user's assertion, not verified participant-consent proof. New captures offer 7-, 30- (default), and 90-day retention or keep-until-deleted; migrated legacy recordings remain protected until explicitly adopted. Account deletion removes the account's app-managed media and wrapped key, but does not remove external MP4 exports or OS backups. MockMate does not send a recording notification to participants or the meeting service; app, platform, and OS indicators may differ. Tell everyone and obtain their agreement before recording; the app cannot verify participant consent. AI and transcription requests can still transmit selected inputs to configured providers. Never assume that recording or assistance is permitted. See [recording scope and release gates](docs/LOCAL_SESSION_RECORDING.md), [security](SECURITY.md) and [architecture](docs/ARCHITECTURE.md).
