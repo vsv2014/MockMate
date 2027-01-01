@@ -10,8 +10,17 @@ describe('Claude model generation', () => {
     expect(MODEL_PRIORITIES.fast.claude_sonnet).toEqual(['claude-haiku-5-5', 'claude-haiku-4-5-20251001'])
   })
 
+  it('ranks the new stable OpenAI and Claude defaults first while retaining fallbacks', () => {
+    expect(MODEL_PRIORITIES.strong.openai).toEqual(['gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6-sol'])
+    expect(MODEL_PRIORITIES.best.openai[0]).toBe('gpt-6.3-astra')
+    expect(MODEL_PRIORITIES.best.claude_sonnet).toEqual(['claude-fable-5-2', 'claude-fable-5', 'claude-opus-5-5', 'claude-opus-5', 'claude-sonnet-5-5'])
+    // Managed catalog defaults stay addressable for keys that cannot reach the newest ids yet.
+    expect(MODEL_PRIORITIES.strong.openai).toContain(MODEL_CATALOG.openai.defaultModel)
+    expect(MODEL_PRIORITIES.best.claude_sonnet).toContain(MODEL_CATALOG.claude_sonnet.defaultModel)
+  })
+
   it('treats both Claude generations as current chat models', () => {
-    for (const id of ['claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-sonnet-5', 'claude-haiku-4-5-20251001', 'claude-haiku-4-5']) {
+    for (const id of ['claude-sonnet-5-6', 'claude-opus-5-6', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-sonnet-5', 'claude-haiku-4-5-20251001', 'claude-haiku-4-5']) {
       expect(isCurrentChatModel('claude_sonnet', id)).toBe(true)
     }
   })
@@ -37,7 +46,7 @@ describe('claudeLowLatencyThinking', () => {
     expect(claudeLowLatencyThinking(model)).toEqual(expected)
   })
 
-  it.each(['claude-fable-5', 'claude-fable-5-1', 'claude-opus-5-5', 'claude-mythos-5', 'gemini-3.8-flash', 'gpt-6.1-sol', ''])(
+  it.each(['claude-fable-5', 'claude-fable-5-1', 'claude-opus-5-5', 'claude-opus-5-6', 'claude-sonnet-5-6', 'claude-mythos-5', 'gemini-3.8-flash', 'gpt-6.1-sol', ''])(
     'sends nothing for %s (thinking cannot be turned off, or not Claude)', model => {
       expect(claudeLowLatencyThinking(model)).toBeNull()
     })
@@ -62,6 +71,8 @@ describe('modelDisplayName', () => {
 
 describe('isThinkingModel', () => {
   it('identifies Claude models as thinking models', () => {
+    expect(isThinkingModel('claude_sonnet', 'claude-sonnet-5-6')).toBe(true)
+    expect(isThinkingModel('claude_sonnet', 'claude-opus-5-6')).toBe(true)
     expect(isThinkingModel('claude_sonnet', 'claude-sonnet-5-5')).toBe(true)
     expect(isThinkingModel('claude_sonnet', 'claude-haiku-5-5')).toBe(true)
     expect(isThinkingModel('claude_sonnet', 'claude-fable-5')).toBe(true)

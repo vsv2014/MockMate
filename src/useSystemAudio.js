@@ -3,20 +3,10 @@ import { diagnostic } from './lib/diagnostics'
 import { watchAudioTrackEnded, shouldRecoverEndedTrack } from './lib/audioTrackRecovery'
 import { isAudioFrameStalled, samplePcmActivity } from './lib/audioFrameHealth'
 import {
-  MAX_RECONNECTS,
-  KEEPALIVE_MS,
-  FATAL_CLOSE,
-  PERMANENT_TOKEN_STATUSES,
-  computeReconnectDelayMs,
-  WAKE_RECONNECT_DELAY_MS,
-  buildDeepgramListenUrl,
-  abandonDeepgramSocket,
-  enqueueOrSendPcm,
-  flushQueuedPcm,
-  createDeepgramAudioGraph,
-  requestDeepgramToken,
-  deepgramSocketConfig,
-  clearDeepgramTokenCache,
+  MAX_RECONNECTS, KEEPALIVE_MS, FATAL_CLOSE, PERMANENT_TOKEN_STATUSES,
+  computeReconnectDelayMs, WAKE_RECONNECT_DELAY_MS, buildDeepgramListenUrl, SPEECH_MODELS,
+  abandonDeepgramSocket, enqueueOrSendPcm, flushQueuedPcm, createDeepgramAudioGraph,
+  requestDeepgramToken, deepgramSocketConfig, clearDeepgramTokenCache,
 } from './lib/deepgramTransport'
 
 // Silence window after the last STT event before we force-flush the open utterance.
@@ -202,7 +192,7 @@ export function useSystemAudio(onFinal, onFail, onEarlyQuestion, onReconnect) {
     if (userStop.current || !sock || sock.readyState !== 1) return false
     flushQueuedPcm({
       sock, pcmQueueRef: pcmQueue, pcmQueueBytesRef: pcmQueueBytes, pcmDroppedBytesRef: pcmDroppedBytes,
-      mode: 'system_audio', model: degradedAudio.current ? 'nova-2' : 'nova-3',
+      mode: 'system_audio', model: degradedAudio.current ? SPEECH_MODELS.degraded : SPEECH_MODELS.primary,
     })
     if (pcmQueue.current.length) return false
     try {
@@ -306,7 +296,7 @@ export function useSystemAudio(onFinal, onFail, onEarlyQuestion, onReconnect) {
       return scheduleReconnect(`token grant ${tokenStatus || 'error'}`, retryAfterMs)
     }
 
-    const model = degradedAudio.current ? 'nova-2' : 'nova-3'
+    const model = degradedAudio.current ? SPEECH_MODELS.degraded : SPEECH_MODELS.primary
     const url = buildDeepgramListenUrl({
       degraded: degradedAudio.current,
       language: langRef.current,

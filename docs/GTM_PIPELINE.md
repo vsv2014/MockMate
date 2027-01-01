@@ -41,7 +41,7 @@ public conversation already contains).
 
 | Channel | Experiment | Success signal | Status |
 |---|---|---|---|
-| skills.sh leaderboard | push + organic installs | tracked installs > 0 | blocked on push |
+| skills.sh leaderboard | organic CLI installs | tracked installs > 0 | `skills/` merged on `main` (2026-12-18); awaiting tracked installs / `skills-v1.0.0` release tag |
 | GitHub README/SEO | skills section + landing (#skills anchor) | stars, skill installs | done in repo (landing + README updated 2026-12-18) |
 | Product Hunt | launch post w/ real demo | real feedback, installs | prep only — needs approval to submit |
 | Hacker News | Show HN draft (honest overlay disclosure included) | substantive comments | draft prepared; submission needs approval |

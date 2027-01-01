@@ -186,7 +186,7 @@
     "jsonwebtoken": "^9.0.3",
     "jspdf": "^4.2.1",
     "livekit-client": "^2.26.3",
-    "livekit-server-sdk": "^2.20.2",
+    "livekit-server-sdk": "^2.21.0",
     "mammoth": "1.13.1",
     "mermaid": "^13.0.0",
     "mongoose": "9.13.6",
@@ -214,9 +214,7 @@
   "overrides": {
     "@electron/asar": "4.3.4",
     "@electron/universal": "3.0.6",
-    "@sentry/bundler-plugins": {
-      "glob": "15.0.21"
-    },
+    "glob": "15.0.21",
     "app-builder-lib": {
       "minimatch": "11.0.33"
     },
