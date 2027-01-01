@@ -657,6 +657,24 @@ describe('JSON retry ownership and provider cooldown', () => {
   })
 })
 
+// Measured-latency routing: real TTFT samples feed the pickers so a
+// proven-fast family beats static catalog order (rapid answers), while
+// no-evidence keeps the historical order (no flapping on cold start).
+describe('measured-latency routing', () => {
+  it('prefers the proven-fast family after warmup samples, catalog order before', async () => {
+    process.env.OPENAI_API_KEY = 'test-openai'
+    process.env.GROQ_API_KEY = 'test-groq'
+    script = (params, opts) => params.model.startsWith('gpt-6-luna')
+      ? tokenStream(['ok'], opts, { firstDelayMs: 300 })
+      : tokenStream(['ok'], opts)
+    const core = await import('./core.js')
+    expect(core.pickFastProvider()).toBe('openai_mini')   // static order, no samples yet
+    await runStream(core, { provider: 'openai_mini' })
+    await runStream(core, { provider: 'groq' })
+    expect(core.pickFastProvider()).toBe('groq')          // measured TTFT wins
+  })
+})
+
 // Session-budget survival: when every configured provider exhausts its
 // per-minute rate window mid-session, streamHint retries ONCE on the fast
 // tier with a tight cap instead of failing the session — unless the user

@@ -61,6 +61,26 @@ describe('provider connection test', () => {
     expect(streaming).toMatchObject({ stream: true, stream_options: { include_usage: true } })
   })
 
+  it('records probe TTFT and exposes the verified route through automatic routing', async () => {
+    process.env.OPENAI_API_KEY = 'unit-test-key'
+    process.env.GROQ_API_KEY = 'unit-test-groq'
+    const fetchMock = vi.fn(async (_url, options = {}) => {
+      const body = options.body ? JSON.parse(options.body) : {}
+      return body.stream ? streamingAnswer(body.model) : jsonAnswer()
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    await testProviderConnection('openai_mini')
+    await testProviderConnection('groq')
+
+    const health = _getProviderHealthForTests()
+    const verified = Object.values(health.verifiedRoutes)
+    expect(verified.map(r => r.family).sort()).toEqual(['groq', 'openai'])
+    for (const record of verified) expect(Number.isFinite(record.ttftMs)).toBe(true)
+    const fast = describeAutomaticRouting().fast
+    expect(fast?.id).toMatch(/^(openai|groq)::/)
+    expect(fast?.verified).toBe(true)
+  })
+
   it('discovers accessible models, verifies both transports, then routes to the efficient verified model', async () => {
     process.env.OPENAI_API_KEY = 'unit-test-openai'
     process.env.GROQ_API_KEY = 'unit-test-groq'

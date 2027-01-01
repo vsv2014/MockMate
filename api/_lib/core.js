@@ -70,6 +70,38 @@ const quarantinedModels = new Map()
 // Per-process proof of a successful blocking AND end-to-end streaming probe.
 // Saving a key or listing /models alone never creates a verified route.
 const verifiedRoutes = new Map()
+// Measured route latency from REAL traffic (per-process): TTFT/blocking
+// EMAs keyed by endpoint family feed picker tie-breaks, so Automatic
+// prefers a proven-fast route over static catalog order. This is the
+// latency-feedback half of verified routing — probes alone go stale.
+const routeLatency = new Map()
+const LATENCY_EMA_ALPHA = 0.35
+function familyLatencyKey(id) { return baseUrlFor(baseOf(id)) || baseOf(id) || String(id || '') }
+function noteRouteLatency(id, { ttftMs = null, blockingMs = null } = {}) {
+  const key = familyLatencyKey(id)
+  if (!key) return
+  const entry = routeLatency.get(key) || { ttftEmaMs: null, ttftSamples: 0, blockingEmaMs: null, blockingSamples: 0 }
+  const ema = (prev, v) => (prev === null ? v : prev + LATENCY_EMA_ALPHA * (v - prev))
+  if (Number.isFinite(ttftMs) && ttftMs >= 0) { entry.ttftEmaMs = ema(entry.ttftEmaMs, ttftMs); entry.ttftSamples += 1 }
+  if (Number.isFinite(blockingMs) && blockingMs >= 0) { entry.blockingEmaMs = ema(entry.blockingEmaMs, blockingMs); entry.blockingSamples += 1 }
+  routeLatency.set(key, entry)
+}
+function routeTtftEma(id) {
+  return routeLatency.get(familyLatencyKey(id))?.ttftEmaMs ?? null
+}
+// Among usable candidates prefer the best MEASURED ttft; with no samples
+// anywhere, static catalog order wins (Infinity never displaces Infinity).
+function fastestUsableCandidate(candidates) {
+  const usable = candidates.filter(Boolean).filter(automaticRouteUsable)
+  if (!usable.length) return null
+  let best = usable[0]
+  let bestMs = routeTtftEma(best) ?? Infinity
+  for (const candidate of usable.slice(1)) {
+    const ms = routeTtftEma(candidate) ?? Infinity
+    if (ms < bestMs) { best = candidate; bestMs = ms }
+  }
+  return best
+}
 const VERIFIED_ROUTE_TTL_MS = 30 * 60 * 1000
 const MODEL_QUARANTINE_MS = 6 * 60 * 60 * 1000
 const MODEL_REFRESH_INTERVAL_MS = 15 * 60 * 1000
@@ -276,6 +308,7 @@ export async function testProviderConnection(providerId, { optimize = false } = 
         const stream = await createWithThinkingFallback(clientFor(provider, termination.fetch), streamParams, options)
         // Read to a provider completion signal before marking the route ready.
         let sawText = false
+        let firstTextAt = null
         let sawStop = false
         for await (const chunk of stream) {
           const reason = chunk?.choices?.[0]?.finish_reason
@@ -283,6 +316,7 @@ export async function testProviderConnection(providerId, { optimize = false } = 
           sawStop ||= reason === 'stop'
           if (String(chunk?.choices?.[0]?.delta?.content || '').trim()) {
             sawText = true
+            if (!firstTextAt) firstTextAt = Date.now()
           }
         }
         controller.signal.throwIfAborted()
@@ -297,7 +331,9 @@ export async function testProviderConnection(providerId, { optimize = false } = 
         clearTextProviderBan(id)
         lastWorkingTextProvider = baseOf(id)
         const probeMs = Date.now() - attemptStartedAt
-        verifiedRoutes.set(family, { family, model: provider.model, checkedAt: Date.now(), probeMs })
+        const probeTtftMs = firstTextAt ? firstTextAt - attemptStartedAt : null
+        verifiedRoutes.set(family, { family, model: provider.model, checkedAt: Date.now(), probeMs, ttftMs: probeTtftMs })
+        if (probeTtftMs !== null) noteRouteLatency(family, { ttftMs: probeTtftMs })
         return {
           ok: true, provider: id, model: provider.model, checked: ['blocking', 'streaming'],
           ...(optimize ? { optimized: Boolean(selectedModel), probeMs } : {}),
@@ -344,7 +380,14 @@ function preferredVerifiedRoute(lane) {
   })
   const preference = record => {
     const quality = modelPreferenceScore({ provider: record.family, model: record.model })
-    const latencyPenalty = Math.min(65, record.probeMs / (lane === 'fast' ? 180 : 340))
+    // Freshest signal wins: live-traffic TTFT EMA, then probe TTFT, then the
+    // legacy whole-probe duration (kept for records predating ttftMs).
+    const liveTtft = routeTtftEma(record.family)
+    const latencyPenalty = liveTtft !== null
+      ? Math.min(65, liveTtft / (lane === 'fast' ? 60 : 120))
+      : Number.isFinite(record.ttftMs)
+        ? Math.min(65, record.ttftMs / (lane === 'fast' ? 60 : 120))
+        : Math.min(65, record.probeMs / (lane === 'fast' ? 180 : 340))
     return lane === 'fast'
       ? quality * 0.55 + (isThinkingModel(record.family, record.model) ? 0 : 24) - latencyPenalty
       : quality + (isThinkingModel(record.family, record.model) ? 0 : 8) - latencyPenalty
@@ -366,7 +409,9 @@ export function pickFastProvider({ ignoreCooldown = false } = {}) {
   // ignoreCooldown (frugal session-budget retry): return the fast alias even
   // when its family is currently banned — the caller makes ONE small direct
   // attempt past the ban via frugalOnce, so filtering here would null it out.
-  return preferredVerifiedRoute('fast') || candidates.find(id => (ignoreCooldown ? !!id : automaticRouteUsable(id))) || null
+  return preferredVerifiedRoute('fast')
+    || (ignoreCooldown ? candidates.find(Boolean) : fastestUsableCandidate(candidates))
+    || null
 }
 
 // Which model automatic routing would use right now for quick answers and for
@@ -396,7 +441,7 @@ export function pickStrongProvider() {
     process.env.GEMINI_API_KEY && (newestDiscovered('gemini', MODEL_PRIORITIES.strong.gemini) || 'gemini_3_flash'),
     process.env.OPENROUTER_API_KEY && (newestDiscovered('openrouter', MODEL_PRIORITIES.strong.openrouter) || 'openrouter'),
   ]
-  return preferredVerifiedRoute('strong') || candidates.find(automaticRouteUsable) || pickFastProvider()
+  return preferredVerifiedRoute('strong') || fastestUsableCandidate(candidates) || pickFastProvider()
 }
 
 export function pickBestProvider() {
@@ -824,6 +869,7 @@ export function _resetProviderHealthForTests() {
   lastSuccessfulDiscoveries = new Set()
   quarantinedModels.clear()
   verifiedRoutes.clear()
+  routeLatency.clear()
   nextModelDiscoveryAt = 0
   for (const k of Object.keys(textBannedUntil)) delete textBannedUntil[k]
   for (const k of Object.keys(textBannedReason)) delete textBannedReason[k]
@@ -837,6 +883,7 @@ export function _getProviderHealthForTests() {
     textBannedReason: { ...textBannedReason },
     quarantinedModels: Object.fromEntries(quarantinedModels),
     verifiedRoutes: Object.fromEntries(verifiedRoutes),
+    routeLatency: Object.fromEntries([...routeLatency].map(([k, v]) => [k, { ...v }])),
   }
 }
 
@@ -1181,6 +1228,7 @@ export async function completeJSON({ messages, maxTokens = 1600, provider, prima
             inputTokens: r.usage?.prompt_tokens ?? null,
             outputTokens: r.usage?.completion_tokens ?? null,
           })
+          noteRouteLatency(provId, { blockingMs: Date.now() - requestStartedAt })
           // A content-filter / safety refusal / some Gemini responses come back with an empty
           // choices array. Throw a transient-classified error so we retry, rather than a raw
           // TypeError on r.choices[0].
@@ -1668,6 +1716,7 @@ export async function streamText({ messages, maxTokens = 700, provider, primaryO
         throw Object.assign(new Error('Provider closed the stream before the answer completed.'), { status: 502 })
       }
       lastWorkingTextProvider = baseOf(provId)
+      if (firstTokenAt) noteRouteLatency(provId, { ttftMs: firstTokenAt - providerStartedAt })
       if (usage && onUsage) onUsage({ model, input: usage.prompt_tokens || 0, output: usage.completion_tokens || 0 })
       providerDiagnostic('attempt_succeeded', { attemptId, operation: 'stream', provider: provId, model, durationMs: Date.now() - providerStartedAt, ttftMs: firstTokenAt ? firstTokenAt - providerStartedAt : null, attemptIndex, status: 200, inputTokens: usage?.prompt_tokens ?? null, outputTokens: usage?.completion_tokens ?? null })
       try { onProviderEvent?.({ type: 'succeeded', attemptId, attemptIndex, provider: provId, model, durationMs: Date.now() - providerStartedAt }) } catch {}
