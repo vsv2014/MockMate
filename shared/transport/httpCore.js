@@ -267,3 +267,12 @@ export async function fetchWithDeadline(url, options = {}) {
     throw error
   }
 }
+
+// Decode a bounded JSON payload without echoing raw provider content.
+// Use the canonical byte reader (including early cancellation and deadlines).
+export async function readBoundedJSON(response, maxBytes) {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new TypeError('Positive response byte limit required.')
+  const bytes = await readLimitedResponseBytes(response, maxBytes)
+  try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) }
+  catch { throw Object.assign(new Error('Invalid JSON response.'), { code: 'invalid_json' }) }
+}

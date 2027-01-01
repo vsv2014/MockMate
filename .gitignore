@@ -36,3 +36,6 @@ Thumbs.db
 # Interview transcript evidence corpus — owner-local, never in git (contains
 # interviewer names and candidate-persona details; see docs/evidence/lockedin/README.md)
 docs/evidence/
+
+# generated pilot benchmark evidence (regenerate with: node evals/pilot/run.mjs)
+evals/pilot/out/

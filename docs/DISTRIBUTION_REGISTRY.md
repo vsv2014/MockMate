@@ -29,6 +29,7 @@ Re-verify before each submission — marketplace rules change.
 | OpenCode (P1) | skills folder | `npx skills add vsv2014/MockMate -a opencode` | push | not-started | n/a | |
 | OpenClaw / ClawHub (P1) | ClawHub listing | `clawhub install <skill>` | ClawHub publication (external) | not-started | n/a | Research submission flow before preparing |
 | Curated directories (P1): AgenticSkills.io, Suede, Claude Skills Hub | submission form + public repo | link to GitHub repo | public repo with SKILL.md + LICENSE | prepared (repo will satisfy criteria) | n/a | Submissions are external communications — require authorization; forms: agenticskills.io/submit, skills.suedeai.ai/directory/submit |
+| **Agent Skill Exchange** (P0) | canonical MIT public skills folder / ZIP, source and review context | manual install into supported agent skills directory (no catalog slug asserted) | independently reviewed agent compatibility and publisher submission approval | prepared (local manual install verified; external acceptance blocked) | https://agentskillexchange.com | Actual platform agent installation/run, review and listing require authorization; never represent local extraction as marketplace verification |
 | Official MCP Registry (P2) | MCP server manifest | n/a (skills ≠ MCP) | would require wrapping rehearsal as MCP server | not-started | n/a | Evaluate only if MCP demand is demonstrated |
 | Microsoft Store / WinGet, Homebrew (P2) | desktop installer channels | n/a | signed desktop builds | not-started | n/a | Gated on desktop signing/physical-device work (see docs/evidence/VALIDATION_STATUS.md) |
 | Google Play / Apple App Store (P2) | mobile store builds | n/a | mobile beta → store readiness | not-started | n/a | Gated on mobile beta stabilization (docs/MOBILE_BETA.md) |
@@ -109,3 +110,9 @@ refresh has been performed by this change.
 5. Tag + GitHub Release with `skills/dist/<skill>-<version>.zip`,
    `SHA256SUMS.txt`, `manifest.json` (external — authorization required).
 6. Re-verify install command from a clean machine/agent before announcing.
+
+## Continuation check (2027-01-02)
+
+The nine canonical Skill manifests and both packaged agent marketplace manifests are structurally aligned. The strengthened packager rejects unexpected/nonportable files, hidden paths and symlinks before reading; the offline `node scripts/verify-partner-skill-install.mjs` check uses an independent system ZIP reader, extracts each canonical package to a fresh isolated agent skills directory, validates every byte and removes the sandbox. This checks manual installation **only**, not discovery/execution by any external agent, a publisher's eligibility, an ANG listing refresh or Agensi/Agent Skill Exchange acceptance.
+
+Public channel references rechecked: [ANG publisher guide](https://angskills.com/earn), [ANG agent installer page](https://angskills.com/app), [Agent Skill Exchange catalog](https://github.com/agentskillexchange/skills) and [review context](https://agentskillexchange.com/how-we-verify-ai-agent-skills-safety-reliability/). No marketplace user account, publication, review submission or payouts accessed. See `PARTNER_ACCEPTANCE.md` for specific acceptance evidence and remaining gates; existing dated historical evidence is retained.
