@@ -75,6 +75,7 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
   const [oauthSecret, setOauthSecret] = useState('')
   const [privateRepos, setPrivateRepos] = useState(false)
   const [oauthFlow, setOauthFlow] = useState(null)
+  const cancellingOAuthRef = useRef(false)
   const [sourceQuery, setSourceQuery] = useState('')
   const [remoteSources, setRemoteSources] = useState([])
   const [remoteCursor, setRemoteCursor] = useState(null)
@@ -164,9 +165,10 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
     if (!oauthFlow?.flowId) return
     let disposed = false
     const check = async () => {
+      if (cancellingOAuthRef.current) return
       try {
         const response = await connectorRequest({ op: 'flow-status', flowId: oauthFlow.flowId })
-        if (disposed) return
+        if (disposed || cancellingOAuthRef.current) return
         if (response.status === 'connected') {
           setOauthFlow(null); setOauthClient(''); setOauthSecret('')
           await fetchConnections()
@@ -175,7 +177,7 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
           setOauthFlow(null); setMessage('⚠ ' + response.error)
         }
       } catch (error) {
-        if (!disposed) { setOauthFlow(null); setMessage('⚠ ' + readableError(error)) }
+        if (!disposed && !cancellingOAuthRef.current) { setOauthFlow(null); setMessage('⚠ ' + readableError(error)) }
       }
     }
     const timer = setInterval(check, 5500)
@@ -200,6 +202,27 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
       }
     } catch (error) { setMessage('⚠ ' + readableError(error)) }
     finally { setConnectorBusy(false) }
+  }
+  async function cancelOAuth() {
+    if (cancellingOAuthRef.current) return
+    cancellingOAuthRef.current = true
+    setConnectorBusy(true)
+    try {
+      const result = await connectorRequest({ op: 'flow-cancel', flowId: oauthFlow.flowId })
+      if (!mountedRef.current) return
+      setOauthFlow(null)
+      if (result.cancelled) {
+        setMessage('Authorization cancelled in MockMate.')
+      } else {
+        await fetchConnections()
+        if (mountedRef.current) setMessage('The authorization attempt has already ended. Check Connected accounts.')
+      }
+    } catch (error) {
+      if (mountedRef.current) setMessage('⚠ ' + readableError(error))
+    } finally {
+      cancellingOAuthRef.current = false
+      if (mountedRef.current) setConnectorBusy(false)
+    }
   }
   async function changeActive(provider, accountId) {
     sourceBrowseSerialRef.current += 1
@@ -581,7 +604,7 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
             ? <>Open <strong>github.com/login/device</strong> and enter code <strong style={{ color: T.text1, fontSize: 17 }}>{oauthFlow.userCode}</strong>.</>
             : <>Complete Google authorization in your system browser.</>}
           <div>Waiting for provider authorization. No token is sent to the UI.</div>
-          <button style={{ ...quiet, marginTop: 7 }} onClick={() => setOauthFlow(null)}>Stop checking</button>
+          <button type="button" style={{ ...quiet, marginTop: 7 }} disabled={connectorBusy} onClick={cancelOAuth}>Cancel authorization</button>
         </div>}
       </section>
 

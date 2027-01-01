@@ -1,6 +1,6 @@
 # MockMate 1.7.1 personal test candidate
 
-This source release is for coordinated QA, not a published or signed release. The refreshed QA branch integrates main at `1812c1319780afe38f81f54f946f7e2828e7e94a` with the non-overlapping fixes in PR #204 and the expanded model lifecycle in PR #205. Claude 5.6 remains selectable but is not promoted to the default preference without real-provider latency evidence. Use the exact commit and SHA-256 from each resulting Actions artifact. Do not redistribute provisional FFmpeg packages. The public v1.7.0 Windows preview stays the current verified download.
+This source release is for coordinated QA, not a published or signed release. The refreshed QA candidate includes fixes in PRs #204 and #205 and the latest main connector authorization changes through `8716fc2`. Use the exact commit and SHA-256 from each resulting Actions artifact. Do not redistribute provisional FFmpeg packages. The public v1.7.0 Windows preview stays the current verified download.
 
 | Target | Test path | Acceptance still required |
 | --- | --- | --- |

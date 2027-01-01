@@ -239,9 +239,9 @@ export const MODEL_LIFECYCLE = {
     'openai/gpt-5-nano': { status: 'deprecated', retirementAt: '2027-02-09', suggestedAlternative: 'openai/gpt-6-luna', source: 'https://openrouter.ai/openai/gpt-5-nano', verifiedAt: '2026-12-22' },
     'openai/gpt-4o-2024-05-13': { status: 'deprecated', retirementAt: '2027-01-13', suggestedAlternative: 'openai/gpt-6-luna', source: 'https://openrouter.ai/openai/gpt-4o-2024-05-13', verifiedAt: '2026-12-22' },
     'openai/gpt-4.1-mini': { status: 'deprecated', retirementAt: '2027-04-14', suggestedAlternative: 'openai/gpt-6-luna', source: 'https://openrouter.ai/openai/gpt-4.1-mini', verifiedAt: '2026-12-22' },
-    'mistralai/codestral-2508': { status: 'deprecated', retirementAt: '2026-12-31', source: 'https://openrouter.ai/models', verifiedAt: '2026-12-22' },
-    'mistralai/codestral-2508:batch': { status: 'deprecated', retirementAt: '2026-12-31', source: 'https://openrouter.ai/models', verifiedAt: '2026-12-22' },
-    'microsoft/phi-4': { status: 'deprecated', retirementAt: '2026-12-31', source: 'https://openrouter.ai/models', verifiedAt: '2026-12-22' },
+    'mistralai/codestral-2508': { status: 'unavailable', retirementAt: '2026-12-31', source: 'https://openrouter.ai/mistralai/codestral-2508', verifiedAt: '2027-01-01' },
+    'mistralai/codestral-2508:batch': { status: 'unavailable', retirementAt: '2026-12-31', source: 'https://openrouter.ai/mistralai/codestral-2508:batch', verifiedAt: '2027-01-01' },
+    'microsoft/phi-4': { status: 'unavailable', retirementAt: '2026-12-31', source: 'https://openrouter.ai/microsoft/phi-4', verifiedAt: '2027-01-01' },
     'mistralai/mistral-medium-3-5': { status: 'deprecated', retirementAt: '2027-04-30', source: 'https://openrouter.ai/models', verifiedAt: '2026-12-22' },
   },
 }

@@ -291,6 +291,10 @@ describe('Dec 22 provider retirement and deprecation coverage', () => {
       expect(isCurrentChatModel('openrouter', id)).toBe(false)
       expect(isCurrentProviderChoice(`openrouter::${id}`)).toBe(false)
     }
+    for (const id of ['mistralai/codestral-2508', 'mistralai/codestral-2508:batch', 'microsoft/phi-4']) {
+      expect(MODEL_LIFECYCLE.openrouter[id]).toMatchObject({ status: 'unavailable', retirementAt: '2026-12-31' })
+      expect(isAutoSelectableModel('openrouter', id)).toBe(false)
+    }
     expect(isCurrentChatModel('openrouter', 'anthropic/claude-sonnet-5.5')).toBe(true)
   })
 
