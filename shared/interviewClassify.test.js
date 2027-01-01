@@ -110,6 +110,12 @@ describe('long Live technical interview benchmark — short turns', () => {
     'Absolutely.',
     'Give me one minute.',
     "I'll come back in a minute.",
+    'Can you hear me okay?',
+    'Sorry, my mic was muted, one second.',
+    'Um, can you see my screen?',
+    'Hello? Are you there?',
+    'Thanks, one moment please',
+    'Right, can you hear me now?',
   ])('suppresses clear non-questions without paid model generation: %s', utterance => {
     expect(isLogisticalCheck(utterance)).toBe(true)
   })
@@ -121,6 +127,9 @@ describe('long Live technical interview benchmark — short turns', () => {
     'I want jump count.',
     'How many jumps do we need?',
     'Can you hear me from the other service?',
+    'Sorry, can you write the code?',
+    'Um, what is binary search?',
+    'Sorry, my mic was muted, can you write the code?',
   ])('does not discard actionable speech because of a greeting/short length: %s', utterance => {
     expect(isLogisticalCheck(utterance)).toBe(false)
   })
@@ -161,5 +170,53 @@ describe('customer-success/support playbook routing', () => {
   it('keeps software questions out of the customer playbook', () => {
     const result = classifyTurn({ question: 'Implement binary search.', profile: { targetRole: 'Customer Support Engineer' } })
     expect(result.playbookKey).not.toBe('customer_scenario')
+  })
+})
+
+describe('changing multi-turn requirements', () => {
+  const eng = { targetRole: 'Software Engineer' }
+  const codingParent = classifyTurn({
+    question: 'Write a function to find the maximum product subarray in Python', profile: eng,
+  })
+
+  it('keeps a no-code requirement change on the coding thread as a follow-up', () => {
+    const result = classifyTurn({
+      question: 'Actually, just explain the approach, no code',
+      profile: eng, lastClassification: codingParent,
+    })
+    expect(result.questionType).toBe('follow_up')
+    expect(result.isFollowUp).toBe(true)
+    expect(result.parentType).toBe('coding')
+  })
+
+  it('does not treat a standalone no-code ask as a follow-up', () => {
+    const result = classifyTurn({ question: 'Just explain binary search, no code', profile: eng })
+    expect(result.isFollowUp).toBe(false)
+  })
+
+  it('keeps language switches and return-type changes as coding follow-ups', () => {
+    const switched = classifyTurn({
+      question: 'Now write it in JavaScript instead', profile: eng, lastClassification: codingParent,
+    })
+    expect(switched).toMatchObject({ questionType: 'follow_up', parentType: 'coding' })
+    const dsaParent = classifyTurn({ question: 'Reverse a linked list in Python', profile: eng })
+    const go = classifyTurn({
+      question: 'Can you do that in Go?', profile: eng, lastClassification: dsaParent,
+    })
+    expect(go).toMatchObject({ questionType: 'follow_up', parentType: 'dsa' })
+    const gridParent = classifyTurn({ question: 'Write code to check if a path exists in a grid', profile: eng })
+    const counted = classifyTurn({
+      question: 'Make it return the count instead', profile: eng, lastClassification: gridParent,
+    })
+    expect(counted).toMatchObject({ questionType: 'follow_up', parentType: 'coding' })
+  })
+
+  it('routes deadline-management probes to behavioral for non-HR profiles', () => {
+    const result = classifyTurn({
+      question: 'An employee keeps missing deadlines and the team is upset. How do you handle it?',
+      profile: { targetRole: 'Backend Engineer' },
+    })
+    expect(result.questionType).toBe('behavioral')
+    expect(result.playbookKey).toBe('behavioral')
   })
 })

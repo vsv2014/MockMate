@@ -7,16 +7,31 @@
  *
  * Prompt / classifier version — bump when matching rules or contextNeeds change.
  */
-export const CLASSIFIER_VERSION = 'classify_v3_live_followups'
+export const CLASSIFIER_VERSION = 'classify_v4_requirement_changes'
 
 /** Meeting mechanics are not interview questions and should never consume an LLM call. */
 export function isLogisticalCheck(question = '') {
   const q = String(question || '').trim()
-  if (/^(?:(?:hello|hi)[,.!? ]*)?(?:am i audible|can you hear me|is (?:it|this|that|my screen) visible(?: (?:to|for) you)?|can you see (?:it|this|that|my screen)|is (?:the )?(?:audio|screen share) (?:fine|clear|working)|are you (?:able to )?(?:hear|see) me)(?:\s+(?:now|from (?:my|your) side))?[?.! ]*$/i.test(q)) return true
+  // Optional spoken filler/apology prefix ("Um, can you see my screen?",
+  // "Right, can you hear me now?") and a short polite tail ("…okay?", "…right
+  // now?"). Every pattern stays fully anchored, so a filler-prefixed REAL
+  // question ("Okay, can you write the code?") still falls through actionable.
+  const fillerPrefix = String.raw`(?:(?:hello|hi|hey|sorry|oops|um|uh|right|okay)[,.!? ]*)?`
+  const politeTail = String.raw`(?:\s+(?:now|okay|ok|alright|right|there|from (?:my|your) side)){0,2}`
+  const audibility = new RegExp(
+    `^${fillerPrefix}(?:am i audible|can you hear me|is (?:it|this|that|my screen) visible(?: (?:to|for) you)?|can you see (?:it|this|that|my screen)|is (?:the )?(?:audio|screen share) (?:fine|clear|working)|are you (?:there|(?:able to )?(?:hear|see) me))${politeTail}[?.! ]*$`,
+    'i',
+  )
+  if (audibility.test(q)) return true
   // Short acknowledgments are not a request to regenerate the previous answer.
   // Keep this anchored: "Okay, can you write the code?" MUST remain actionable.
   if (/^(?:(?:hello|hi|hey|yes|yeah|yep|okay|ok|right|sure|fine|absolutely|exactly|understood|got it|good enough|that's good enough|thank you|thanks|bye)[\s,.!?]+){1,8}$/i.test(q + ' ')) return true
-  if (/^(?:(?:just\s+)?give me\s+(?:a|one)\s+(?:second|moment|minute)|(?:one|a)\s+(?:second|moment|minute)|hold on(?:\s+a\s+(?:moment|second))?|i'?ll\s+(?:be right back|come back in a minute))[.!,\s]*$/i.test(q)) return true
+  // Pauses: optional thanks/apology lead-in and trailing "please" allowed
+  // ("Thanks, one moment please"), still fully anchored.
+  if (/^(?:(?:thanks?|thank you|sorry|oops|um|uh|just)[,. ]+)?(?:(?:just\s+)?give me\s+(?:a|one)\s+(?:second|moment|minute)(?:\s+please)?|(?:one|a)\s+(?:second|moment|minute)(?:\s+please)?|hold on(?:\s+a\s+(?:moment|second))?|i'?ll\s+(?:be right back|come back in a minute))[.!,\s]*$/i.test(q)) return true
+  // Mic-trouble apologies that end in a brief pause ("Sorry, my mic was
+  // muted, one second.") — a real ask after the apology does not match.
+  if (/^(?:sorry|oops|um|uh)[,.!? ]+(?:my (?:mic|audio|connection|screen)(?:'s| was| is)? (?:muted|off|dropped|frozen|not working|cutting out)?[,. ]*)?(?:one|a) (?:second|moment|minute)(?: please)?[.!, ]*$/i.test(q)) return true
   return false
 }
 
@@ -129,6 +144,20 @@ export function isCodingTransformFollowUp(question = '') {
     || /\b(?:console(?:\.log)?|print (?:the )?(?:output|result)|run (?:it|this)|code it|paste (?:it|the code)|write (?:the )?code|write (?:a )?snippet|minimum (?:number of )?jumps?|jump count|how many jumps|instead of (?:true|false|boolean)|return (?:a )?(?:number|count)|make this change)\b/i.test(q)
 }
 
+/**
+ * Mid-thread requirement change that DROPS the implementation ("just explain
+ * the approach, no code") — must stay a follow-up on the coding parent so
+ * topic/context carry over while the output contract suppresses code.
+ * Standalone occurrences are not follow-ups (coding-parent guard in
+ * classifyTurn), so "Explain recursion, no code" cold still classifies fresh.
+ */
+const REQUIREMENT_CHANGE_RE = /\b(no code|without code|don'?t (?:write|show|code)|just (?:explain|describe|talk me through)|explain (?:only|the approach|it|that)|skip (?:the )?code|in words only|words? only|only (?:the )?(?:approach|intuition|idea|explanation))\b/i
+
+export function isRequirementChangeFollowUp(question = '') {
+  const q = String(question || '').trim()
+  return q.length > 0 && q.length <= 220 && REQUIREMENT_CHANGE_RE.test(q)
+}
+
 function words(q) {
   return String(q || '').split(/\s+/).filter(Boolean).length
 }
@@ -139,7 +168,7 @@ const EXPERIENCE_RE = /\b(what do you (?:do|work on)|what(?:'s| is) your (?:curr
 const PROJECT_RE = /\b(walk me through|end.?to.?end|deep.?dive|project you (built|led|worked|shipped)|tell me about (a|your).{0,18}(project|system you built|service you built)|something you built|most (challenging|complex) project)\b/i
 /** Take-home / company assignment — not a textbook "what is X" knowledge Q. */
 const ASSIGNMENT_RE = /\b(assignment|take[- ]?home|takehome|coding challenge|case study|homework)\b/i
-const BEHAVIORAL_RE = /\b(tell me about a time|describe a (situation|time)|conflict|disagree|weakness|strength|failure|mistake|proud|gave feedback|leadership|missed a deadline|under pressure|handle(?:d)? ambiguity)\b/i
+const BEHAVIORAL_RE = /\b(tell me about a time|describe a (situation|time)|conflict|disagree|weakness|strength|failure|mistake|proud|gave feedback|leadership|miss(?:ed|ing) (?:a |the |their |his |her )?deadlines?|under pressure|handle(?:d)? ambiguity|team (?:is|are) (?:upset|unhappy|frustrated)|(?:employee|teammate|colleague) (?:keeps )?(?:miss\w+|underperform\w*|struggl\w*))\b/i
 const COMPANY_RE = /\b(why (do you want to work|us\b|this company|here\b|join)|what do you know about (us|the company|our)|our (product|mission|company|team))\b/i
 const SYSTEM_DESIGN_RE = /\b(system design|high[- ]?level design|\bhld\b|\blld\b|how (?:would|do) you design|design (?:a|an|the)\b|design [A-Za-z][\w.-]{1,40}|architect(?:ure|ing)?\b|scal(?:e|able|ability)|throughput|load.?balanc|shard|partition|replicat|distributed|micro.?services?|\bcdn\b|consistency|cap theorem|\bsql\b|nosql|kafka|rabbitmq|booking system|ticketing system|url shortener|news feed|chat (?:app|system)|rate limiter)\b/i
 const DSA_RE = /\b(algorithm|complexity|big[- ]?o|dynamic programming|\bdp\b|recursion|binary search|two pointers|sliding window|\bbfs\b|\bdfs\b|leetcode|subarray|substring|linked list|\bgraph\b|\btree\b|\bheap\b|\barray\b|hashmap|hash map|optimi[sz]e|time limit|two sum|shortest path|union[- ]?find|backtracking|prefix sum|trie)\b/i
@@ -297,6 +326,17 @@ export function classifyTurn({
     )
   ) {
     // "Do it without data structures" after F7 / DSA — stay on the coding thread.
+    questionType = 'follow_up'
+    confidence = 'high'
+  } else if (
+    isRequirementChangeFollowUp(q)
+    && (parentType === 'dsa' || parentType === 'coding' || parentType === 'screen_code'
+      || lastClassification?.questionType === 'dsa'
+      || lastClassification?.questionType === 'coding'
+      || lastClassification?.questionType === 'screen_code')
+  ) {
+    // Requirement changed to no-code mid-thread — stay on the coding thread
+    // as a follow-up; the answer contract suppresses code for this turn.
     questionType = 'follow_up'
     confidence = 'high'
   } else if (CODING_REQUEST_RE.test(q) && !isFollowUpCandidate) {
