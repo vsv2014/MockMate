@@ -55,7 +55,23 @@ spans gateway, caches, and provider together — securing one layer while
 another logs content is the standard failure.<sup>[9][10]</sup> MockMate's
 diagnostics are content-free by design (no request/response text in
 `providerDiagnostic`); keep it that way, and treat any future request logging
-as sensitive data. Shared-cache note: one org credential pools the prompt
+as sensitive data.
+
+Gateway routing is where this is easiest to get wrong, because a gateway fans
+one request out to providers the user never chose. OpenRouter's
+`provider.data_collection` defaults to `"allow"`, so an unpinned request that
+contains a résumé may reach a provider that stores and trains on it. Every
+gateway request from `api/_lib/core.js` therefore merges
+`{data_collection:"deny", zdr:true}` from `shared/policy/providerPrivacy.js`
+before it is sent (documented at
+<https://openrouter.ai/docs/features/provider-routing>); direct-provider
+requests never carry the key. An explicit caller preference wins over the
+default, and `shared/policy/providerPrivacy.test.js` plus
+`api/_lib/providerTest.test.js` assert both the wire format and the
+direct-provider exemption. This narrows the risk, it does not eliminate it: no
+gateway can guarantee what every downstream provider it filters for actually
+does, so the user-facing copy in `src/ApiKeys.jsx` says so rather than implying
+a guarantee. Shared-cache note: one org credential pools the prompt
 cache across tenants — good economics (stable system prefix served from cache
 for everyone), but published timing attacks reconstruct prompts from shared
 caches with high success in lab settings; Anthropic/OpenAI isolate caches per

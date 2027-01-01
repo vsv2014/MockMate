@@ -1,5 +1,28 @@
 # MockMate AI competitiveness assessment — 2027-01-01
 
+> **Status addendum (2027-01-01, PR #217).** This document is a dated research record and is
+> kept as written. Three of its §7 findings have since been implemented and verified, so their
+> "open gap" wording above is now historical rather than current:
+>
+> - **P1-1 (privacy, the only P1 in the report) — FIXED.** `provider: {data_collection:'deny',
+>   zdr:true}` is now merged into every gateway request in `api/_lib/core.js` via
+>   `shared/policy/providerPrivacy.js`, exactly as recommended below. Direct providers are
+>   deliberately exempt (OpenAI rejects unknown top-level params). Asserted at the wire level in
+>   `api/_lib/providerTest.test.js`, not just as a unit.
+> - **P2-3 (Gemini price doubled on 2027-01-01) — FIXED.** `src/cost.js` now charges
+>   $1.50/$7.50, with a dated guard in `src/cost.test.js`.
+> - **P2-4 (Cerebras "free tiers" copy) — FIXED.** `src/ApiKeys.jsx` now states the $5 /
+>   30-day / payment-method trial, and the dangling "Gemini privacy note above" reference was
+>   replaced with an explicit per-provider data-use disclosure.
+>
+> Independently re-verified against primary sources before acting (OpenRouter provider-routing
+> docs, Google's Gemini deprecation and pricing pages, Cerebras rate-limit docs). Finding 20 in
+> §5 and the §7 P1-1/P2-3/P2-4 entries should be read as *"identified here, fixed in #217"*.
+> Two claims worth correcting for future readers: the report's implication that native audio is
+> unavailable is not right — `gemini-3.8-live` is GA and is Google's named replacement for every
+> retired native-audio ID. The reason not to adopt it is grading, not availability; see
+> `docs/NATIVE_VOICE_DECISION.md`. Everything else here stands.
+
 Independent research, comparison and benchmarking of MockMate's AI architecture against the
 public reference implementation at `github.com/mockmate-app/mockmate` and against published
 research. **No production code was changed. Nothing was pushed. No PR was opened.**
@@ -14,11 +37,14 @@ research. **No production code was changed. Nothing was pushed. No PR was opened
   requirements, all valid, evidence present**; `npm run verify:public-boundary` → passed.
 - Budget: **₹0 / $0. Zero provider calls were made.** Live model arms are declared `not_run` with
   their preconditions; **no benchmark number below is simulated or inferred from a model.**
-- **Status update on this same branch (PR #216):** the four evidence-gated fixes in §7 Phase 0/1 and
-  P2-1 were subsequently implemented (`0daf1fc`, `ab695be`, `701b41e`, `b9ecfe3`) and the pilot now
-  reports **0 checks failing on main**. See §7.4 for what changed and what is still unverified. The
-  rest of this document is the assessment as made against `ff21720` and is deliberately not
-  rewritten to pretend the defects were never there.
+- **Status update:** the four evidence-gated fixes in §7 Phase 0/1 and P2-1 are all implemented, but
+  not all by this branch. **PR #217 landed the privacy and pricing/copy fixes first**
+  (`2b8e2a7`, via `shared/policy/providerPrivacy.js`), and this branch yielded to it rather than
+  competing with it; **PR #221 carries the two that #217 did not touch** — the cache-stable context
+  prefix and the wrapped meeting-mechanics filter. The pilot now reports **0 checks failing on
+  main** and **28/28** skip detection. §7.4 records the attribution, including what a duplicated
+  fix means for the assessment's own conclusions. The rest of this document is the assessment as
+  made against `ff21720` and is deliberately not rewritten to pretend the defects were never there.
 - New artifacts (development evidence only, never imported by runtime code):
   `evals/pilot/{cases.json,run.mjs,armB.js,README.md,pilot.test.mjs}`; generated evidence in the
   git-ignored `evals/pilot/out/`. Guard suite passes: 4/4.
@@ -257,7 +283,7 @@ agent.** Every item is an extension of an existing owner.
 
 ### Phase 0 — correctness of claims and privacy posture (same week, ₹0, no keys needed)
 
-**P0-1 / P1 · OpenRouter free route: pin the data policy.** `IMPROVE EXISTING` — **implemented `0daf1fc`**
+**P0-1 / P1 · OpenRouter free route: pin the data policy.** `IMPROVE EXISTING` — **implemented in #217 (`2b8e2a7`)**, see §7.4
 - File: `api/_lib/core.js` — where the OpenAI-compatible client is built for `baseOf(id) ===
   'https://openrouter.ai/api/v1'` (`resolveProvider:679-683`, request construction in
   `completeJSON:1243` / `streamText:1711`), plus `createTextCompletion:1201`.
@@ -276,7 +302,7 @@ agent.** Every item is an extension of an existing owner.
 - Dependency: none. (An account-wide privacy-setting alternative exists but is per-account and
   unverifiable from the client, so the request parameter is the enforceable one.)
 
-**P0-2 · Fix two stale public claims.** `IMPROVE EXISTING` — **implemented `ab695be`**
+**P0-2 · Fix two stale public claims.** `IMPROVE EXISTING` — **implemented in #217 (`2b8e2a7`)**, see §7.4
 - Files: `src/cost.js:20` (Gemini 3.6/3.8 Flash → `$1.50/$7.50`, keep the intro row commented with
   its expiry), `src/ApiKeys.jsx:598` (Cerebras is a $5/30-day trial, not a standing free tier).
 - Acceptance: pilot check `gemini-price-step` and `cerebras-free-claim` both pass; a unit assertion
@@ -286,7 +312,7 @@ agent.** Every item is an extension of an existing owner.
 
 ### Phase 1 — free-tier throughput and latency, no new spend
 
-**P1-1 · Order the packed context so the stable prefix stays cached.** `IMPROVE EXISTING` — **implemented `701b41e`**
+**P1-1 · Order the packed context so the stable prefix stays cached.** `IMPROVE EXISTING` — **implemented in #221**, see §7.4
 - File: `api/_lib/interview.js:217-226` — in the `hasRag && extra` branch, retrieved documents are
   pushed **before** the résumé fact card and JD block. Retrieval results change per turn, so every
   change invalidates the résumé/JD prefix for OpenAI-style prefix caching and Anthropic breakpoints,
@@ -306,7 +332,7 @@ agent.** Every item is an extension of an existing owner.
 
 ### Phase 2 — close the measured control-plane holes
 
-**P2-1 · `isLogisticalCheck` coverage.** `IMPROVE EXISTING` — **implemented `b9ecfe3`** — anchored patterns miss trailing
+**P2-1 · `isLogisticalCheck` coverage.** `IMPROVE EXISTING` — **implemented in #221**, see §7.4 — anchored patterns miss trailing
 politeness and prefixed apologies. Relax the trailing anchor to allow a short tail
 (`\s*[?.!]?\s*(?:okay|ok|alright|right|there|now)?`) and allow a leading
 `(?:sorry|oops|um|uh)[,\s]+`; keep the "Okay, can you write the code?" case actionable (that
@@ -327,38 +353,38 @@ rows to `evals/models/benchmark.mjs` summaries so any future routing change is f
 (llmrouterbench methodology). Cost $0 offline; live run needs the same `--live` gates already in
 that harness. Effort: ~2 h.
 
-### 7.4 Remediation implemented on this branch (PR #216)
+### 7.4 Remediation: what actually landed, and where
 
-Four commits, each red-first, no new dependency, no new service, no agent, ₹0 spend, zero provider
-calls. Every claim below is backed by a named test that failed before the change.
+All four recommendations were implemented within about twenty minutes of each other — by two
+different branches. That is the most useful validation of this assessment available: two independent
+audits of the same provider layer, against the same primary sources, found the same three defects and
+each wrote a fix. It also means the credit has to be attributed carefully, because the repo cannot
+carry two owners for one decision.
 
-| Commit | Requirement (`EXECUTION_CHECKLIST.md`) | What changed | Failing-before → passing-after evidence |
+| Recommendation | Landed in | What shipped | This branch's relation to it |
 | --- | --- | --- | --- |
-| `0daf1fc` | `PRIV-FREE-ROUTE` | `openRouterDataPolicy` / `withOpenRouterDataPolicy` in `api/_lib/core.js`, applied at all five OpenRouter request sites; transport-detected so `LLM_BASE_URL`/`VISION_BASE_URL` overrides are covered; fail-closed documented | `api/_lib/openRouterPolicy.test.js` 6/7 red → **7/7**; pilot `openrouter-free-route-data-policy` now passes |
-| `ab695be` | `CLAIM-ACCURACY` | `src/cost.js` Gemini 3.6/3.8 Flash → $1.50/$7.50 (2027-01-01 step) + exported table; `src/ApiKeys.jsx` Cerebras line → $5/30-day trial credit | `src/cost.test.js` + `src/ApiKeys.render.test.js` 3 red → **12/12**; pilot `gemini-price-step`, `cerebras-free-claim` pass |
-| `701b41e` | `CTX-CACHE-PREFIX` | `packCandidateContext` emits identity → résumé → JD → retrieved docs in both branches, so per-turn retrieval no longer invalidates the stable head | `api/_lib/interview.test.js` stable-head red (head stopped at retrieval) → green; **Arm A bytes unchanged** (mean 1,213 est tokens, p50 1,206 / p95 1,413) — a cache-hit change, explicitly **not** reported as a cost saving |
-| `b9ecfe3` | `SKIP-COVERAGE` | `classify_v4_logistics_wrapped`: fully anchored chunk composition, so hesitation prefixes and politeness tails no longer defeat the filter | `shared/interviewClassify.test.js` 9 red → **59/59**; pilot skip detection **26/28 → 28/28**, now pinned by a CI floor in `evals/pilot/pilot.test.mjs` |
+| **P0-1 / P1 · OpenRouter data-collection policy** | **#217** (`2b8e2a7`) | `shared/policy/providerPrivacy.js` as the single owner, merging `{data_collection:'deny', zdr:true}` for **gateway families only** in `completeJSON` and `streamText`; direct providers exempt because OpenAI rejects unknown top-level params; wire-level assertions in `api/_lib/providerTest.test.js` | My `0daf1fc` implemented the same fix differently — `deny` only (no `zdr`), transport-detected, applied at five sites including the readiness probe and both vision paths. **Dropped on merge.** #217's shape is the better owner: a pure policy module, an explicit opt-out, and a reasoned gateway-vs-direct split. My extra `openRouterPolicy.test.js` became redundant against their 8 unit + 3 wire cases and was deleted rather than kept as a second opinion. Two residual notes for whoever picks them up: `zdr:true` is the *stricter* filter and I have not verified free-endpoint coverage for it (see §4 — OpenRouter exposes `GET /api/v1/endpoints/zdr` precisely to check this); and a `VISION_BASE_URL` override pointing at the gateway would not carry the preference, which matters only for users who self-configure that. |
+| **P0-2 · stale Gemini price row + Cerebras free-tier copy** | **#217** (`2b8e2a7`) | `src/cost.js` → $1.50/$7.50 with a dated guard in `src/cost.test.js`; `src/ApiKeys.jsx` → $5 / 30-day / payment-method trial **plus** an explicit per-provider data-use disclosure, replacing a "see the Gemini privacy note above" that did not exist | My `ab695be` did the same two lines with a different copy and an extra `PRICING` well-formedness test. **Dropped on merge** — their disclosure text is better than mine, and I would not have added a second free-tier paragraph to the same list. My copy assertion in `src/ApiKeys.render.test.js` was also removed: it pinned *my* wording, which is the wrong kind of test. |
+| **P1-1 · cache-stable context prefix** | **#221** (this branch) | `packCandidateContext` emits identity → résumé → JD → **then** retrieved documents in both branches, so per-turn retrieval stops invalidating the session-stable head (prefix caches, Anthropic breakpoints, Groq's cached-token rate-limit exemption). Priority is still carried by the `CONTEXT_PRECEDENCE` sentence, so no instruction changed | Measured, not assumed: **Arm A bytes identical** (mean 1,213 est tokens, p50 1,206 / p95 1,413), so this is a cache-hit change and **not** a token or cost saving — that claim needs a provider replay. Red-first test: the stable head was previously cut off at the retrieval block. |
+| **P2-1 · `isLogisticalCheck` coverage** | **#221** (this branch) | `classify_v5_wrapped_logistics`, layered on #217's `classify_v4_concept_taxonomy`: the rule consumes an utterance as a bounded sequence (≤ 6) of chunks, each of which must be a connectivity check, a pause request or a bare acknowledgement, so hesitation prefixes and politeness tails no longer defeat it | Pilot skip detection **26/28 → 28/28**, now pinned by a CI floor. The negative cases are the constraint, not the positives: "Okay, can you write the code?", "Can you hear me from the other service?", "Can you hear me explain your caching design?" and "Sorry, one second — actually, explain the tradeoff first." all stay actionable. #217's 77-case classifier regression suite passes unchanged against it. |
 
-Harness correction in the same branch: the pilot's `gemini-price-step` check grepped `src/cost.js` for
-the literal text `gemini-3.6-flash`, which the file cannot contain (the row is a regex literal), so the
-check could never pass even once the price was fixed — it now asserts against the exported `PRICING`
-table behaviorally, and `openrouter-free-route-data-policy` calls the shipped helper instead of
-grepping for the word. Lesson recorded: a source-grep assertion is a smoke test, not a check.
+**Harness corrections that came out of the merge.** Two pilot checks were failing for the wrong
+reason. `gemini-price-step` grepped `src/cost.js` for a literal model string that the file cannot
+contain (the row is a regex literal) — it could never pass even after the price was fixed; both it
+and `openrouter-free-route-data-policy` were rewritten to import the real owner and assert the
+behavior (#217 did this for the policy check, this branch for the pricing check, and the two now
+agree). Recorded lesson, general to this repo's evidence tooling: **a source-grep assertion is a
+smoke test, not a check** — it passes on a comment and fails on a correct refactor.
 
-**Base moved during review.** The assessment and §5 measurements were taken at `ff21720`. While this
-work was under review `main` advanced (#213 partner pilots, **#211 Hinglish**, #218 skill discovery,
-#219 pricing/distribution doc clarification), so the branch was merged forward to `origin/main`
-before the fixes were opened as their own PR. Re-checked against the new base: the `src/cost.js`
-Gemini row and the Cerebras copy were still stale there, the Hinglish capability is no longer a
-source gap (row 21 and P3-4 updated), and the full suite plus `verify:architecture` /
-`verify:duplication` / `verify:execution-ledger` / `smoke:api` / `build` were re-run — results in the
-PR body.
-
-**Still not verified by these commits** (unchanged from §9): provider-side cache-hit ratio and Groq's
-cached-token rate-limit exemption (needs a live replay), whether any OpenRouter free endpoint fails the
-`deny` filter in practice (needs one authorized probe of `GET /api/v1/endpoints/zdr` plus a live
-request), real end-of-turn/voice latency, and any answer-quality comparison against the competitor.
-No live-model or physical-device gate was run, and none of these commits is release evidence.
+**What this changes about the assessment's conclusions.** Nothing about the architecture findings —
+the pilot's routing/gate numbers, the competitor comparison and the research synthesis stand, and the
+capability matrix rows that said "no test asserts this" were right at the time. What it does change is
+the *process* claim in §9: the repo's prior registers were accurate that these defects were unseen,
+but three of them were visible to two independent audits within one day of each other, which says the
+gap was not observation, it was **nobody running the checks that already existed**
+(`evals/models/benchmark.mjs`, `docs/EVALS.md` Gate 0, `scripts/audit-model-lifecycle.mjs`). The
+next phase should spend its effort on running harnesses and on the live/physical gates, not on more
+registers.
 
 ### Phase 3 — experiments that need explicit authorization first
 

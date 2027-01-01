@@ -12,6 +12,7 @@ import { fetchWithTimeout } from './http.js'
 import { cancelResponse } from '../../shared/transport/httpCore.js'
 import { observeStreamTermination } from './streamTermination.js'
 import { getRetryAfterMs, parseRateLimitRemaining, isRateLimit, isQuotaExhausted, isTransient } from '../../shared/llm-errors.js'
+import { applyGatewayProviderPreferences } from '../../shared/policy/providerPrivacy.js'
 import { LIVE_PROVIDER_ATTEMPT_TIMEOUT_MS, LIVE_STREAM_STALL_TIMEOUT_MS, LIVE_SDK_CONNECT_TIMEOUT_MS } from '../../shared/liveTiming.js'
 import {
   MANAGED_VISION_RATE_MESSAGE,
@@ -338,7 +339,6 @@ export async function testProviderConnection(providerId, { optimize = false } = 
         }
         const thinking = claudeThinkingFor(provider)
         if (thinking) params.thinking = thinking
-        Object.assign(params, openRouterDataPolicy(provider))
         const options = { signal: controller.signal }
         const response = await createWithThinkingFallback(llm, params, options)
         assertProbeCompletion(response.choices?.[0]?.finish_reason)
@@ -675,6 +675,16 @@ export function getModelDiscoveryStatus(models) {
 // baseOf() returns the CATALOG key so failover/ban logic keeps working on the provider level.
 const baseOf = id => (id && id.includes('::')) ? id.slice(0, id.indexOf('::')) : id
 
+// Gateways fan a request out to third-party model providers we do not control.
+// OpenRouter's default for the free-model router is data_collection:"allow", so a
+// résumé-bearing request could land on a provider that stores and trains on it.
+// Every gateway request therefore carries a deny/zdr preference unless the
+// caller set one explicitly. Non-gateway providers never see the key.
+const GATEWAY_FAMILIES = new Set(['openrouter'])
+function withGatewayPrivacy(provId, params) {
+  return GATEWAY_FAMILIES.has(baseOf(provId)) ? applyGatewayProviderPreferences(params) : params
+}
+
 // Resolve a chosen provider id to { key, baseURL, model }, with sensible fallback.
 function resolveProvider(id, { strict = false } = {}) {
   if (id === OPENROUTER_FREE_ROUTE) {
@@ -924,44 +934,6 @@ function textProviderCoolingError(primary) {
     retryAfterMs: error.retryAfterMs || null,
   }, 'warn')
   return error
-}
-
-/**
- * OpenRouter routes MockMate traffic whenever a request goes to its compatible endpoint, whether
- * the route came from the catalog (`openrouter`, `openrouter::openrouter/free`) or from a user
- * override such as LLM_BASE_URL / VISION_BASE_URL. Detection is transport-based so an override
- * cannot bypass the policy below.
- */
-function isOpenRouterTransport(prov) {
-  return baseOf(prov?.id) === 'openrouter' || /openrouter\.ai/i.test(String(prov?.baseURL || ''))
-}
-
-/**
- * Every OpenRouter request body pins `provider.data_collection = "deny"`: use only endpoints that
- * do not collect user data. OpenRouter's per-request default is "allow", which keeps endpoints that
- * "store user data non-transiently and may train on it" — and the payloads on this route are résumé
- * text, interview transcripts, job descriptions and captured screen contents
- * (https://openrouter.ai/docs/guides/routing/provider-selection, verified 2027-01-01). The same
- * filter exists as an account-wide privacy setting, but that is per-account and unverifiable from
- * the client, so the request parameter is the enforceable form.
- *
- * Deliberately NOT sent: `zdr: true` (a stricter, endpoint-slug-level filter whose free-tier
- * coverage is unverified — it can empty the candidate list) and `require_parameters: true` (would
- * drop endpoints that ignore a parameter we set for another provider). When no compliant endpoint
- * exists OpenRouter rejects the request; the existing router then treats it as a provider failure,
- * falls back to another configured provider and finally surfaces a typed error. The policy is
- * never relaxed to keep a session alive, and never switched from a free to a paid model.
- *
- * Returns a spreadable fragment so every request-shaping site keeps building params inline.
- */
-export function openRouterDataPolicy(prov) {
-  return isOpenRouterTransport(prov) ? { provider: { data_collection: 'deny' } } : {}
-}
-
-/** Same policy, merged into an already-built params object (keeps any explicit routing block). */
-export function withOpenRouterDataPolicy(params, prov) {
-  if (!isOpenRouterTransport(prov)) return params
-  return { ...params, provider: { ...(params?.provider || {}), data_collection: 'deny' } }
 }
 
 /** Test helper — reset text/vision preference + text bans (vision cooldowns: visionPolicy). */
@@ -1317,7 +1289,7 @@ export async function completeJSON({ messages, maxTokens = 1600, provider, prima
       for (let attempt = 0; ; attempt++) {
         try {
           signal?.throwIfAborted()
-          const params = withOpenRouterDataPolicy({ model, ...completionBudget(prov, maxTokens, thinkingTokenFloor), messages: msgs }, prov)
+          const params = withGatewayPrivacy(provId, { model, ...completionBudget(prov, maxTokens, thinkingTokenFloor), messages: msgs })
           if (useExtras && jsonMode) params.response_format = { type: 'json_object' }
           if (useExtras && claudeThinking) params.thinking = claudeThinking
           if (stagePolicy?.jsonStageLimit && stageStartRemaining - stagePolicy.remaining >= stagePolicy.jsonStageLimit) {
@@ -1517,13 +1489,13 @@ export async function visionComplete({
 
   const callOne = _callProvider || (async (prov) => {
     const llm = clientFor(prov)
-    const params = withOpenRouterDataPolicy({
+    const params = {
       model: prov.model, ...completionBudget(prov, maxTokens),
       messages: [{ role: 'user', content: [
         { type: 'image_url', image_url: { url: dataUrl, detail } },
         { type: 'text', text: prompt },
       ] }],
-    }, prov)
+    }
     markManagedVisionAttempt()
     const resp = await llm.chat.completions.create(params, { ...(signal ? { signal } : {}), timeout: 25000, maxRetries: 0 })
     return resp.choices?.[0]?.message?.content
@@ -1625,10 +1597,10 @@ export async function completeTextQuick({ prompt, maxTokens = 1200, signal, requ
     const t0 = Date.now()
     try {
       const llm = clientFor(prov)
-      const resp = await llm.chat.completions.create(withOpenRouterDataPolicy({
+      const resp = await llm.chat.completions.create({
         model: prov.model, ...completionBudget(prov, maxTokens),
         messages: [{ role: 'user', content: prompt }],
-      }, prov), { ...(signal ? { signal } : {}), timeout: 15000, maxRetries: 0 })
+      }, { ...(signal ? { signal } : {}), timeout: 15000, maxRetries: 0 })
       signal?.throwIfAborted()
       const raw = resp.choices?.[0]?.message?.content
       if (raw) {
@@ -1776,7 +1748,7 @@ export async function streamText({ messages, maxTokens = 700, provider, primaryO
     })
     try { onProviderEvent?.({ type: 'started', attemptId, attemptIndex, provider: provId, model }) } catch {}
     try {
-      const params = withOpenRouterDataPolicy({ model, ...completionBudget(prov, maxTokens, thinkingTokenFloor), messages, stream: true }, prov)
+      const params = withGatewayPrivacy(provId, { model, ...completionBudget(prov, maxTokens, thinkingTokenFloor), messages, stream: true })
       const claudeThinking = claudeThinkingFor(prov)
       if (claudeThinking) params.thinking = claudeThinking
       if (supportsStreamUsage(prov)) params.stream_options = { include_usage: true }

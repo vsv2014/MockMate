@@ -340,6 +340,37 @@ describe('Dec 22 provider retirement and deprecation coverage', () => {
     expect(isCurrentChatModel('gemini', 'gemini-3.8-flash')).toBe(true)
   })
 
+  it('records the native-audio lifecycle chain so a future Live attempt cannot pin a dead ID', () => {
+    // The competitor's headline feature broke because it pinned a native-audio
+    // model that was retired. These entries are the guard against repeating it;
+    // see docs/NATIVE_VOICE_DECISION.md.
+    const retired = MODEL_LIFECYCLE.gemini['gemini-live-2.5-flash-native-audio']
+    expect(retired).toMatchObject({ status: 'retired', suggestedAlternative: 'gemini-3.8-live' })
+    expect(isCurrentChatModel('gemini', 'gemini-live-2.5-flash-native-audio')).toBe(false)
+
+    const preview = MODEL_LIFECYCLE.gemini['gemini-2.5-flash-native-audio-preview-12-2025']
+    expect(preview).toMatchObject({ retirementAt: '2027-03-31', suggestedAlternative: 'gemini-3.8-live' })
+
+    // The GA replacement is the only native-audio ID anyone should build on, and
+    // it is explicitly not wired today.
+    const ga = MODEL_LIFECYCLE.gemini['gemini-3.8-live']
+    expect(ga.status).toBe('supported')
+    expect(ga.note).toMatch(/NOT wired/)
+    for (const id of ['gemini-live-2.5-flash-native-audio', 'gemini-2.5-flash-native-audio-preview-12-2025', 'gemini-3.8-live', 'gemini-3.8-flash-tts']) {
+      expect(MODEL_LIFECYCLE.gemini[id].verifiedAt).toBe('2027-01-01')
+    }
+    // Marking a model 'supported' is a LIFECYCLE statement, not a modality one:
+    // isAutoSelectableModel() only answers "not excluded", so it stays true for
+    // these. What must hold is that neither chat gate admits them, on the
+    // curated path or via provider discovery, or a text request would be routed
+    // to an audio model and fail.
+    for (const id of ['gemini-3.8-live', 'gemini-3.8-flash-tts']) {
+      expect(isCurrentChatModel('gemini', id)).toBe(false)
+      expect(isDiscoveredChatModel('gemini', id, { capabilities: { chat: true }, supportedGenerationMethods: ['generateContent'] })).toBe(false)
+    }
+    expect(isCurrentChatModel('gemini', 'gemini-3.8-flash')).toBe(true)
+  })
+
   it('trims whitespace before applying lifecycle exclusions to configured overrides', () => {
     expect(isExcludedModel('openai', '  GPT-4o ')).toBe(true)
     // A deprecated env override falls back to the managed default instead of routing.
