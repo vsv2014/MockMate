@@ -1,7 +1,7 @@
 // Approximate USD / 1M tokens for a session burn gauge (not an invoice).
 // Provider tiers, regional processing, cached tokens and promotions vary; pricing
 // here is intentionally conservative and MUST NOT be used for billing.
-const PRICING = [
+export const PRICING = [
   // OpenAI: 6.3 Astra undercuts 6 Astra ($8/$40 vs $10/$50); 6.2 Sol carries the
   // same $2/$10 list as 6.1 Sol. Order matters — the specific pattern must win.
   [/gpt-6\.3-astra/i, 8, 40], [/gpt-6-astra/i, 10, 50],
@@ -13,9 +13,10 @@ const PRICING = [
   // Current Claude generation at Anthropic list price (Haiku 5.5: prompts up to 100k tokens).
   [/claude-sonnet-5-[56]/i, 2, 10], [/claude-haiku-5-5/i, 0.1, 0.5],
   [/claude-sonnet-5/i, 3, 15], [/claude-haiku-4-5|haiku/i, 1, 5],
-  // Gemini intro pricing holds through 2026-12-31; 3.6 Flash and 3.8 Flash both
-  // rise to $1.50/$7.50 on 2027-01-01, so they share one row today.
-  [/gemini-3\.(?:6|8)-flash/i, 0.75, 3.75],
+  // Gemini Flash list price from 2027-01-01: gemini-3.8-flash $1.5/$7.5
+  // per 1M tokens (intro $0.75/$3.75 ended 2026-12-31; 3.6 shares the row).
+  // Verified 2027-01-01: https://ai.google.dev/gemini-api/docs/pricing
+  [/gemini-3\.(?:6|8)-flash/i, 1.5, 7.5],
   [/gemini-3\.5-flash-lite/i, 0.3, 2.5],
   [/gemini-4-neon/i, 3, 15], [/gemini-4-carbon/i, 4, 20],
   // Groq Developer-plan published rates, https://console.groq.com/docs/models
