@@ -42,17 +42,36 @@ This proves the route graph, Express 5 wiring, CORS, JWT auth, and plan-limit pl
 The sandbox has **no MongoDB, no provider keys, and Node 22** (backend requires Node ≥24). The genuinely "managed" behaviors are gated behind `process.env.MONGO_URI` + real keys, so they were exercised only at the logic level (unit tests above), not live:
 
 - **Live managed LLM call** (Solo/Live) through server-side keys and per-lane provider aliases (`MOCKMATE_MANAGED_SOLO_PROVIDERS` / `MOCKMATE_MANAGED_LIVE_PROVIDERS`).
-- **Managed STT gateway**: ticket issuance (`POST /api/deepgram-token` → `gateway:true`, no raw key) and single-use WebSocket consumption at `/api/stt-stream`.
+- **Managed STT gateway**: ticket issuance (`POST /api/deepgram-token` → `{ gateway: true, gateway_ticket }`, no raw key) and single-use WebSocket consumption at `/api/stt-stream` (ticket as `mockmate-stt` subprotocol).
 - **Metering settlement** against MongoDB (reserve → provider spend → release/refund) and the 402 quota path under real load.
 - **Stripe billing lifecycle** (checkout → webhook → entitlement → portal → cancellation) — requires `STRIPE_SECRET_KEY` + webhook.
 
 ## How to run the full live E2E on your host
 
 `scripts/verify-managed-e2e.mjs` boots the real backend and drives the whole flow
-(signup → login → `/api/providers` → managed Solo LLM → STT gateway ticket → WebSocket consume → unauth rejection). Steps that need credentials you didn't supply are **SKIPPED**, not failed.
+(signup → login → `/api/providers` → managed Solo LLM → STT gateway ticket → WebSocket consume → unauth rejection), using the **real** contracts:
+
+- Solo: `POST /api/interview` with `{ config, transcript, profile, language }` → asserts a non-empty `turn.say` (matches `src/Solo.jsx`).
+- STT: `POST /api/deepgram-token` → asserts `gateway_ticket` present and **no** raw `access_token` leaked; the ticket is consumed as the second WebSocket subprotocol (`mockmate-stt`, `<ticket>`) against `/api/stt-stream` with the same listen params the client sends.
+- Providers: strictly validates a non-empty configured provider list, resolved `routing.fast`/`routing.strong`, `deepgram: true`, and — when `MOCKMATE_MANAGED_SOLO_PROVIDERS` is pinned — that the managed Solo lane is not `unavailable`.
+
+### Database isolation (important)
+
+The harness creates a real account and spends real quota, so it **never writes to your application database**. It derives a throwaway database `<db>_e2e_<timestamp>` from `MONGO_URI`, points the spawned backend only at that database, shuts the backend down gracefully (`SIGTERM` drain, `SIGKILL` only after the drain window), and drops the e2e database afterwards. Alternatives:
+
+- `MM_E2E_MONGO_URI` — explicit throwaway DB URI (must name an `e2e` database unless `MM_E2E_ALLOW_NON_E2E_DB=1`).
+- `MM_E2E_KEEP_DB=1` — keep the e2e database after the run for inspection.
+
+### Exit codes (a partial run can never look like success)
+
+| Code | Meaning |
+| --- | --- |
+| `0` | every required step passed |
+| `1` | a required step failed |
+| `2` | incomplete — preflight found missing credentials (hosted mode will not boot without them, so there is nothing to "skip" to), or a required step was skipped. `MM_E2E_ALLOW_SKIP=1` downgrades skips to warnings; do not use it for a pre-sell gate. |
 
 ```bash
-# Requires: MongoDB + at least one LLM key + Deepgram (hosted mode mandates these).
+# Required (preflight exits 2 before starting anything if any are missing):
 export MONGO_URI="mongodb+srv://user:pw@cluster.mongodb.net/mockmate"
 export OPENAI_API_KEY=sk-...          # or ANTHROPIC_/GEMINI_/GROQ_/...
 export DEEPGRAM_API_KEY=...
@@ -61,6 +80,7 @@ export DEEPGRAM_API_KEY=...
 # export MOCKMATE_MANAGED_LIVE_PROVIDERS=groq,gemini_flash_lite
 
 node scripts/verify-managed-e2e.mjs
+echo "exit code: $?"   # 0 = pass, 1 = fail, 2 = incomplete
 ```
 
 Required hosted config (see `backend/.env.example` and `docs/DEPLOY_BACKEND.md`):
@@ -82,3 +102,4 @@ Required hosted config (see `backend/.env.example` and `docs/DEPLOY_BACKEND.md`)
 - **Node 24**: backend `engines` requires `>=24 <25`; this sandbox ran on 22 (engine warning only, booted fine, but verify on 24).
 - **Crash reconciliation**: billing reconciliation after a gateway process crash is an open launch gate in `DEPLOY_BACKEND.md` — the bounded live connection does not by itself settle an outstanding reservation. Confirm before claiming exact settlement.
 - **Stripe is stubbed behind env**: no test-mode checkout was exercised here; validate the full billing path on a Staging host before enabling production billing.
+- **Desktop CI (`desktop-ci.yml`) failures pre-date this PR**: the Linux job fails its zero-advisory gate (`npm audit`, 6 moderate advisories in the committed lockfiles) and the Windows job reported a session-storage test timeout. This PR touches no dependencies and no code those jobs exercise (script + docs only), so both failures exist identically on `main` and need their own fix PR (dependency updates / flake investigation) — they are not caused by, and cannot be fixed within, this verification change. Do not read them as Managed-path regressions.

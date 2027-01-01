@@ -2,25 +2,44 @@
 // MockMate — Managed (hosted, paid) AI end-to-end verification harness.
 //
 // What this proves before you sell:
-//   signup -> login -> authenticated /api/providers -> server-side managed LLM
-//   (Solo) -> managed STT gateway ticket issue/consume -> usage metering.
+//   signup -> login -> authenticated /api/providers (managed readiness) ->
+//   managed Solo LLM (`POST /api/interview`) -> managed STT gateway ticket
+//   (`POST /api/deepgram-token`) -> WebSocket ticket consume at
+//   `/api/stt-stream` -> unauthenticated rejection.
 //
-// WHY IT CANNOT RUN IN A SANDBOX WITHOUT INFRA:
-//   The managed path (metering, STT tickets, managed text routing) is gated behind
-//   a real MongoDB (process.env.MONGO_URI) and real provider keys. Run this on a
-//   host that has MongoDB + at least one LLM key + Deepgram, e.g.:
+// SAFETY — TEST DATABASE ISOLATION (read this):
+//   This harness signs up a real account and spends real quota, so it NEVER
+//   uses your application database as-is. It derives a throwaway database
+//   named `<your-db>_e2e_<timestamp>` from MONGO_URI (or uses
+//   MM_E2E_MONGO_URI when set) and drops that e2e database when the run
+//   finishes (set MM_E2E_KEEP_DB=1 to keep it for inspection). Your
+//   production database is never written to by this script.
 //
-//     export MONGO_URI="mongodb+srv://user:pw@cluster.mongodb.net/mockmate"
-//     export OPENAI_API_KEY=sk-...        # or ANTHROPIC_/GEMINI_/GROQ_/...
-//     export DEEPGRAM_API_KEY=...
-//     node scripts/verify-managed-e2e.mjs
+// REQUIRED INFRA — hosted mode refuses to boot without all of these
+// (backend/src/hostedConfig.js), so they are preflight-checked here and the
+// harness exits 2 immediately if any are missing instead of pretending to
+// "skip" that part of the run:
 //
-// It spawns the real Express backend (backend/server.js) as a child process,
-// exercises the full flow over HTTP/WS, and exits non-zero on any hard failure.
-// Steps that need credentials you did not supply are SKIPPED, not failed.
+//   export MONGO_URI="mongodb+srv://user:pw@cluster.mongodb.net/mockmate"
+//     # (or MM_E2E_MONGO_URI pointing at a dedicated throwaway database)
+//   export OPENAI_API_KEY=sk-...        # or ANTHROPIC_/GEMINI_/GROQ_/...
+//   export DEEPGRAM_API_KEY=...
+//   node scripts/verify-managed-e2e.mjs
+//
+// Optional: MOCKMATE_MANAGED_SOLO_PROVIDERS / MOCKMATE_MANAGED_LIVE_PROVIDERS
+// to pin managed text lanes (validated against /api/providers when set).
+//
+// EXIT CODES (so CI / release gates cannot misread a partial run as success):
+//   0  every required step passed
+//   1  a required step failed
+//   2  incomplete: preflight missing credentials, or a required step was
+//      skipped. Set MM_E2E_ALLOW_SKIP=1 to only warn on skips (not
+//      recommended for a pre-sell gate).
 
 import { spawn } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
 import process from 'node:process'
 // Node 22+ exposes a global WebSocket client (no extra dependency needed).
 const WebSocket = globalThis.WebSocket
@@ -28,6 +47,7 @@ const WebSocket = globalThis.WebSocket
 const PORT = Number(process.env.MM_E2E_PORT || 4123)
 const BASE = `http://127.0.0.1:${PORT}`
 const ORIGIN = `http://localhost:${PORT}`
+const ALLOW_SKIP = process.env.MM_E2E_ALLOW_SKIP === '1'
 
 let passed = 0
 let failed = 0
@@ -35,9 +55,74 @@ let skipped = 0
 const log = (...a) => console.log(...a)
 function ok(name) { passed++; log(`  PASS  ${name}`) }
 function bad(name, detail) { failed++; log(`  FAIL  ${name}${detail ? ` — ${detail}` : ''}`) }
-function skip(name, why) { skipped++; log(`  SKIP  ${name} — ${why}`) }
+function skip(name, why) { skipped++; log(`  SKIP  ${name} — ${why}${ALLOW_SKIP ? '' : ' (counts as incomplete: exit 2)'}`) }
+function finish(code) {
+  log(`\n=== Managed E2E result: ${passed} passed, ${failed} failed, ${skipped} skipped ===`)
+  if (code === 1) log('=== RESULT: FAIL ===\n')
+  else if (code === 2) log('=== RESULT: INCOMPLETE ===\n')
+  else log('=== RESULT: PASS ===\n')
+  process.exit(code)
+}
 
-async function waitForHealth(timeoutMs = 30000) {
+// ---------------------------------------------------------------------------
+// MongoDB isolation: derive (or validate) a throwaway e2e database.
+// ---------------------------------------------------------------------------
+const runId = String(Date.now())
+function e2eMongoUri() {
+  const explicit = String(process.env.MM_E2E_MONGO_URI || '').trim()
+  if (explicit) {
+    const u = new URL(explicit)
+    const db = u.pathname.replace(/^\//, '')
+    if (!db) return { error: 'MM_E2E_MONGO_URI must name a throwaway database, e.g. mongodb://host:27017/mockmate_e2e' }
+    if (!/e2e/i.test(db) && process.env.MM_E2E_ALLOW_NON_E2E_DB !== '1')
+      return { error: `MM_E2E_MONGO_URI database "${db}" does not look like a throwaway e2e database. Refusing to run against it (set MM_E2E_ALLOW_NON_E2E_DB=1 only if it truly is disposable).` }
+    return { uri: explicit, dbName: db }
+  }
+  const raw = String(process.env.MONGO_URI || '').trim()
+  if (!raw) return { error: 'MONGO_URI (cluster URI) or MM_E2E_MONGO_URI (throwaway DB URI) is required.' }
+  const u = new URL(raw)
+  const baseDb = (u.pathname.replace(/^\//, '') || 'mockmate').replace(/[^A-Za-z0-9_-]/g, '') || 'mockmate'
+  u.pathname = `/${baseDb}_e2e_${runId}`
+  return { uri: u.toString(), dbName: u.pathname.slice(1) }
+}
+
+async function dropE2eDatabase(uri, dbName) {
+  if (process.env.MM_E2E_KEEP_DB === '1') { log(`  NOTE  keeping e2e database ${dbName} (MM_E2E_KEEP_DB=1)`); return }
+  if (!/e2e/i.test(dbName)) { log(`  WARN  refusing to drop database ${dbName} (name has no e2e marker)`); return }
+  try {
+    const require = createRequire(new URL('../backend/package.json', import.meta.url))
+    const { MongoClient } = require('mongodb')
+    const client = new MongoClient(uri)
+    await client.connect()
+    await client.db(dbName).dropDatabase()
+    await client.close()
+    log(`  PASS  dropped throwaway e2e database ${dbName}`)
+  } catch (e) {
+    // Cleanup is best-effort: the database is isolated by name, so a failed
+    // drop leaves droppable garbage, never production data untouched.
+    log(`  WARN  could not drop e2e database ${dbName} (${e.message}) — drop it manually`)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Backend lifecycle: SIGTERM first so usage settlement/draining can run;
+// SIGKILL only as a last resort after the drain window.
+// ---------------------------------------------------------------------------
+async function stopServer(server, onExit, drainMs = 15000) {
+  if (server.exitCode !== null || server.signalCode) return
+  server.kill('SIGTERM')
+  const drained = await Promise.race([
+    onExit.then(() => true),
+    sleep(drainMs).then(() => false),
+  ])
+  if (!drained) {
+    log('  WARN  backend did not drain within the window — sending SIGKILL')
+    server.kill('SIGKILL')
+    await onExit.catch(() => {})
+  }
+}
+
+async function waitForHealth(timeoutMs = 60000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     try {
@@ -62,17 +147,61 @@ async function api(method, path, { token, body, headers = {} } = {}) {
   return { status: res.status, json, text }
 }
 
-async function main() {
-  const mongoUri = process.env.MONGO_URI
-  const llmKey = process.env.OPENAI_API_KEY || process.env.ANTHROPIC_API_KEY ||
-    process.env.GEMINI_API_KEY || process.env.GROQ_API_KEY || process.env.CEREBRAS_API_KEY ||
-    process.env.OPENROUTER_API_KEY || process.env.LLM_API_KEY
-  const deepgramKey = process.env.DEEPGRAM_API_KEY
-  const jwtSecret = process.env.JWT_SECRET || 'e2e-' + 'x'.repeat(40)
+// Managed STT consume: ticket travels as the second subprotocol
+// (`mockmate-stt`, <ticket>) — a query-param ticket is rejected by the gateway.
+// The gateway 101-accepts before dialing Deepgram, so "no immediate
+// close/error after open" is the sustained-connection check available here.
+function consumeGatewayTicket(ticket) {
+  const qs = 'model=nova-3&encoding=linear16&sample_rate=16000&channels=1'
+    + '&interim_results=true&smart_format=true&punctuate=true&language=en-US'
+  return new Promise(resolve => {
+    let settled = false
+    let opened = false
+    const finish = v => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      try { ws.close() } catch {}
+      resolve(v)
+    }
+    const timer = setTimeout(() => finish({ ok: false, why: 'timed out waiting for gateway accept' }), 8000)
+    let ws
+    try {
+      ws = new WebSocket(`ws://127.0.0.1:${PORT}/api/stt-stream?${qs}`, ['mockmate-stt', ticket])
+    } catch (e) {
+      finish({ ok: false, why: `WebSocket constructor: ${e.message}` })
+      return
+    }
+    ws.addEventListener('open', () => {
+      opened = true
+      setTimeout(() => finish({ ok: true }), 1500)
+    })
+    ws.addEventListener('error', () => finish({ ok: false, why: opened ? 'error after open (upstream likely unreachable)' : 'handshake error (ticket rejected?)' }))
+    ws.addEventListener('close', ev => {
+      if (!settled) finish({ ok: false, why: `closed before sustained accept (code ${ev.code})` })
+    })
+  })
+}
 
-  if (!mongoUri) { log('FATAL: MONGO_URI is required for managed mode.'); process.exit(2) }
-  if (!llmKey) log('NOTE: No LLM key supplied — the managed-LLM step will be SKIPPED (wiring still verified).')
-  if (!deepgramKey) log('NOTE: No DEEPGRAM_API_KEY supplied — the managed-STT step will be SKIPPED.')
+async function main() {
+  // --- Preflight: hosted mode will not boot without these; fail fast. ---
+  const llmKeyName = ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GROQ_API_KEY',
+    'CEREBRAS_API_KEY', 'OPENROUTER_API_KEY', 'LLM_API_KEY']
+    .find(k => String(process.env[k] || '').trim())
+  const missing = []
+  const mongo = e2eMongoUri()
+  if (mongo.error) missing.push(mongo.error)
+  if (!llmKeyName) missing.push('no LLM provider key exported (need one of OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY / GROQ_API_KEY / CEREBRAS_API_KEY / OPENROUTER_API_KEY / LLM_API_KEY)')
+  if (!String(process.env.DEEPGRAM_API_KEY || '').trim()) missing.push('DEEPGRAM_API_KEY is required (hosted mode mandates it)')
+
+  log(`\n=== MockMate Managed E2E (${BASE}) ===`)
+  if (!missing.length) log(`Mongo isolation: using throwaway database "${mongo.dbName}" (production database untouched)`)
+  if (missing.length) {
+    log('\nPREFLIGHT INCOMPLETE — hosted Managed mode requires:')
+    for (const m of missing) log(`  - ${m}`)
+    log('\nNothing was started and no database was touched.')
+    finish(2)
+  }
 
   const env = {
     ...process.env,
@@ -80,35 +209,36 @@ async function main() {
     PORT: String(PORT),
     MOCKMATE_HOSTED: '1',
     MOCKMATE_MANAGED: '1',
-    MONGO_URI: mongoUri,
-    JWT_SECRET: jwtSecret,
+    MONGO_URI: mongo.uri,
+    JWT_SECRET: String(process.env.JWT_SECRET || '').trim().length >= 32
+      ? process.env.JWT_SECRET : 'e2e-' + 'x'.repeat(40),
     CORS_ORIGIN: ORIGIN,
     // Email verification off so signup returns a token directly (simplest E2E).
     REQUIRE_EMAIL_VERIFICATION: '',
   }
-  // Pass through any provider keys the caller exported.
-  for (const k of ['OPENAI_API_KEY','ANTHROPIC_API_KEY','GEMINI_API_KEY','GROQ_API_KEY','CEREBRAS_API_KEY','OPENROUTER_API_KEY','LLM_API_KEY','LLM_BASE_URL','LLM_MODEL','DEEPGRAM_API_KEY','TAVILY_API_KEY'])
-    if (process.env[k]) env[k] = process.env[k]
 
-  log(`\n=== MockMate Managed E2E (${BASE}) ===\n`)
-
-  const server = spawn('node', ['server.js'], { cwd: new URL('../backend/', import.meta.url).pathname, env, stdio: ['ignore','pipe','pipe'] })
+  const server = spawn('node', ['server.js'], {
+    cwd: fileURLToPath(new URL('../backend/', import.meta.url)),
+    env, stdio: ['ignore', 'pipe', 'pipe'],
+  })
   let serverLog = ''
   server.stdout.on('data', d => { serverLog += d })
   server.stderr.on('data', d => { serverLog += d })
-  const onExit = new Promise(res => server.on('exit', res))
+  const onExit = new Promise(res => server.on('exit', () => res()))
 
   const healthy = await waitForHealth()
   if (!healthy) {
     log(serverLog)
-    bad('backend boots and reports /health ok', 'timed out waiting for /health')
-    server.kill('SIGKILL'); await onExit; process.exit(1)
+    bad('backend boots and reports /health ok', 'timed out waiting for /health (see server log above)')
+    await stopServer(server, onExit)
+    await dropE2eDatabase(mongo.uri, mongo.dbName)
+    finish(1)
   }
   ok('backend boots and reports /health ok')
 
   try {
-    // 1) Signup
-    const email = `e2e-${Date.now()}@example.com`
+    // 1) Signup (into the throwaway e2e database only)
+    const email = `e2e-${runId}@example.com`
     const pw = 'password123'
     const signup = await api('POST', '/auth/signup', { body: { email, password: pw, name: 'E2E' } })
     if (signup.status !== 201 || !signup.json?.token) { bad('signup returns token', `status ${signup.status} ${signup.text}`); throw new Error('signup') }
@@ -125,55 +255,64 @@ async function main() {
     if (me.status !== 200 || me.json?.plan !== 'free') { bad('/auth/me returns free plan', `status ${me.status} ${me.text}`); throw new Error('me') }
     ok('/auth/me returns plan=free with usage counters')
 
-    // 4) Authenticated /api/providers reports managed readiness
+    // 4) Authenticated /api/providers proves managed readiness — strictly:
+    //    configured providers exist, routing lanes resolve, Deepgram is on,
+    //    and pinned managed lanes (when env-configured) are not unavailable.
     const prov = await api('GET', '/api/providers', { token })
-    if (prov.status !== 200) { bad('GET /api/providers (auth)', `status ${prov.status} ${prov.text}`); throw new Error('providers') }
-    const hasManaged = Array.isArray(prov.json?.providers) && prov.json.providers.length >= 0
-    if (!hasManaged) { bad('/api/providers shape', prov.text); throw new Error('providers shape') }
-    ok('GET /api/providers returns providers + routing' + (prov.json?.managedTextRouting ? ' + managedTextRouting' : ''))
-    if (llmKey && !prov.json?.routing?.strong) skip('managed routing reports a strong model', 'none discovered yet — see providers response')
-    else if (llmKey) ok('managed routing reports a strong model: ' + JSON.stringify(prov.json.routing?.strong))
-
-    // 5) Managed LLM (Solo) — only if a key is present
-    if (llmKey) {
-      const solo = await api('POST', '/api/interview', { token, body: {
-        role: 'Software Engineer', resume: 'Experienced backend engineer.', jobDescription: 'Build APIs.',
-        conversationHistory: [], question: 'Explain idempotency.', profile: {},
-      } })
-      if (solo.status === 200 && (solo.json?.answer || solo.json?.text || solo.json?.reply)) ok('managed Solo LLM call returns an answer')
-      else if (solo.status === 402) skip('managed Solo LLM', 'plan limit reached (metering works!)')
-      else bad('managed Solo LLM call', `status ${solo.status} ${solo.text?.slice(0, 200)}`)
+    if (prov.status !== 200 || !prov.json) { bad('GET /api/providers (auth)', `status ${prov.status} ${prov.text}`); throw new Error('providers') }
+    const p = prov.json
+    if (!Array.isArray(p.providers) || !p.providers.length)
+      bad('providers list is non-empty (a server key is configured)', JSON.stringify(p.providers))
+    else ok(`providers list non-empty (${p.providers.length} configured)`)
+    const anyConfigured = Array.isArray(p.allProviders) && p.allProviders.some(x => x.configured === true)
+    if (!Array.isArray(p.allProviders) || !p.allProviders.length || !anyConfigured)
+      bad('allProviders reports at least one configured provider', JSON.stringify(p.allProviders?.slice(0, 3)))
+    else ok('allProviders reports a configured server-side provider')
+    if (!p.routing?.fast?.id || !p.routing?.fast?.model || !p.routing?.strong?.id || !p.routing?.strong?.model)
+      bad('automatic routing resolves fast + strong models', JSON.stringify(p.routing))
+    else ok(`routing resolves fast=${p.routing.fast.id}/${p.routing.fast.model} strong=${p.routing.strong.id}/${p.routing.strong.model}`)
+    if (p.deepgram !== true) bad('deepgramConfigured is true', `deepgram=${p.deepgram}`)
+    else ok('deepgramConfigured is true (no raw key is ever sent to the client)')
+    const soloAliases = String(process.env.MOCKMATE_MANAGED_SOLO_PROVIDERS || '').trim()
+    if (soloAliases) {
+      const solo = p.managedTextRouting?.solo
+      if (solo === 'unavailable') bad('pinned managed Solo lane is available', `managedTextRouting=${JSON.stringify(p.managedTextRouting)}`)
+      else if (solo === 'configured' || solo === 'cooling') ok(`pinned managed Solo lane state: ${solo}`)
+      else bad('managedTextRouting.solo present when solo aliases are pinned', JSON.stringify(p.managedTextRouting))
     } else {
-      skip('managed Solo LLM call', 'no LLM key exported')
+      log('  NOTE  MOCKMATE_MANAGED_SOLO_PROVIDERS unset — plan-strategy routing applies (no pin to validate)')
     }
 
-    // 6) Managed STT gateway ticket (hosted + Mongo => gateway:true, no raw key)
-    if (deepgramKey) {
-      const ticket = await api('POST', '/api/deepgram-token', { token })
-      if (ticket.status === 200 && ticket.json?.gateway === true && ticket.json?.ticket) {
-        ok('POST /api/deepgram-token returns a managed gateway ticket (no raw Deepgram key)')
-        // 7) Consume the ticket over the managed WS gateway (exercises single-use consume)
-        const wsUrl = `ws://127.0.0.1:${PORT}/api/stt-stream?ticket=${encodeURIComponent(ticket.json.ticket)}`
-        const consumed = await new Promise(resolve => {
-          try {
-            const ws = new WebSocket(wsUrl, { headers: { Origin: ORIGIN } })
-            let settled = false
-            const done = v => { if (!settled) { settled = true; try { ws.close() } catch {} resolve(v) } }
-            ws.on('open', () => done(true))
-            ws.on('error', () => done(false))
-            ws.on('unexpected-response', () => done(false))
-            setTimeout(() => done(false), 5000)
-          } catch { resolve(false) }
-        })
-        if (consumed) ok('managed STT WebSocket accepts the gateway ticket (single-use consume path)')
-        else skip('managed STT WebSocket consume', 'Deepgram upstream unreachable in this environment — ticket issuance already verified')
-      } else if (ticket.status === 402) {
-        skip('managed STT gateway', 'STT quota exhausted (metering works!)')
-      } else {
-        bad('POST /api/deepgram-token', `status ${ticket.status} ${ticket.text?.slice(0, 200)}`)
-      }
+    // 5) Managed Solo LLM — real contract (src/Solo.jsx + api/interview.js):
+    //    POST { config, transcript, profile, language } -> { turn: { say, ... } }
+    const solo = await api('POST', '/api/interview', { token, body: {
+      config: { domainLabel: 'Software Engineer', roundLabel: 'Technical interview' },
+      transcript: [],
+      profile: {
+        targetRole: 'Software Engineer',
+        resume: 'Experienced backend engineer who built payment APIs and led incident reviews.',
+        jobDescription: 'Build reliable APIs and own them in production.',
+      },
+      language: 'English',
+    } })
+    const say = solo.json?.turn?.say
+    if (solo.status === 200 && typeof say === 'string' && say.trim())
+      ok(`managed Solo interview turn returns turn.say (${say.trim().length} chars)`)
+    else bad('managed Solo interview turn', `status ${solo.status} ${solo.text?.slice(0, 300)}`)
+
+    // 6) Managed STT gateway ticket — field is `gateway_ticket`, and no raw
+    //    Deepgram credential (access_token) may leak to the client.
+    const ticketRes = await api('POST', '/api/deepgram-token', { token })
+    if (ticketRes.status === 200 && ticketRes.json?.gateway === true && ticketRes.json?.gateway_ticket) {
+      if (ticketRes.json.access_token || ticketRes.json.token)
+        bad('no raw Deepgram credential leaks in gateway response', 'access_token/token present alongside gateway ticket')
+      else ok('POST /api/deepgram-token returns gateway_ticket (no raw Deepgram key)')
+      // 7) Consume it over the managed WebSocket (single-use ticket).
+      const consumed = await consumeGatewayTicket(ticketRes.json.gateway_ticket)
+      if (consumed.ok) ok('managed STT WebSocket accepts the gateway ticket (subprotocol auth, sustained open)')
+      else bad('managed STT WebSocket consume', consumed.why)
     } else {
-      skip('managed STT gateway ticket', 'no DEEPGRAM_API_KEY exported')
+      bad('POST /api/deepgram-token returns a gateway ticket', `status ${ticketRes.status} ${ticketRes.text?.slice(0, 300)}`)
     }
 
     // 8) Unauthenticated managed call is rejected (auth gate)
@@ -181,15 +320,15 @@ async function main() {
     if (anon.status === 401) ok('unauthenticated managed call is rejected with 401')
     else bad('unauthenticated managed call rejected', `status ${anon.status}`)
   } catch (e) {
-    if (e.message !== 'signup' && e.message !== 'login' && e.message !== 'me' && e.message !== 'providers' && e.message !== 'providers shape')
-      bad('scenario threw', e.message)
+    if (!['signup', 'login', 'me', 'providers'].includes(e.message)) bad('scenario threw', e.message)
   } finally {
-    server.kill('SIGKILL')
-    await onExit.catch(() => {})
+    await stopServer(server, onExit)
+    await dropE2eDatabase(mongo.uri, mongo.dbName)
   }
 
-  log(`\n=== Managed E2E result: ${passed} passed, ${failed} failed, ${skipped} skipped ===\n`)
-  process.exit(failed ? 1 : 0)
+  if (failed) finish(1)
+  else if (skipped && !ALLOW_SKIP) finish(2)
+  else finish(0)
 }
 
 main().catch(e => { console.error(e); process.exit(1) })
