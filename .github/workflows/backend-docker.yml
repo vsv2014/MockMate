@@ -39,22 +39,28 @@ jobs:
         run: docker build -f Dockerfile.backend -t mockmate-backend:ci .
       - name: Smoke-boot and probe health/readiness
         run: |
-          docker run -d --name mockmate-backend-smoke \
-            -e HOST=127.0.0.1 -e PORT=4000 \
-            -p 14000:4000 mockmate-backend:ci
+          # --network host + loopback bind: the server refuses non-local binds
+          # without Mongo (by design), and a loopback-bound container is not
+          # reachable through -p publishing. Host networking sidesteps both.
+          docker run -d --name mockmate-backend-smoke --network host \
+            -e HOST=127.0.0.1 -e PORT=4000 mockmate-backend:ci
           healthy=""
           for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:14000/health >/dev/null 2>&1; then
+            if curl -fsS http://127.0.0.1:4000/health >/dev/null 2>&1; then
               healthy=1
               break
             fi
             sleep 2
           done
           if [ -n "$healthy" ]; then
-            curl -fsS http://127.0.0.1:14000/ready >/dev/null
+            curl -fsS http://127.0.0.1:4000/ready >/dev/null
             echo "readiness endpoint ok"
           fi
           docker logs mockmate-backend-smoke || true
+          if [ -z "$healthy" ]; then
+            docker logs mockmate-backend-smoke 2>&1 | grep -iE "error|throw|refusing|failed|exception" | head -5 | while IFS= read -r line; do echo "::error::container log: $line"; done || true
+            echo "::error::backend smoke: /health never reported ok (see container logs above)"
+          fi
           docker rm -f mockmate-backend-smoke >/dev/null 2>&1 || true
           test -n "$healthy"
           echo "backend image booted and reported healthy"
