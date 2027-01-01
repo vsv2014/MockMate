@@ -162,6 +162,7 @@
     <div class="footer">MockMate · your account works in the app and on the web · <a href="landing.html" style="color:var(--purple)">Official website</a></div>
   </div>
 
+  <script src="/assets/mockmate-web-auth-config.js"></script>
   <script src="auth-web.js"></script>
   <script>
   (function () {
@@ -202,7 +203,7 @@
 
     MMAuth.api('/auth/me', { auth: true })
       .then(render)
-      .catch(function () { /* 401 → handler redirects; network → leave placeholders, keep page usable */ });
+      .catch(function (error) { if (error.status !== 401) { $('hero-greet').textContent = 'Account information unavailable'; $('plan-hint').textContent = MMAuth.errorMessage(error, 'Try again in a moment.'); } });
   })();
   </script>
 </body>

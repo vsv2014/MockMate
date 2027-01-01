@@ -22,9 +22,7 @@ describe('fetchCompanyBoard', () => {
   it('normalizes Greenhouse postings', async () => {
     const fetchImpl = async url => {
       expect(url).toContain('boards-api.greenhouse.io/v1/boards/zoom/jobs')
-      return {
-        ok: true,
-        json: async () => ({
+      return Response.json({
           name: 'Zoom',
           jobs: [{
             id: 4711, title: 'Senior QA Engineer', updated_at: '2026-09-01T00:00:00Z',
@@ -32,8 +30,7 @@ describe('fetchCompanyBoard', () => {
             absolute_url: 'https://boards.greenhouse.io/zoom/jobs/4711',
             content: '<p>Own <b>quality</b> for video pipelines.</p>',
           }],
-        }),
-      }
+        })
     }
     const jobs = await fetchCompanyBoard('https://boards.greenhouse.io/zoom', fetchImpl)
     expect(jobs).toHaveLength(1)
@@ -48,15 +45,12 @@ describe('fetchCompanyBoard', () => {
   it('normalizes Lever postings', async () => {
     const fetchImpl = async url => {
       expect(url).toContain('api.lever.co/v0/postings/notion')
-      return {
-        ok: true,
-        json: async () => ([{
+      return Response.json([{
           id: 'x1', text: 'Product Engineer', createdAt: 1756684800000,
           hostedUrl: 'https://jobs.lever.co/notion/x1',
           categories: { location: 'Bengaluru', workplace: 'Hybrid', employment: 'Full-time', team: 'Product' },
           description: '<p>Ship <i>collaborative</i> editors.</p>',
-        }]),
-      }
+        }])
     }
     const jobs = await fetchCompanyBoard('https://jobs.lever.co/notion', fetchImpl)
     expect(jobs).toHaveLength(1)

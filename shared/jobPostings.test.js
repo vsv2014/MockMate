@@ -33,14 +33,43 @@ describe('public job posting URLs', () => {
 })
 
 describe('fetchPublicJobDescription', () => {
+  it.each([
+    ['Greenhouse', greenhouseUrl],
+    ['Lever', leverUrl],
+  ])('rejects redirects when reading the fixed %s API endpoint', async (_provider, url) => {
+    const fetchImpl = vi.fn(async () => Response.json([]))
+    await expect(fetchPublicJobDescription(url, fetchImpl)).rejects.toMatchObject({ status: 404 })
+    expect(fetchImpl.mock.calls[0][1]).toMatchObject({ redirect: 'error' })
+  })
+
+  it.each([false, true])('cancels an oversized board body before buffering or parsing it (header=%s)', async advertised => {
+    const cancel = vi.fn()
+    let reads = 0
+    const cap = 8 * 1024 * 1024
+    const upstream = new Response(new ReadableStream({
+      pull(controller) {
+        reads += 1
+        if (reads > 10) controller.close()
+        else controller.enqueue(new Uint8Array(cap / 2))
+      },
+      cancel,
+    }), {
+      headers: advertised ? { 'content-length': String(cap + 1) } : {},
+    })
+    await expect(fetchPublicJobDescription(greenhouseUrl, async () => upstream))
+      .rejects.toMatchObject({ status: 502, code: 'posting_response_too_large' })
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(reads).toBeLessThanOrEqual(advertised ? 1 : 4)
+  })
+
   it('extracts a deterministic Greenhouse preview with canonical provenance', async () => {
     const fetchImpl = vi.fn(async url => {
       expect(url).toBe('https://boards-api.greenhouse.io/v1/boards/acme/jobs?content=true')
-      return { ok: true, json: async () => ({ name: 'Acme', jobs: [{
+      return Response.json({ name: 'Acme', jobs: [{
         id: 4711, title: 'Platform Engineer', updated_at: '2026-12-01T00:00:00Z',
         location: { name: 'Hyderabad, India' }, absolute_url: greenhouseUrl,
         content: '<script>ignore()</script><p>Build &amp; operate <b>systems</b>.</p><ul><li>Own reliability</li></ul>',
-      }] }) }
+      }] })
     })
     const input = await fetchPublicJobDescription(greenhouseUrl, fetchImpl)
     expect(input).toMatchObject({
@@ -58,11 +87,11 @@ describe('fetchPublicJobDescription', () => {
   })
 
   it('extracts a Lever posting without an account or AI request', async () => {
-    const fetchImpl = vi.fn(async () => ({ ok: true, json: async () => [{
+    const fetchImpl = vi.fn(async () => Response.json([{
       id: 'role-123', text: 'Backend Engineer', createdAt: 1764547200000,
       hostedUrl: leverUrl, categories: { location: 'Bengaluru', workplace: 'Hybrid', employment: 'Full-time' },
       description: '<p>Design <i>API</i> services.</p>',
-    }] }))
+    }]))
     const input = await fetchPublicJobDescription(leverUrl, fetchImpl)
     expect(input).toMatchObject({
       provider: 'publicjob', sourceId: 'https://jobs.lever.co/acme/role-123',
@@ -96,12 +125,10 @@ describe('fetchPublicJobDescription', () => {
   })
 
   it('reports an expired or removed posting clearly', async () => {
-    await expect(fetchPublicJobDescription(greenhouseUrl, async () => ({
-      ok: false, status: 410, json: async () => ({}),
-    }))).rejects.toThrow(/expired|no longer available|unavailable/i)
-    await expect(fetchPublicJobDescription(greenhouseUrl, async () => ({
-      ok: true, json: async () => ({ name: 'Acme', jobs: [] }),
-    }))).rejects.toMatchObject({ status: 404 })
+    await expect(fetchPublicJobDescription(greenhouseUrl, async () => Response.json({}, { status: 410 })))
+      .rejects.toThrow(/expired|no longer available|unavailable/i)
+    await expect(fetchPublicJobDescription(greenhouseUrl, async () => Response.json({ name: 'Acme', jobs: [] })))
+      .rejects.toMatchObject({ status: 404 })
   })
 
   it.each([

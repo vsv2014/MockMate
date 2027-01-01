@@ -30,6 +30,7 @@
     </div>
     <div id="done-view" class="center-state" style="display:none"><div class="icon" id="done-icon"></div><h1 id="done-title"></h1><p class="sub" id="done-sub" style="margin-bottom:6px"></p><div class="foot" id="done-foot"></div></div>
   </div>
+  <script src="/assets/mockmate-web-auth-config.js"></script>
   <script src="auth-web.js"></script>
   <script>
   (function () {
@@ -47,6 +48,7 @@
       $('done-icon').innerHTML = ok ? '✓' : '!'; $('done-title').textContent = title; $('done-sub').textContent = sub; $('done-foot').innerHTML = footHTML || '';
     }
     if (!token) { showDone(false, 'Invalid reset link', 'This link is missing its token. Request a new one from the sign-in screen.', '<a href="landing.html">← Back to MockMate</a>'); return; }
+    if (!MMAuth.available) { showDone(false, 'Account service unavailable', MMAuth.unavailableMessage, '<a href="landing.html">Back to MockMate →</a>'); return; }
 
     $('submit').addEventListener('click', async function () {
       var pw = $('pw').value, pw2 = $('pw2').value; $('err').textContent = '';
@@ -61,7 +63,7 @@
         // signed the desktop app in; require an explicit sign-in on the intended surface.
         showDone(true, 'Password updated', 'Return to MockMate and sign in with your new password.', '<a href="landing.html">Back to MockMate →</a>');
       } catch (e) {
-        $('err').textContent = e.network ? 'Can’t reach the server. Try again in a moment.' : (e.message || 'Could not reset your password.');
+        $('err').textContent = MMAuth.errorMessage(e, 'Could not reset your password.');
         btn.disabled = false; btn.textContent = 'Reset password';
       }
     });

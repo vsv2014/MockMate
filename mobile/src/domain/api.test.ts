@@ -51,6 +51,49 @@ describe('mobile response-lifetime deadlines', () => {
 })
 
 describe('mobile authentication generations', () => {
+  it('does not save a credential for a verification-required signup', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({
+      verificationRequired: true, user: { id: 'account-a', name: 'A', email: 'a@test.invalid' },
+    }, { status: 201 }))
+    const { api } = await import('../api')
+    await expect(api.signup('A', 'a@test.invalid', 'synthetic-password')).resolves.toMatchObject({
+      verificationRequired: true,
+      user: { id: 'account-a' },
+    })
+    expect(secure.setItemAsync).not.toHaveBeenCalled()
+    expect(await api.hasToken()).toBe(false)
+  })
+
+  it.each(['login', 'signup'] as const)('does not publish a %s credential after the form loses ownership', async action => {
+    const started = Promise.withResolvers<void>()
+    const reply = Promise.withResolvers<Response>()
+    let active = true
+    fetchMock.mockImplementationOnce(() => { started.resolve(); return reply.promise })
+    const { api } = await import('../api')
+    const options = { canCommit: () => active }
+    const pending = action === 'signup'
+      ? api.signup('A', 'a@test.invalid', 'synthetic-password', options)
+      : api.login('a@test.invalid', 'synthetic-password', options)
+    await started.promise
+    active = false
+    reply.resolve(Response.json({ token: 'token-a', user: { id: 'account-a', name: 'A', email: 'a@test.invalid' } }))
+    await expect(pending).rejects.toThrow('previous session')
+    expect(secure.setItemAsync).not.toHaveBeenCalled()
+    expect(await api.hasToken()).toBe(false)
+  })
+
+  it('requests verification recovery without attaching or changing a credential', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ ok: true }))
+    const { api } = await import('../api')
+    await expect(api.resendVerification('a@test.invalid')).resolves.toEqual({ ok: true })
+    expect(fetchMock).toHaveBeenCalledOnce()
+    const [url, options] = fetchMock.mock.calls[0]!
+    expect(url).toBe('https://api.mockmate.test/auth/resend-verification')
+    expect(JSON.parse(options.body)).toEqual({ email: 'a@test.invalid' })
+    expect(new Headers(options.headers).get('Authorization')).toBeNull()
+    expect(secure.setItemAsync).not.toHaveBeenCalled()
+  })
+
   it('revokes the local credential before awaiting logout relay cleanup', async () => {
     const companionId = '64f000000000000000000001'
     const companionKey = `mockmate.phone-companion.id.${encodeURIComponent('account-a')}`
