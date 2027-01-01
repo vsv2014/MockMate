@@ -47,7 +47,8 @@
     "skill:validate": "node scripts/skill-package.mjs validate",
     "skill:package": "node scripts/skill-package.mjs package",
     "skills:data": "node scripts/generate-skills-data.mjs",
-    "provenance:sbom": "node scripts/generate-provenance.mjs"
+    "provenance:sbom": "node scripts/generate-provenance.mjs",
+    "check:composio": "node scripts/check-composio-config.mjs"
   },
   "build": {
     "appId": "com.mockmate.app",
