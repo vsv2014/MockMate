@@ -81,7 +81,7 @@ export function sttLanguage(value?: string) {
   const raw = String(value || 'English').trim()
   if (/^[a-z]{2}(?:-[A-Z]{2})?$/.test(raw)) return raw
   const map: Record<string, string> = {
-    english: 'en', hindi: 'hi', telugu: 'te', tamil: 'ta', kannada: 'kn',
+    english: 'en', hinglish: 'multi', hindi: 'hi', telugu: 'te', tamil: 'ta', kannada: 'kn',
     malayalam: 'ml', marathi: 'mr', bengali: 'bn', spanish: 'es', french: 'fr', german: 'de',
   }
   return map[raw.toLowerCase()] || 'en'

@@ -29,7 +29,8 @@ export function buildLiveSttKeyterms(profile = {}) {
     ? [...GENERATIVE_AI_TERMS, ...selected]
     : selected
   const unique = new Set()
-  return ordered.filter(term => {
+  const company = typeof profile.targetCompany === 'string' ? profile.targetCompany.trim() : ''
+  return (company ? [company, ...ordered] : ordered).filter(term => {
     const normalized = term.toLowerCase()
     if (unique.has(normalized)) return false
     unique.add(normalized)

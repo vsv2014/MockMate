@@ -273,3 +273,22 @@ describe('Solo reviewed Kit grounding', () => {
     expect(connectorRequest).not.toHaveBeenCalled()
   })
 })
+
+it('starts a common HR question without materials or a model call for the opening turn', async () => {
+  vi.stubGlobal('localStorage', memoryStorage())
+  const apiFetch = vi.fn()
+  const solo = soloHarness({
+    currentSelectedDocIds: () => [], activeAccountScope: () => 'test', ownerScope: 'test',
+    kitScoped: false, profile: {}, apiFetch, canStartSolo: false, noProviders: false,
+    phaseRef: { current: 'setup' }, sessionActiveRef: { current: false }, draftScope: 'test',
+    clearSoloDraft: vi.fn(), setResumeDraft: vi.fn(), createSessionId, sessionIdRef: { current: null },
+    ttsGen: { current: createGeneration('test') }, endConfirmRef: { current: false },
+    setEndingEmpty: vi.fn(), setClock: vi.fn(), addDoc: vi.fn(), buildInterviewConfig,
+    warmDocs: vi.fn(), setPhase: vi.fn(), startedAt: { current: null }, trackProductEvent: vi.fn(),
+    beginTts: vi.fn(),
+  })
+  await solo.start('Tell me about yourself.')
+  expect(solo.transcriptRef.current).toMatchObject([{ role: 'interviewer', text: 'Tell me about yourself.' }])
+  expect(solo.beginTts).toHaveBeenCalledWith('Tell me about yourself.')
+  expect(apiFetch).not.toHaveBeenCalled()
+})

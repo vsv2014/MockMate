@@ -1,9 +1,10 @@
 # Commercial offer & pricing hypotheses
 
-Status: **hypotheses — unvalidated**. No revenue, pricing test, or payment
-evidence exists in this repository as of 2026-12-18. Every number below is a
-test design, not a forecast. Reuse existing metering
-(backend/src/plans.js, middleware/meter.js) — do not build parallel billing.
+Status: **hypotheses — unvalidated**. As of 2027-01-01, this document does
+not approve or activate a MockMate price, and no revenue, pricing test, or
+payment evidence exists in this repository. Every number below is a test
+design, not a forecast. Reuse existing metering (backend/src/plans.js,
+middleware/meter.js) — do not build parallel billing.
 
 ## Existing infrastructure (verified code, unverified live payments)
 
@@ -14,6 +15,24 @@ test design, not a forecast. Reuse existing metering
 - Stripe webhook endpoint exists (`/billing/webhook`); no live payment
   evidence in repo → classify billing as implemented-unverified.
 
+## Pricing channel guardrails (2027-01-01)
+
+This document does not approve or activate a price. In particular:
+
+- Hosted Pro remains an **$8–12/month hypothesis**; test it only after the
+  managed-hosting, billing, legal, and customer-discovery gates below.
+- BYOK Pro remains a **$5–7/month hypothesis** and requires a separately
+  licensed premium offer.
+- The nine public MIT skills remain **$0**. Do not create a paid ANG listing
+  for them.
+- ANG skill prices are **credits, not dollars**. Its current publisher terms
+  are 10–300 credits and a seller share of $0.025 per credit. At 50 credits the
+  seller share is $1.25 per sale; at 100 credits it is $2.50. The buyer's
+  payment depends on how they obtained credits. These are platform terms, not
+  a sales forecast. Source: https://angskills.com/earn (checked 2027-01-01).
+- Agensi, ANG, and a direct store have different fees and payout terms. Verify
+  the exact channel before using its commission in unit economics.
+
 ## Offer ladder (simplest first)
 
 | Tier | Price hypothesis | What's included | Rationale / test |
@@ -22,15 +41,16 @@ test design, not a forecast. Reuse existing metering
 | Free desktop preview | $0 | BYOK-only Windows preview (current) | current state; no paywall yet |
 | **Pro (first paid hypothesis)** | $8–12/mo | Managed AI quota for Solo + Design Rehearsal, history, kits | sits inside existing PLAN_LIMITS; willingness-to-pay test before building tiers |
 | BYOK Pro | $5–7/mo | premium skill packs + advanced scorecards, own keys (no AI cost) | cheaper managed-infrastructure burden; test after Pro |
-| Commercial skill packs | $5–25 one-time (Agensi norms: $5–15 utilities, $20–50 comprehensive) | separately licensed skill packages, sold outside this repo | validates skill-level willingness to pay; Agensi keeps 30% |
+| Commercial skill packs | Historical $5–25 one-time hypothesis; channel-specific | separately licensed skill packages, sold outside this repo | Validate willingness to pay and current channel fees; this is not an ANG credit price or forecast |
 | Team | $20–30/seat/mo | shared kits, cohort dashboards | only after ≥3 team pilots requested |
 | Enterprise / API | custom | evaluation pipelines, MCP integration | only after inbound demand; no speculative build |
 
 ## Unit economics (definition — measure, don't estimate)
 
 - Gross revenue = subscriptions + one-time sales (tracked per channel)
-- Net = gross − payment fees (~2.9%+30¢) − marketplace commission (Agensi 30%)
-  − managed AI cost (metered per attempt via benchmark pricing methodology:
+- Net = gross − payment fees (~2.9%+30¢) − marketplace/channel commission
+  (verify the exact channel's current terms) − managed AI cost (metered per
+  attempt via benchmark pricing methodology:
   evals/rehearsal/benchmark.mjs requires explicit provider+pricing JSON and
   never treats unknown cost as free)
 - Target to validate: net margin per Pro user > 0 at median usage before

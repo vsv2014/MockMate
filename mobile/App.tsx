@@ -17,6 +17,7 @@ import {
 } from 'react-native'
 import { ApiError, api, apiConfigured, setUnauthorizedHandler, type Account, type LiveCompanionSnapshot, type SyncedSession } from './src/api'
 import { stopAndClearCompanion, type CompanionCleanupResult } from './src/domain/companionSession'
+import { scoreProgress } from '../shared/scoreProgress.js'
 import { DocumentSetup } from './src/components/DocumentSetup'
 import { InterviewSession } from './src/components/InterviewSession'
 import { LocalRecordingLibrary } from './src/components/LocalRecordingLibrary'
@@ -388,7 +389,7 @@ function PrepareScreen({ account, onAccount, onCreated }: { account: Account | n
       </Pressable>)}</View>
       <Pressable accessibilityRole="button" disabled={busy} onPress={saveDefault}><Text style={styles.saveDefault}>{savedDefault ? '✓ Saved as your default' : 'Save as my default'}</Text></Pressable>
     </View>
-    <DocumentSetup selectedIds={selectedDocumentIds} onSelectedIds={setSelectedDocumentIds} onError={setError} />
+    <DocumentSetup selectedIds={selectedDocumentIds} onSelectedIds={setSelectedDocumentIds} onError={setError} accountId={account?.user.id || ''} />
     <Pressable style={styles.advancedHeader} onPress={() => setAdvanced(v => !v)}><Text style={styles.cardTitle}>Advanced setup</Text><Text style={styles.muted}>{advanced ? '⌃' : '⌄'}</Text></Pressable>
     {advanced && <View style={styles.card}>
       <SettingRow title="Scenario" value={mode === 'coding' ? 'Coding interview' : mode === 'live' ? 'Live interview' : mode === 'solo' ? 'Solo practice' : 'General mock'} />
@@ -402,14 +403,29 @@ function PrepareScreen({ account, onAccount, onCreated }: { account: Account | n
 }
 
 function HistoryScreen({ sessions, loading, error, onRefresh }: { sessions: SyncedSession[]; loading: boolean; error: string; onRefresh: () => void }) {
+  const progress = scoreProgress(sessions.map(session => ({
+    id: session._id, ts: Date.parse(session.createdAt), score: session.score?.overallScore,
+    mode: session.mode === 'mock' ? 'solo' : session.mode,
+    label: [session.company, session.role].filter(Boolean).join(' · ') || 'Interview practice',
+  })))
   return <ScrollView contentContainerStyle={styles.page} refreshControl={<RefreshControl refreshing={loading} onRefresh={onRefresh} tintColor={T.accent} />}>
     <Header eyebrow="YOUR PROGRESS" title="Session history" subtitle="Cross-device history comes from your hosted MockMate account." />
     {!!error && <Banner text={error} />}
     {!loading && !error && sessions.length === 0 && <Empty title="No sessions yet" body="Create a job goal from Prepare. Your saved practice sessions will appear here." />}
+    {progress.length > 0 && <View style={styles.sessionCard}>
+      <Text style={styles.cardTitle}>Your practice scores</Text>
+      {progress.map(({ label, scores, change }) => <Text key={label} style={styles.muted}>{label}: {scores.map(score => (score / 10).toFixed(1)).join(' → ')} ({change > 0 ? '+' : ''}{(change / 10).toFixed(1)})</Text>)}
+      <Text style={styles.sessionDate}>AI scores on varying questions. Treat them as a rough guide.</Text>
+    </View>}
     {sessions.map(session => <View key={session._id} style={styles.sessionCard}>
       <View style={styles.rowBetween}><Text style={styles.cardTitle}>{session.title || sessionTitle(session)}</Text><Pill label={session.mode.toUpperCase()} /></View>
       <Text style={styles.muted}>{[session.company, session.role].filter(Boolean).join(' · ') || 'Interview practice'}</Text>
       <Text style={styles.sessionDate}>{new Date(session.createdAt).toLocaleString()}</Text>
+      {typeof session.score?.overallScore === 'number' && <>
+        <Text style={styles.cardTitle}>{(session.score.overallScore / 10).toFixed(1)} / 10</Text>
+        {!!session.score.summary && <Text style={styles.muted}>{session.score.summary}</Text>}
+        {session.score.improvements?.map(item => <Text key={item} style={styles.muted}>• {item}</Text>)}
+      </>}
     </View>)}
   </ScrollView>
 }
