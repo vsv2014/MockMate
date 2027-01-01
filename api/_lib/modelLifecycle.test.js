@@ -254,12 +254,13 @@ describe('automatic model retirement across runtime and picker', () => {
     }))
     const answer = await completeJSON({ provider: 'openai_mini', messages: [{ role: 'user', content: 'JSON please' }] })
     expect(answer).toEqual({ ok: true })
-    expect(called).toEqual(['gpt-6-luna', 'gpt-6.1-sol'])
+    // The one same-key replacement is the next catalog default for the openai family.
+    expect(called).toEqual(['gpt-6-luna', 'gpt-6.2-sol'])
     expect(_getProviderHealthForTests().quarantinedModels['openai::gpt-6-luna']).toBeGreaterThan(Date.now())
     expect(_getProviderHealthForTests().textBannedUntil.openai_mini).toBeUndefined()
 
     called.length = 0
     await expect(completeJSON({ provider: 'openai_mini', messages: [{ role: 'user', content: 'again' }] })).resolves.toEqual({ ok: true })
-    expect(called).toEqual(['gpt-6.1-sol'])
+    expect(called).toEqual(['gpt-6.2-sol'])
   })
 })
