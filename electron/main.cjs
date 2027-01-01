@@ -14,6 +14,7 @@ const crypto = require('crypto')
 const jwt = require('jsonwebtoken')
 const { createConnectorGateway } = require('./connector-gateway.cjs')
 const { createComposioBackendAdapter } = require('./composio-adapter.cjs')
+const { createConnectorOwnerResolver } = require('./connector-owner.cjs')
 const { fork } = require('child_process')
 const { createSessionStoreBridge } = require('./session-store-bridge.cjs')
 const { DiagnosticStore } = require('./diagnostics.cjs')
@@ -1713,36 +1714,34 @@ function getConnectorGateway() {
   })
   return connectorGateway
 }
-async function connectorOwner() {
-  const tokenBytes = fs.readFileSync(AUTH_TOKEN_FILE())
-  const token = safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(tokenBytes) : tokenBytes.toString('utf8')
-  // Host-managed JWTs are NOT local-account tokens. Fail closed rather than
-  // accepting the unverified 'sub' claim. A trusted hosted connector service
-  // will require a separate backend-mediated authorization implementation.
-  const decoded = jwt.verify(token, getJwtSecret(), { algorithms: ['HS256'] })
-  if (!/^[a-zA-Z0-9._-]{1,160}$/.test(String(decoded.sub || ''))) throw new Error('Invalid signed account identity')
-  // Re-check current session against account service. Signature-only checks
-  // would permit a token revoked by password reset (tokenVersion mismatch).
-  const status = await fetch((API_BASE.endsWith('/') ? API_BASE.slice(0, -1) : API_BASE) + '/auth/me', {
-    headers: { Authorization: 'Bearer ' + token },
-    signal: AbortSignal.timeout(5000),
-    redirect: 'error',
-  })
-  if (!status.ok) throw new Error('MockMate account session is not active; sign in again')
-  const identity = await status.json()
-  if (String(identity?.user?.id || identity?.user?._id || '') !== String(decoded.sub))
-    throw new Error('Signed account identity mismatch')
-  // The token used above is only a snapshot. Sign-out or account switching
-  // can replace/remove it while either HTTP headers or the body are pending.
-  // Re-read after the final await; never authorize using the stale snapshot.
-  let currentTokenBytes
-  try { currentTokenBytes = fs.readFileSync(AUTH_TOKEN_FILE()) } catch {
-    throw new Error('MockMate account session changed; sign in again')
-  }
-  if (!tokenBytes.equals(currentTokenBytes))
-    throw new Error('MockMate account session changed; retry the connector action')
-  return String(decoded.sub)
-}
+// Connector identity: local-fork tokens verify locally and are re-checked
+// against the account service (revocation); hosted-managed tokens are signed
+// by the hosted backend, so identity comes from that server's /auth/me
+// response (which it only returns after validating the token itself). The
+// unverified `sub` claim is never trusted. See electron/connector-owner.cjs.
+const connectorOwner = createConnectorOwnerResolver({
+  readSnapshot: () => {
+    const bytes = fs.readFileSync(AUTH_TOKEN_FILE())
+    return {
+      bytes,
+      token: safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(bytes) : bytes.toString('utf8'),
+    }
+  },
+  verifyLocal: token => {
+    const decoded = jwt.verify(token, getJwtSecret(), { algorithms: ['HS256'] })
+    if (!/^[a-zA-Z0-9._-]{1,160}$/.test(String(decoded.sub || ''))) throw new Error('Invalid signed account identity')
+    return String(decoded.sub)
+  },
+  fetchIdentity: async token => {
+    const status = await fetch((API_BASE.endsWith('/') ? API_BASE.slice(0, -1) : API_BASE) + '/auth/me', {
+      headers: { Authorization: 'Bearer ' + token },
+      signal: AbortSignal.timeout(5000),
+      redirect: 'error',
+    })
+    if (!status.ok) return null
+    return status.json()
+  },
+})
 function connectorSender(event) {
   return isTrustedAppSender(event)
 }

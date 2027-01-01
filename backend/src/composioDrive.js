@@ -103,21 +103,34 @@ export function createComposioDriveAdapter({
   function requireAuthConfig() {
     if (!authConfigId) throw failure('Composio Google Drive connection is not configured on this server', 503)
   }
-  async function executeTool(slug, { userId, connectedAccountId, args = {} } = {}) {
+  // Some Composio Drive tools spell arguments file_id, others fileId (and the
+  // listing tool accepts q vs query across toolkit versions). These are
+  // read-only, idempotent calls, so on a schema-validation rejection we retry
+  // once with the alternate casing instead of failing the whole import. Only
+  // validation-shaped errors retry — auth/rate/network errors never do.
+  const INVALID_ARGS_RE = /invalid.*argument|missing.*required|required.*propert|unknown.*(field|argument|parameter)|unexpected.*(field|argument|parameter)|validation/i
+  async function executeTool(slug, { userId, connectedAccountId, args = {}, variantArgs = null } = {}) {
     if (!Object.values(DRIVE_READ_ONLY_TOOLS).includes(slug)) throw failure('Composio tool is not allowlisted for read-only Drive imports')
     const composio = await ensureClient()
-    let response
-    try {
-      response = await composio.tools.execute(slug, {
-        userId,
-        connectedAccountId,
-        arguments: args,
-        ...(toolkitVersion ? { version: toolkitVersion } : { dangerouslySkipVersionCheck: true }),
-      }, { signal: AbortSignal.timeout(timeoutMs) })
-    } catch (error) { throw sanitizeError(error) }
-    if (response?.error) throw sanitizeError(new Error(String(response.error)))
-    if (response && response.successful === false) throw failure('Google Drive read failed; retry or reconnect the account')
-    return response?.data ?? response ?? {}
+    const attempts = variantArgs ? [args, variantArgs] : [args]
+    for (let index = 0; index < attempts.length; index += 1) {
+      try {
+        const response = await composio.tools.execute(slug, {
+          userId,
+          connectedAccountId,
+          arguments: attempts[index],
+          ...(toolkitVersion ? { version: toolkitVersion } : { dangerouslySkipVersionCheck: true }),
+        }, { signal: AbortSignal.timeout(timeoutMs) })
+        if (response?.error) throw new Error(String(response.error))
+        if (response && response.successful === false) throw failure('Google Drive read failed; retry or reconnect the account')
+        return response?.data ?? response ?? {}
+      } catch (error) {
+        const isLastAttempt = index === attempts.length - 1
+        if (!isLastAttempt && INVALID_ARGS_RE.test(String(error?.message || ''))) continue
+        throw sanitizeError(error)
+      }
+    }
+    throw failure('Google Drive read failed; retry or reconnect the account')
   }
   async function fetchTextFromUrl(url) {
     let parsed
@@ -191,8 +204,9 @@ export function createComposioDriveAdapter({
       return { ...connection, label }
     },
     async listSources({ userId, connectedAccountId, query = '' } = {}) {
+      const driveQ = driveQuery(query)
       const data = await executeTool(DRIVE_READ_ONLY_TOOLS.findFiles, {
-        userId, connectedAccountId, args: { q: driveQuery(query) },
+        userId, connectedAccountId, args: { q: driveQ }, variantArgs: { query: driveQ },
       })
       return asArray(data)
         .map(item => ({
@@ -209,7 +223,7 @@ export function createComposioDriveAdapter({
       const id = clean(sourceId, 200)
       if (!DRIVE_ID_RE.test(id)) throw failure('Invalid Drive file ID', 400)
       const meta = await executeTool(DRIVE_READ_ONLY_TOOLS.fileMetadata, {
-        userId, connectedAccountId, args: { file_id: id },
+        userId, connectedAccountId, args: { file_id: id }, variantArgs: { fileId: id },
       })
       const mimeType = clean(pick(meta, 'mimeType', 'mime_type', 'mimetype'), 110)
       const title = clean(pick(meta, 'name', 'title'), 180) || 'Google Drive document'
@@ -219,10 +233,11 @@ export function createComposioDriveAdapter({
         return { title, revision, mimeType: TEXT_MIME, unchanged: true }
       const raw = mimeType === DOC_MIME
         ? await executeTool(DRIVE_READ_ONLY_TOOLS.exportFile, {
-          userId, connectedAccountId, args: { file_id: id, mime_type: TEXT_MIME },
+          userId, connectedAccountId,
+          args: { file_id: id, mime_type: TEXT_MIME }, variantArgs: { fileId: id, mimeType: TEXT_MIME },
         })
         : await executeTool(DRIVE_READ_ONLY_TOOLS.downloadFile, {
-          userId, connectedAccountId, args: { file_id: id },
+          userId, connectedAccountId, args: { file_id: id }, variantArgs: { fileId: id },
         })
       const text = normalizeDriveText(await extractText(raw))
       return { title, revision, text, mimeType: TEXT_MIME }

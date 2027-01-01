@@ -109,6 +109,39 @@ describe('Composio Drive server adapter', () => {
     expect(fetchImpl).toHaveBeenCalledWith('https://staging.example/fixture-notes', expect.objectContaining({ redirect: 'error' }))
   })
 
+  it('retries once with alternate argument casing on schema-validation rejection', async () => {
+    const client = fakeClient()
+    const delegate = client.tools.execute.getMockImplementation()
+    const seenArgs = []
+    client.tools.execute.mockImplementation(async (slug, body) => {
+      const args = body.arguments || {}
+      seenArgs.push(args)
+      if ('file_id' in args || 'mime_type' in args) {
+        client.calls.push({ method: 'execute', slug, body })
+        throw new Error('Validation failed: required property fileId is missing')
+      }
+      const mapped = { ...args }
+      if (mapped.fileId) { mapped.file_id = mapped.fileId; delete mapped.fileId }
+      if (mapped.mimeType) { mapped.mime_type = mapped.mimeType; delete mapped.mimeType }
+      return delegate(slug, { ...body, arguments: mapped })
+    })
+    const adapter = adapterWith(client)
+    const source = await adapter.readSource({ userId: 'owner-a', connectedAccountId: 'conn_1', sourceId: JD_ID })
+    expect(source.text).toBe(jdText)
+    expect(seenArgs).toEqual([
+      { file_id: JD_ID }, { fileId: JD_ID },
+      { file_id: JD_ID, mime_type: 'text/plain' }, { fileId: JD_ID, mimeType: 'text/plain' },
+    ])
+  })
+
+  it('does not retry non-validation errors (auth failures fail fast)', async () => {
+    const client = fakeClient({ failWith: new Error('401 Unauthorized: invalid API key') })
+    const adapter = adapterWith(client)
+    await expect(adapter.readSource({ userId: 'owner-a', connectedAccountId: 'conn_1', sourceId: JD_ID }))
+      .rejects.toThrow(/not configured/)
+    expect(client.calls.filter(c => c.method === 'execute')).toHaveLength(1)
+  })
+
   it('never fetches a generic page URL (e.g. webViewLink) as if it were document text', async () => {
     const fetchImpl = vi.fn(async () => new Response('<html>drive page</html>'))
     const adapter = adapterWith(fakeClient({
