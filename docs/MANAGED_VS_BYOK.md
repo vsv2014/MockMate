@@ -91,6 +91,18 @@ Consequences for operations:
 - [x] Content-free diagnostics; loopback local API with Origin + Host guards.
 - [x] Proactive quota headers route around exhaustion before predictable 429s;
       headroom surfaces in Settings routing and the Live budget gauge.
+- [x] Every OpenRouter request body pins `provider.data_collection = "deny"`
+      (`api/_lib/core.js` `openRouterDataPolicy` / `withOpenRouterDataPolicy`,
+      applied at all five request-shaping sites: readiness probe, `completeJSON`,
+      `streamText`, `visionComplete` and the vision text-repair call). OpenRouter's
+      own default is `"allow"`, i.e. endpoints that may store inputs and train on
+      them, and the payloads on this route are résumés, transcripts, job
+      descriptions and screen text. Transport-based detection, so a user override
+      via `LLM_BASE_URL` / `VISION_BASE_URL` pointing at the gateway is covered too.
+      If no compliant endpoint exists the request is rejected and the router falls
+      back or errors typed — the policy is never relaxed to keep a session alive,
+      and a free route is never swapped for a paid model. Regression tests:
+      `api/_lib/openRouterPolicy.test.js` (7 cases, 2027-01-01).
 - [ ] Before any public managed launch: provider-side spend limits/alerts on
       every managed key, abuse/rate policy per account, and a retention/ZDR
       statement covering gateway + caches + providers (see evidence above).
