@@ -42,11 +42,14 @@ const NETWORK_PATTERNS = [
 ]
 
 export function parseFrontmatter(content) {
-  if (!content.startsWith('---')) throw new Error('SKILL.md must start with YAML frontmatter (---).')
-  const end = content.indexOf('\n---', 3)
+  // Git may check out text files with CRLF on Windows. Parse the canonical LF
+  // representation so validation accepts both checkout formats.
+  const normalized = content.replace(/\r\n?/g, '\n')
+  if (!normalized.startsWith('---')) throw new Error('SKILL.md must start with YAML frontmatter (---).')
+  const end = normalized.indexOf('\n---', 3)
   if (end === -1) throw new Error('SKILL.md frontmatter is not closed.')
-  const raw = content.slice(3, end)
-  const body = content.slice(end + 4).replace(/^\r?\n/, '')
+  const raw = normalized.slice(3, end)
+  const body = normalized.slice(end + 4).replace(/^\n/, '')
   const data = Object.create(null)
   let currentMap = null
   for (const line of raw.split(/\r?\n/)) {

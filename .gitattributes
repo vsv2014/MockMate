@@ -1,0 +1,3 @@
+# Keep source and generated artifacts byte-for-byte reproducible on every OS.
+# Binary artifacts such as the committed skill ZIPs remain binary via auto-detection.
+* text=auto eol=lf

@@ -41,6 +41,12 @@ describe('parseFrontmatter', () => {
     expect(data.metadata.version).toBe('1.0.0')
     expect(body).toContain('# Test skill')
   })
+  it('accepts CRLF frontmatter from Windows checkouts', () => {
+    const { data, body } = parseFrontmatter(VALID_SKILL_MD.replace(/\n/g, '\r\n'))
+    expect(data.name).toBe('mockmate-design-rehearsal')
+    expect(data.metadata.version).toBe('1.0.0')
+    expect(body).toContain('# Test skill')
+  })
   it('throws when frontmatter is missing', () => {
     expect(() => parseFrontmatter('# No frontmatter\n')).toThrow()
   })
