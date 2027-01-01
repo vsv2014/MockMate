@@ -18,6 +18,12 @@ import composioRoutes from './src/routes/connectors.composio.js'
 import { assertHostedConfig, envFlag, isPublicBind, parseCorsOrigins } from './src/hostedConfig.js'
 import { publicCapabilityStatus, reasoningPolicy } from './src/arch.js'
 import { makeManagedSttGateway } from './src/managedSttGateway.js'
+import { registerSproutsJobsRoutes } from './src/routes/sproutsJobs.js'
+import { initPartnerStore, partnerStore, closePartnerStore } from './src/partnerStore.js'
+import { createPartnerServices, parseOriginAllowlist } from './src/partners/wiring.js'
+import { registerAgentCallRoutes } from './src/routes/agentCall.js'
+import { registerInstitutionalRoutes } from './src/routes/institutional.js'
+import { registerReactiveResumeRoutes } from './src/routes/reactiveResume.js'
 
 const MM_DATA_DIR = process.env.MOCKMATE_DATA_DIR
   || (process.platform === 'darwin' ? path.join(os.homedir(), 'Library', 'Application Support', 'mockmate')
@@ -133,6 +139,10 @@ app.use('/billing', billingRoutes)
 // (503) until COMPOSIO_API_KEY + COMPOSIO_GOOGLEDRIVE_AUTH_CONFIG_ID are set.
 app.use('/connectors/composio', rateLimit({ windowMs: 60_000, limit: 30, standardHeaders: true, legacyHeaders: false,
   message: { error: 'Too many connector requests. Please slow down for a moment.' } }), composioRoutes)
+// Partner pilot routes are registered after the durable partner store
+// initializes (see startup below): SproutsData, AgentCall, institutional and
+// the Reactive Resume connector. Paid pilots fail closed (503) until the
+// operator enables them with server-side keys; see docs/PARTNER_ACCEPTANCE.md.
 
 registerApiRoutes(app, {
   auth: [requireAuth, checkCap, enforceManagedModelPolicy],
@@ -186,6 +196,7 @@ async function shutdown(signal) {
     await managedSttGateway.closeAll()
     if (server) await new Promise(resolve => server.close(() => resolve()))
     if (usageLeaseReconciliation) await usageLeaseReconciliation
+    await closePartnerStore()
     await closeStore()
     clearTimeout(force)
     process.exit(0)
@@ -221,6 +232,37 @@ initStore()
       app.use('/documents', documentRoutes)
       app.use('/documents/upload', uploadRoutes)
       app.use('/transcribe', transcribeRoutes)
+    }
+    // Durable partner pilots (hosted only). Failure here must not take down
+    // the core API: partner routes simply stay unmounted and the failure is
+    // logged. Entitlement seeding is idempotent operator provisioning.
+    try {
+      await initPartnerStore()
+      if (hostedConfig?.hosted) {
+        const partnerServices = createPartnerServices({ store: partnerStore() })
+        await partnerServices.seedEntitlements()
+        registerSproutsJobsRoutes(app, { requireAuth, service: partnerServices.sproutsService })
+        registerAgentCallRoutes(app, {
+          requireAuth,
+          pilot: partnerServices.agentCallPilot,
+          ledger: partnerServices.agentCallLedger,
+          createVoiceSession: partnerServices.createVoiceSession,
+        })
+        registerInstitutionalRoutes(app, {
+          requireAuth,
+          pilot: partnerServices.institutional,
+          practiceStore: partnerStore(),
+        })
+        registerReactiveResumeRoutes(app, {
+          requireAuth,
+          connectorStore: partnerStore(),
+          updateResumeText: async (userId, text) => Boolean(await store().updateUser(userId, { resume: text })),
+          secret: process.env.JWT_SECRET || '',
+          allowedOrigins: parseOriginAllowlist(),
+        })
+      }
+    } catch (error) {
+      console.error('[backend] partner pilot wiring failed (core API continues):', error?.message || error)
     }
     const HOST = process.env.HOST || '127.0.0.1'
     if (storeMode() !== 'mongo' && HOST !== '127.0.0.1' && HOST !== 'localhost') throw new Error(`Refusing to bind ${HOST} without Mongo storage (usage caps would be disabled).`)

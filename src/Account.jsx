@@ -2,6 +2,7 @@ import { workspaceTextSize } from './lib/typography.js'
 import React, { useState, useEffect } from 'react'
 import { startCheckout, openBillingPortal, deleteAccount } from './auth/api'
 import { T } from './auth/tokens'
+import InstitutionalPilotPanel from './InstitutionalPilotPanel'
 
 const FALLBACK = {
   free: { llmCalls: 40, sttSeconds: 30 * 60 },

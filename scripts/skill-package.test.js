@@ -274,3 +274,67 @@ describe('marketplace manifests (review findings: Claude ownership metadata, Cur
     expect(seen.size).toBeGreaterThanOrEqual(9)
   })
 })
+
+describe('public distribution input boundary', () => {
+  it('rejects unexpected, hidden and nonportable files before they can be exported', () => {
+    const dir = join(root, 'mockmate-design-rehearsal')
+    makeSkill(dir, { files: {
+      LICENSE: 'MIT License\n',
+      'references/rubric.md': '# Rubric\n',
+      '.env': 'SYNTHETIC_ONLY=unapproved-material',
+      'private-notes.txt': 'synthetic note',
+      'assets/.private.md': 'synthetic note',
+      'assets/unknown.bin': 'synthetic bytes',
+    } })
+    const { errors } = validateSkill(dir)
+    for (const path of ['.env','private-notes.txt','assets/.private.md','assets/unknown.bin']) {
+      expect(errors.some(e=>e.includes(path))).toBe(true)
+    }
+    expect(()=>buildSkill(dir)).toThrow(/public skill file/i)
+  })
+
+  it('requires linked skill resources to be actual public package files', () => {
+    const dir = join(root, 'mockmate-design-rehearsal')
+    makeSkill(dir, { skillMd: VALID_SKILL_MD + '\nSee [folder](references/folder).\n',
+      files: {LICENSE: 'MIT License\n','references/rubric.md':'# Rubric\n','references/folder/doc.md':'Synthetic doc\n'} })
+    expect(validateSkill(dir).errors.join(' ')).toMatch(/referenced file missing|public package file/i)
+  })
+})
+
+it('keeps both agent marketplace manifests aligned with the nine canonical public skills', () => {
+  const repo = fileURLToPath(new URL('../', import.meta.url))
+  const skillRoot = join(repo, 'skills')
+  const dirs = readdirSync(skillRoot, { withFileTypes:true }).filter(e=>e.isDirectory() && e.name!=='dist').map(e=>e.name).sort()
+  expect(dirs).toHaveLength(9)
+  const claudeMarketplace=JSON.parse(readFileSync(join(repo,'.claude-plugin/marketplace.json'),'utf8'))
+  const claudePlugin=JSON.parse(readFileSync(join(repo,'.claude-plugin/plugin.json'),'utf8'))
+  const cursorMarketplace=JSON.parse(readFileSync(join(repo,'.cursor-plugin/marketplace.json'),'utf8'))
+  const cursorPlugin=JSON.parse(readFileSync(join(repo,'.cursor-plugin/plugin.json'),'utf8'))
+  expect(claudeMarketplace.plugins[0].skills.sort()).toEqual(dirs.map(name=>'./skills/'+name))
+  expect(cursorPlugin.skills).toBe('./skills/')
+  for (const [market, plugin] of [[claudeMarketplace,claudePlugin],[cursorMarketplace,cursorPlugin]]) {
+    expect(market.plugins[0]).toMatchObject({name:plugin.name,source:'./'})
+    expect(plugin.license).toBe('MIT')
+  }
+  for (const name of dirs) {
+    const result=validateSkill(join(skillRoot,name))
+    expect(result.errors).toEqual([])
+    expect(result.version).toBe(claudePlugin.version)
+    expect(result.version).toBe(cursorPlugin.version)
+  }
+})
+
+it('rejects symlinked entry points before opening them or including invalid content in errors', () => {
+  const dir = join(root,'mockmate-design-rehearsal')
+  makeSkill(dir)
+  const target = join(root,'external.txt')
+  writeFileSync(target,'---\nSYNTHETIC_UNAPPROVED_CONTENT\n---\n')
+  rmSync(join(dir,'SKILL.md'))
+  symlinkSync(target,join(dir,'SKILL.md'))
+  const {errors}=validateSkill(dir)
+  expect(errors.join(' ')).toMatch(/symlink/i)
+  expect(errors.join(' ')).not.toContain('SYNTHETIC_UNAPPROVED_CONTENT')
+  const malformed=VALID_SKILL_MD.replace('license: MIT','SYNTHETIC_UNAPPROVED_CONTENT')
+  expect(()=>parseFrontmatter(malformed)).toThrow(/Invalid frontmatter line/)
+  try { parseFrontmatter(malformed) } catch (error) { expect(error.message).not.toContain('SYNTHETIC_UNAPPROVED_CONTENT') }
+})

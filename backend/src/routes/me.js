@@ -1,6 +1,8 @@
 import { Router } from 'express'
 import mongoose from 'mongoose'
 import { store, toSafeUser, storeMode } from '../store.js'
+import { partnerStore, partnerStoreReady } from '../partnerStore.js'
+import { revokePartnerOwner } from '../partners/partnerOwners.js'
 import { requireAuth } from '../middleware/auth.js'
 import { cancelUserSubscriptions } from './billing.js'
 import {
@@ -64,6 +66,12 @@ router.delete('/', requireAuth, async (req, res) => {
     const user = await store().findUserById(req.userId)
     if (!user) return res.status(404).json({ error: 'Account not found' })
     await cancelUserSubscriptions(user)
+    // Fence partner pilots first (synchronous), then purge durable partner
+    // rows (entitlements, spend reservations, AgentCall practices, practice
+    // records, connector credentials, institutional enrollments). A purge
+    // failure aborts deletion rather than orphaning credential/spend rows.
+    revokePartnerOwner(req.userId)
+    if (partnerStoreReady()) await partnerStore().purgeUser(req.userId)
 
     if (storeMode() === 'mongo') {
       const [{ Session }, { Document }, { LiveCompanion }] = await Promise.all([

@@ -9,6 +9,7 @@ import {
   SOURCE_TYPES, listApprovedImports, previewSelectedSource,
   approveSelectedSource, removeApprovedImport,
 } from './lib/connectedSources'
+import ReactiveResumeConnect from './ReactiveResumeConnect'
 import {
   loadProfessionalState, updateProfessionalProfile, addEvidenceQuote,
   removeEvidence, removeEvidenceForImport, addProfessionalClaim,
@@ -625,6 +626,7 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
           <div>Waiting for provider authorization. No token is sent to the UI.</div>
           <button type="button" style={{ ...quiet, marginTop: 7 }} disabled={connectorBusy} onClick={cancelOAuth}>Cancel authorization</button>
         </div>}
+        <ReactiveResumeConnect key={activeAccountScope()} />
       </section>
 
       <section id="mm-sources-review" style={panel} aria-label="Review and import source" tabIndex={-1}>
