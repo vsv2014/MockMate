@@ -21,6 +21,7 @@
     "server": "node server.js",
     "smoke": "node scripts/smoke.mjs",
     "smoke:api": "node scripts/api-smoke.mjs",
+    "evals:router": "node evals/router/routing-report.mjs",
     "doctor": "node scripts/doctor.mjs",
     "verify": "node scripts/doctor.mjs && vite build && vitest run",
     "verify:platform": "node scripts/verify-platform-versions.mjs",
