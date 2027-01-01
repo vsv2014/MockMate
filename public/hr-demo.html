@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Try an HR question — MockMate</title>
+<meta name="description" content="Answer a common HR interview question in your browser, get simple automatic checks, then try again and compare. No account or API key." />
+<link rel="icon" href="/icon.png" />
+<style>
+:root{--bg:#f4f0e9;--paper:#fbf9f4;--ink:#1c1a16;--muted:#6d685e;--border:rgba(28,26,22,.16);--accent:#0f766e}
+@media (prefers-color-scheme:dark){:root{--bg:#141311;--paper:#1f1d1a;--ink:#f2efe8;--muted:#a8a296;--border:rgba(242,239,232,.2);--accent:#2dd4bf}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,sans-serif}
+main{width:min(720px,100% - 32px);margin:0 auto;padding:28px 0 60px}a{color:var(--accent)}h1{line-height:1.2}
+.card{background:var(--paper);border:1px solid var(--border);border-radius:14px;padding:18px;margin-top:16px}
+.muted{color:var(--muted);font-size:14px}
+select,textarea,button{font:inherit;color:var(--ink);background:var(--paper);border:1px solid var(--border);border-radius:10px;padding:10px 12px}
+select,textarea{width:100%;margin-top:8px}textarea{min-height:150px;resize:vertical}
+button{margin-top:10px;cursor:pointer;font-weight:700}ul{padding-left:20px}
+</style>
+</head>
+<body>
+<main>
+  <a href="/landing.html">← MockMate</a>
+  <h1>Answer one HR question.</h1>
+  <p class="muted">No account or API key. Your answer stays in this page and is not sent anywhere. These are simple word checks for English answers, not AI scoring.</p>
+  <div class="card">
+    <label for="question"><strong>Question</strong></label>
+    <select id="question">
+      <option>Tell me about yourself.</option>
+      <option>Why do you want this role?</option>
+      <option>Tell me about a project you are proud of.</option>
+      <option>What is a weakness you are working on?</option>
+      <option>Tell me about a time you disagreed with a teammate.</option>
+    </select>
+    <label for="answer" class="muted">Type your answer as you would say it.</label>
+    <textarea id="answer" maxlength="3000"></textarea>
+    <button type="button" id="check">Check my answer</button>
+  </div>
+  <div id="results" aria-live="polite"></div>
+  <p class="muted">In the app, practice uses your résumé and the job description, asks follow-ups and gives AI feedback (needs your own API key in the Windows preview). <a href="https://github.com/vsv2014/MockMate/releases/tag/v1.7.0">Windows preview</a></p>
+</main>
+<script>
+(function () {
+  var question = document.getElementById('question')
+  var answer = document.getElementById('answer')
+  var results = document.getElementById('results')
+  var attempts = []
+
+  function checks(text) {
+    var words = text.split(/\s+/).filter(Boolean).length
+    var fillers = (text.match(/\b(um+|uh+|basically|actually|like i said|you know|kind of|sort of)\b/gi) || []).length
+    return [
+      'Length: ' + words + ' words. ' + (words < 60 ? 'Add more detail; aim for about 60 to 200.' : words > 200 ? 'Shorten it; aim for about 60 to 200.' : 'A good length to say aloud.'),
+      'Filler phrases: ' + fillers + '. ' + (fillers > 2 ? 'Try cutting some.' : 'Fine.'),
+      /\bI (built|made|led|created|designed|fixed|learned|organi[sz]ed|solved|wrote|improved|managed|started|worked|decided|asked)\b/i.test(text)
+        ? 'Your own action: found.' : 'Your own action: not spotted. Say what you did, for example "I built…".',
+      /\d|for example|for instance/i.test(text)
+        ? 'Concrete detail: found.' : 'Concrete detail: not spotted. Add a number or an example.'
+    ]
+  }
+
+  function element(tag, text) {
+    var node = document.createElement(tag)
+    node.textContent = text
+    return node
+  }
+
+  function render() {
+    results.replaceChildren()
+    attempts.slice(-2).forEach(function (attempt, index, shown) {
+      var card = element('div', '')
+      card.className = 'card'
+      card.appendChild(element('strong', shown.length === 1 ? 'Your checks' : index === 0 ? 'Previous attempt' : 'Latest attempt'))
+      var list = element('ul', '')
+      checks(attempt).forEach(function (line) { list.appendChild(element('li', line)) })
+      card.appendChild(list)
+      results.appendChild(card)
+    })
+    if (attempts.length) results.appendChild(element('p', 'Edit your answer and check again to compare.'))
+  }
+
+  document.getElementById('check').addEventListener('click', function () {
+    var text = answer.value.trim()
+    if (!text) { results.replaceChildren(element('p', 'Type an answer first.')); return }
+    attempts.push(text)
+    render()
+  })
+  question.addEventListener('change', function () { attempts = []; answer.value = ''; render() })
+})()
+</script>
+</body>
+</html>
