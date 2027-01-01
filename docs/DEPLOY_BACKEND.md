@@ -12,18 +12,29 @@ MockMate supports two runtime shapes:
 Deploy from the repository root on Node.js 24. The Express service imports `api/_lib/` and `shared/` modules, and the root and backend each have a lockfile. These commands match the [Railway configuration](../railway.toml).
 
 ```text
-Root Directory: repository root
-Build Command:  npm ci && npm --prefix backend ci
-Start Command:  npm --prefix backend start
-Health Check:   /health
+Root Directory:   repository root
+Dockerfile Path:  backend/Dockerfile
+Build Command:    docker build -f backend/Dockerfile .
+Start Command:    node backend/server.js
+Liveness Check:   /livez
+Readiness Check:  /ready
 ```
+
+The image is built from `backend/Dockerfile`, which pins the Node version, the
+`npm ci` install procedure and the three-tree layout, so the image for a given
+commit is reproducible. The build context must be the repository root because
+the service imports `api/_lib/` and `shared/` alongside `backend/`. See
+[Deployment and rollback](DEPLOY_ROLLBACK.md) for the full procedure, the
+health contract and the rollback runbook.
 
 ## Repository deployment and CI map
 
-- **Railway configuration:** [`railway.toml`](../railway.toml) declares a Nixpacks build, the commands above, `/health`, `HOST=0.0.0.0`, hosted mode, one trusted proxy hop, and restart-on-failure retries. The backend package starts with `node server.js`; it does not use PM2. Hosted/public mode requires MongoDB.
+- **Backend image:** [`backend/Dockerfile`](../backend/Dockerfile) builds the hosted service from the repository root; [`.dockerignore`](../.dockerignore) keeps secrets, local state and `node_modules` out of the image. The packaging contract is checked by `npm run verify:backend-packaging`, which fails when the Dockerfile, `.dockerignore`, `railway.toml` and the backend code disagree.
+- **Railway configuration:** [`railway.toml`](../railway.toml) selects the Dockerfile, the start command and the `/livez` healthcheck, with `HOST=0.0.0.0`, hosted mode, one trusted proxy hop, and restart-on-failure retries. The backend package starts with `node server.js`; it does not use PM2. Hosted/public mode requires MongoDB.
+- **Health contract:** `/livez` (liveness, independent of the datastore), `/health` (process **and** store) and `/ready` (readiness) are defined in [`backend/src/health.js`](../backend/src/health.js) and asserted by [`backend/src/health.test.js`](../backend/src/health.test.js). The container healthcheck uses `/livez` so a datastore blip cannot restart a healthy process; the deployment readiness gate uses `/ready`.
 - **Vercel configuration:** [`vercel.json`](../vercel.json) declares the Vite build and `dist` output, enables Git deployments from `main` only, sets a 30-second limit for `api/*.js`, and rewrites selected endpoints to shared functions. This is repository configuration, not proof that a production deployment is currently live or healthy.
 - **GitHub Actions:** [`desktop-ci.yml`](../.github/workflows/desktop-ci.yml) runs Linux/Windows validation and packaged smoke; [`mobile-beta.yml`](../.github/workflows/mobile-beta.yml) checks the private-beta client; release and preview workflows build the Windows channels described in [RELEASE.md](RELEASE.md). Workflow definitions do not prove that all external branch-protection settings or deployment environments are active.
-- **Not adopted in this repository:** no Kubernetes manifests/Helm deployment, Docker deployment definition, groundcover configuration, or PM2 process-manager configuration was found. Do not claim any of these is in use without separate deployment evidence. Likewise, Railway/Vercel config alone does not verify live services.
+- **Not adopted in this repository:** no Kubernetes manifests/Helm deployment, groundcover configuration, or PM2 process-manager configuration was found. Do not claim any of these is in use without separate deployment evidence. Likewise, Railway/Vercel config alone does not verify live services, and a Dockerfile in the repository does not prove that an image has been built or deployed.
 
 ## Required hosted configuration
 

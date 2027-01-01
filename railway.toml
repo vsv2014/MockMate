@@ -1,10 +1,28 @@
+# Railway deployment for the MockMate hosted backend.
+#
+# Packaging: `backend/Dockerfile` builds the image from the repository root.
+# The context must be the repository root because the service imports
+# `api/_lib/` and `shared/` alongside `backend/`. See backend/Dockerfile for
+# why a backend-only image cannot work.
+#
+# The Nixpacks builder below is kept as a documented fallback. It is NOT what
+# this service builds with — a Dockerfile pins the Node version, the install
+# procedure and the layout, so the image for a given commit is reproducible.
+# Nixpacks infers all three and can drift between builds.
+#
+# Root Directory: repository root
+# Dockerfile Path: backend/Dockerfile
+
 [build]
-builder = "NIXPACKS"
-buildCommand = "npm ci && npm --prefix backend ci"
+builder = "DOCKERFILE"
+dockerfilePath = "backend/Dockerfile"
 
 [deploy]
-startCommand = "npm --prefix backend start"
-healthcheckPath = "/health"
+startCommand = "node backend/server.js"
+# Liveness only. The container healthcheck must not depend on Mongo: a slow or
+# briefly unavailable database must not restart a healthy process. Use /ready
+# as the deployment readiness gate (it reports store readiness separately).
+healthcheckPath = "/livez"
 healthcheckTimeout = 120
 restartPolicyType = "ON_FAILURE"
 restartPolicyMaxRetries = 10

@@ -43,6 +43,7 @@
     "verify:auth-config": "node scripts/verify-auth-config-majors.mjs",
     "verify:express5": "node scripts/verify-express5.mjs",
     "verify:architecture": "node scripts/verify-architecture-boundaries.mjs",
+    "verify:backend-packaging": "node scripts/verify-backend-packaging.mjs",
     "verify:duplication": "node scripts/verify-duplication.mjs",
     "verify:composio-sdk": "node scripts/verify-composio-sdk.mjs",
     "verify:public-boundary": "node scripts/verify-public-boundary.mjs",
