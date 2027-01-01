@@ -263,6 +263,17 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
     }
     return flow
   }
+  function cancelFlow(owner, id) {
+    assertOwner(owner)
+    const flow = flows.get(id)
+    if (!flow) return { cancelled: false }
+    if (flow.owner !== owner) fail('Authorization flow not found for this account')
+    flows.delete(id)
+    if (flow.status === 'success') return { cancelled: false }
+    flow.status = 'cancelled'
+    flow.server?.close()
+    return { cancelled: true }
+  }
   async function startGithub(owner, clientId, { privateRepos = false } = {}) {
     ensureEncryption()
     const client = clean(clientId, 160)
@@ -826,7 +837,7 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
     if (livePaused) for (const controller of activeSyncs.values()) controller.abort()
   }
   function close() { for (const flow of flows.values()) { try { flow.server?.close() } catch {} }; flows.clear() }
-  return { state, setActive, removeAccount, verifyAccount, startGithub, startGoogle, pollFlow, listSources, readSource,
+  return { state, setActive, removeAccount, verifyAccount, startGithub, startGoogle, pollFlow, cancelFlow, listSources, readSource,
     subscribe, setSync, unsubscribe, syncNow, acknowledgeSync, reportApplyFailure, purgeOwner, setLivePaused, close,
     _forTests: { saveConnected, readVault, sourceCheck } }
 }

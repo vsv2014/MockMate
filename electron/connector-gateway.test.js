@@ -231,7 +231,7 @@ describe('native connected account security and sync', () => {
     } finally { scoped.close() }
   })
   it.each(['identity', 'owner'].flatMap(phase =>
-    ['purge', 'close', 'expire', 'unchanged'].map(action => [phase, action])))
+    ['purge', 'close', 'expire', 'cancel', 'unchanged'].map(action => [phase, action])))
   ('rejects invalidated GitHub authorization during %s: %s', async (phase, action) => {
     let release, signalStarted, clock = 1000
     const started = new Promise(resolve => { signalStarted = resolve })
@@ -261,6 +261,7 @@ describe('native connected account security and sync', () => {
       await started
       if (action === 'purge') scoped.purgeOwner('account-a')
       if (action === 'close') scoped.close()
+      if (action === 'cancel') assert.deepEqual(scoped.cancelFlow('account-a', flowId), { cancelled: true })
       if (action === 'expire') clock += 10 * 60 * 1000 + 1
       release()
       if (action === 'unchanged') {
@@ -950,7 +951,7 @@ describe('native connected account security and sync', () => {
     } finally { google.close() }
   })
 
-  it.each(['purge', 'close', 'expire', 'unchanged'])
+  it.each(['purge', 'close', 'expire', 'cancel', 'unchanged'])
   ('does not revive Google authorization invalidated during owner verification: %s', async action => {
     let opened, releaseOwner, ownerStarted, clock = 1000
     const started = new Promise(resolve => { ownerStarted = resolve })
@@ -977,6 +978,7 @@ describe('native connected account security and sync', () => {
       await started
       if (action === 'purge') google.purgeOwner('account-a')
       if (action === 'close') google.close()
+      if (action === 'cancel') assert.deepEqual(google.cancelFlow('account-a', flowId), { cancelled: true })
       if (action === 'expire') clock += 10 * 60 * 1000 + 1
       releaseOwner('account-a')
       // Drain the callback continuation after the deferred ownership check.
@@ -989,6 +991,38 @@ describe('native connected account security and sync', () => {
         assert.equal(JSON.stringify(google._forTests.readVault()).includes('GOOGLE_PRIVATE_TOKEN'), false)
         await assert.rejects(google.pollFlow('account-a', flowId), /not found|expired/)
       }
+    } finally { google.close() }
+  })
+
+  it('releases stopped Google authorizations and closes their loopback receivers', async () => {
+    const opened = []
+    const google = createConnectorGateway({
+      userData: dir,
+      safeStorage: { isEncryptionAvailable: () => true },
+      openExternal: async url => opened.push(new URL(url)),
+      fetchImpl: async () => { throw Error('Unexpected provider request') },
+    })
+    try {
+      const start = () => google.startGoogle('account-a', 'googledrive', '123456-mockmate.apps.googleusercontent.com')
+      const stopped = []
+      for (let i = 0; i < 3; i++) {
+        const { flowId } = await start()
+        assert.deepEqual(google.cancelFlow('account-a', flowId), { cancelled: true })
+        assert.deepEqual(google.cancelFlow('account-a', flowId), { cancelled: false })
+        stopped.push(flowId)
+      }
+      const next = await start()
+      for (const [i, flowId] of stopped.entries()) {
+        const auth = opened[i]
+        const callback = new URL(auth.searchParams.get('redirect_uri'))
+        callback.search = new URLSearchParams({ state: auth.searchParams.get('state'), code: 'fixture' })
+        await assert.rejects(fetch(callback, { signal: AbortSignal.timeout(1000) }),
+          error => error.cause?.code === 'ECONNREFUSED')
+        await assert.rejects(google.pollFlow('account-a', flowId), /not found/)
+      }
+      assert.throws(() => google.cancelFlow('account-b', next.flowId), /not found/)
+      assert.equal((await google.pollFlow('account-a', next.flowId)).status, 'pending')
+      assert.deepEqual(google.state('account-a').accounts, [])
     } finally { google.close() }
   })
 

@@ -19,12 +19,12 @@ const safeTarVersion = '8.1.9'
 const expectedPackagingOverrides = {
   '@electron/asar': '4.3.4',
   '@electron/universal': '3.0.6',
-  glob: '14.0.9',
+  glob: '15.0.14',
 }
 const expectedResolvedPackaging = {
   'node_modules/@electron/asar': '4.3.4',
   'node_modules/@electron/universal': '3.0.6',
-  'node_modules/glob': '14.0.9',
+  'node_modules/glob': '15.0.14',
   'node_modules/minimatch': '11.0.18',
   'node_modules/filelist/node_modules/minimatch': '5.1.9',
   'node_modules/rimraf': '4.3.1',
