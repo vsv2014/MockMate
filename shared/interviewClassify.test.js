@@ -220,3 +220,34 @@ describe('changing multi-turn requirements', () => {
     expect(result.playbookKey).toBe('behavioral')
   })
 })
+
+describe('pilot expansion regressions (2027-01-01)', () => {
+  const eng = { targetRole: 'Backend Engineer' }
+  const pm = { targetRole: 'Product Manager' }
+
+  it('routes hypothetical people-scenarios ending in "What do you do?" to behavioral, not experience', () => {
+    expect(classifyTurn({ question: 'A teammate keeps underperforming and others complain. What do you do?', profile: eng }).questionType).toBe('behavioral')
+    expect(classifyTurn({ question: 'An employee underperforms but is well-liked. What do you do?', profile: eng }).questionType).toBe('behavioral')
+    // Standalone job-history phrasing stays experience.
+    expect(classifyTurn({ question: 'What do you do?', profile: eng }).questionType).toBe('experience')
+  })
+
+  it('routes first-person tech experience to experience even when a system-design keyword is present', () => {
+    expect(classifyTurn({ question: 'Tell me about your experience with Kafka.', profile: eng }).questionType).toBe('experience')
+    expect(classifyTurn({ question: 'How did you use Redis at FleetPulse?', profile: eng }).questionType).toBe('experience')
+  })
+
+  it('routes "what happens when X fails" knowledge questions to technical, not system_design', () => {
+    expect(classifyTurn({ question: 'What happens when a Kafka partition leader fails?', profile: eng }).questionType).toBe('technical')
+  })
+
+  it('routes "how would you measure success" to product_case for product profiles', () => {
+    expect(classifyTurn({ question: 'How would you measure success for a new feature?', profile: pm }).questionType).toBe('product_case')
+  })
+
+  it('treats polite pause phrasings as logistical, actionable asks as not', () => {
+    expect(isLogisticalCheck('Sorry, just one minute')).toBe(true)
+    expect(isLogisticalCheck('Just a minute')).toBe(true)
+    expect(isLogisticalCheck('Sorry, just one minute, can you write the code?')).toBe(false)
+  })
+})
