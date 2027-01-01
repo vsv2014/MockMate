@@ -15,6 +15,11 @@
  * verdict. This module is pure arithmetic over a recorded matrix: no network, no keys, no provider
  * calls, no environment reads.
  *
+ * Placement note: §7 P2-3 of the assessment named `evals/models/benchmark.mjs` as the home for these
+ * metrics. They live here instead, because that harness measures latency and throughput streams while
+ * these score an arm×case matrix; `evals/models/benchmark.mjs` should import this module when a live
+ * arm actually produces the matrix, rather than the definitions being written twice.
+ *
  * Honesty rules baked into the API, because this repo's failure mode is confident numbers:
  *   - an arm with no data returns `null` with a `reason`; it never returns 0 (0 reads like a loss),
  *   - cases an arm skipped are dropped and named in `dropped`, never imputed,

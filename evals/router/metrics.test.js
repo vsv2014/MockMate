@@ -1,14 +1,14 @@
 // Offline router-quality metrics: definitions from LLMRouterBench (arXiv:2601.07206).
 //
-// WHY THIS FILE EXISTS. docs/AI_COMPETITIVE_ASSESSMENT_2027-01-01.md §6 row 8 records that MockMate's
-// model router is `UNPROVEN`: the repo asserts routing *decisions* (`pickTier` / `pickPlaybook` are
-// unit-tested) but has never measured whether the router beats the one baseline that matters —
-// "fix one model for everything". Published results say routers including commercial ones usually
-// lose that comparison, so the honest default assumption is that ours does too until shown otherwise.
-// The blocker is not keys, it is that no code computed the numbers: arms C/D/G in evals/pilot were
-// declared `not_run` with a note telling a future human to "measure Gain@BestSingle", and nothing
-// defined what that meant. This module defines them, so an authorized live run produces a verdict
-// instead of a pile of scores.
+// WHY THIS FILE EXISTS. docs/AI_COMPETITIVE_ASSESSMENT_2027-01-01.md §6 row 3 (Routing / lanes /
+// fallback) closes with "No falsifiable router metric yet" and P2-3 asks for exactly these three
+// metrics: the repo asserts routing *decisions* (`pickTier` / `pickPlaybook` are unit-tested) but has
+// never measured whether the router beats the one baseline that matters — "fix one model for
+// everything". Published results say routers including commercial ones usually lose that comparison,
+// so the honest default assumption is that ours does too until shown otherwise. The blocker was not
+// keys: arms C/D/G in evals/pilot were declared `not_run` with a note telling a future human to
+// "measure Gain@BestSingle", and nothing defined what that meant. This module defines them, so an
+// authorized live run produces a verdict instead of a pile of scores.
 //
 // Zero provider calls. Everything here is arithmetic over a recorded score matrix.
 
