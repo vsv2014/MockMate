@@ -391,9 +391,15 @@ though the function already splits internally on `/\r?\n/`. Converting `skills/*
 copy makes all nine skills fail; the LF checkout is clean. Two of the three fixing PRs also add the
 `.gitattributes` this repo has never had, which matters beyond parsing: `skills/registry.json` pins
 `artifactSha256` digests computed from **raw file bytes**
-(`scripts/generate-skill-discovery.test.js:53` compares a committed digest with a freshly built ZIP), so a
-CRLF checkout changes a build artifact's hash. This branch adds no fourth fix — the lesson went into
-`docs/EVALS.md` as a harness registry whose first rule is *run what exists before writing another one*.
+(`scripts/generate-skill-discovery.test.js:51-52` compares a committed `sourceDigest` and
+`artifactSha256` with hashes of freshly read bytes), so a CRLF checkout changes a build artifact's hash.
+**Predicted, then confirmed on exact-head CI:** `windows-tests` failed on this branch's head with the
+same two annotations plus the third one this analysis expects —
+`generate-skill-discovery.test.js:52 :: expected 'sha256:072a6c79…' to be 'sha256:876237f5…'`. That is
+why all three fixing PRs (#214, #220, #223) independently land the same `.gitattributes` (`* text=auto
+eol=lf`), which the repo has never had: a parser-only fix leaves the digest assertions red. This branch
+adds no fourth fix — the lesson went into `docs/EVALS.md` as a harness registry whose first rule is *run
+what exists before writing another one*.
 
 **P2-3, offline half done.** `evals/router/metrics.js` now defines `Gain@BestSingle`, `Gap@Oracle` and
 `CostSave` with a seeded paired bootstrap CI, and `npm run evals:router` renders them from a pilot
