@@ -135,6 +135,34 @@ export const MODEL_LIFECYCLE = {
     },
     'text-embedding-004': { status: 'retired', retirementAt: '2026-01-14', suggestedAlternative: 'gemini-embedding-001', source: 'https://ai.google.dev/gemini-api/docs/deprecations', verifiedAt: '2026-12-22' },
     'gemini-3.1-flash-tts-preview': { status: 'deprecated', retirementAt: '2027-01-30', suggestedAlternative: 'gemini-3.8-flash-tts', source: 'https://ai.google.dev/gemini-api/docs/deprecations', verifiedAt: '2026-12-22', note: 'Preview TTS model; production replacement is gemini-3.8-flash-tts (or gemini-3.8-flash-lite-tts). MockMate has no TTS calls today — defensive entry.' },
+
+    // ── Native bidirectional (speech-to-speech) audio ───────────────────────
+    // MockMate does NOT call the Live API: Solo practice speaks interviewer
+    // turns with the browser's speechSynthesis and shows answers as text, which
+    // keeps the transcript exactly equal to what was generated — the thing
+    // evaluateSolo/groundedSoloGaps grade. These entries exist so that a future
+    // native-audio attempt cannot repeat the mistake that broke a competitor's
+    // headline feature: wiring a model ID that had already been retired.
+    'gemini-live-2.5-flash-native-audio': {
+      status: 'retired', retirementAt: '2026-12-13', suggestedAlternative: 'gemini-3.8-live',
+      source: 'https://docs.cloud.google.com/gemini/platform/models/model-versions', verifiedAt: '2027-01-01',
+      note: 'Vertex AI publisher model; calls have returned 404 since 2026-12-13. A native-audio implementation copied from a 2026 tutorial would fail on its first request. No MockMate call path — defensive entry.',
+    },
+    'gemini-2.5-flash-native-audio-preview-12-2025': {
+      status: 'deprecated', retirementAt: '2027-03-31', suggestedAlternative: 'gemini-3.8-live',
+      source: 'https://ai.google.dev/gemini-api/docs/deprecations', verifiedAt: '2027-01-01',
+      note: 'Gemini API Live endpoint shuts down 2027-03-31. Google already refuses it for new API keys. Do not build on this ID. No MockMate call path — defensive entry.',
+    },
+    'gemini-3.8-live': {
+      status: 'supported',
+      source: 'https://docs.cloud.google.com/gemini/platform/models/model-versions', verifiedAt: '2027-01-01',
+      note: 'GA real-time voice model, the replacement Google names for every retired native-audio ID. NOT wired: adopting native audio is an open experiment (docs/NATIVE_VOICE_DECISION.md), not a supported path, because it would require transcribing the interviewer back to text before grading.',
+    },
+    'gemini-3.8-flash-tts': {
+      status: 'supported',
+      source: 'https://ai.google.dev/gemini-api/docs/deprecations', verifiedAt: '2027-01-01',
+      note: 'Server-side TTS replacement for the retiring preview models. Not used: Solo speaks through the browser, which costs nothing and needs no audio provider. Listed so the deprecation chain resolves.',
+    },
   },
 
   // ── OpenAI ────────────────────────────────────────────────────────────────
