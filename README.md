@@ -11,10 +11,10 @@ MockMate is a desktop-first AI workspace for interview preparation, practice, se
 <!-- product-release:start -->
 **[Download the v1.7.0 Windows preview](https://github.com/vsv2014/MockMate/releases/tag/v1.7.0)** · [Installer](https://github.com/vsv2014/MockMate/releases/download/v1.7.0/MockMate-Personal-Preview-1.7.0-UNSIGNED.exe) · [SHA-256 checksums](https://github.com/vsv2014/MockMate/releases/download/v1.7.0/SHA256SUMS.txt)
 
-Published 2026-12-03 from `e411dcf`. This is an unsigned, isolated Windows x64 prerelease, BYOK-only and manually updated. Windows SmartScreen may warn or block it. Verify the checksum before installing. There is no current public macOS or Linux installer. The source manifest version is 1.7.1; changes merged after this preview are not included in its installer.
+Published 2026-12-03 from `e411dcf`. This is an unsigned, isolated Windows x64 prerelease, BYOK-only and manually updated. Windows SmartScreen may warn or block it. Verify the checksum before installing. There is no current public macOS or Linux installer. The source manifest version is 1.8.0; changes merged after this preview are not included in its installer.
 <!-- product-release:end -->
 
-**v1.7.1 native test candidate — not publicly released.** The v1.7.1 web application is deployed to production. Windows installer CI, Android test APK CI and iOS Simulator compilation passed; native distribution and physical acceptance are pending. A physical iPhone requires Apple signing/provisioning. No public download links change until verified publication. [Tester guide](docs/TEST_RELEASE_v1.7.1.md) · [Builds](https://github.com/vsv2014/MockMate/actions)
+**v1.8.0 source — not publicly released.** No 1.8.0 Windows, Android or iOS builds have been made yet. The earlier v1.7.1 test builds do not include the newest changes. A physical iPhone requires Apple signing/provisioning. [v1.7.1 tester guide](docs/TEST_RELEASE_v1.7.1.md) · [Builds](https://github.com/vsv2014/MockMate/actions)
 
 GitHub Releases lists published builds. The validation record tracks which functions have been checked on each exact build, including outstanding Windows and macOS installer, audio, capture, and update tests. [All releases](https://github.com/vsv2014/MockMate/releases) · [Validation record](docs/evidence/VALIDATION_STATUS.md)
 
