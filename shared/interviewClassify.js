@@ -7,17 +7,57 @@
  *
  * Prompt / classifier version — bump when matching rules or contextNeeds change.
  */
-export const CLASSIFIER_VERSION = 'classify_v3_live_followups'
+export const CLASSIFIER_VERSION = 'classify_v4_logistics_wrapped'
 
-/** Meeting mechanics are not interview questions and should never consume an LLM call. */
+/**
+ * Meeting mechanics are not interview questions and should never consume an LLM call.
+ *
+ * Real speech wraps them in hesitation and politeness — "Can you hear me okay?", "Sorry, my mic
+ * was muted, one second." — which a start-anchored-only pattern let through to a paid generation
+ * (both were measured misses in evals/pilot). The rule is therefore composed from bounded LITERAL
+ * chunks and stays anchored end-to-end: an utterance counts as logistical only if EVERY chunk is
+ * a connectivity check, a pause request or a bare acknowledgement. A substantive request cannot
+ * hide behind a filler prefix ("Can you hear me explain your caching design?",
+ * "Sorry, one second — actually, explain the tradeoff first.", "Okay, can you write the code?" all
+ * stay actionable, and are asserted in shared/interviewClassify.test.js).
+ */
+const LOGISTICS_SEP = '[\\s,;:.!?\u2014\u2013]+'
+// A chunk may end the utterance with no trailing punctuation at all ("you're on mute").
+const LOGISTICS_SEP_OR_EMPTY = '[\\s,;:.!?\u2014\u2013]*'
+// Bare acknowledgement / hesitation words. Never a request for anything.
+const LOGISTICS_FILLER = 'good enough|that[\\u2019\']?s good enough|got it|gotcha|makes sense|sounds good|sounds right'
+  + '|sounds great|looks good|that works|that help(?:s|ed)|no worries|no problem|thank you|thanks'
+  + '|not yet|sorry|oops|um+|uh+|ah+|well|so|look|hey|hi|hello|yes|yeah|yep|nope|okay|ok|kay'
+  + '|right|alright|sure|fine|good|great|clear|absolutely|exactly|understood|ty|bye|now|anyway'
+// Trailing politeness that can follow a connectivity check without changing its meaning.
+const LOGISTICS_TAG = `(?:${LOGISTICS_FILLER}|to me|from my side|from your side|on your end)`
+const LOGISTICS_MECHANICS = 'am i audible|can you (?:hear|see) me|is (?:it|this|that|my screen|the screen) visible(?: (?:to|for) you)?'
+  + '|can you see (?:it|this|that|my screen)|is (?:the )?(?:audio|screen share|sound) (?:fine|clear|working|muted|off)'
+  + `|(?:my|the) (?:mic|audio|mike)(?: share)? (?:is|was|['\u2019]?s|was being) (?:muted|off|not working|broken|muffl(?:ed|ing)|quiet)`
+  + `|(?:my|the) (?:mic|audio|mike) w(?:as|a[sz]|a[sz])? muted|are you (?:able to )?(?:hear|see) me`
+  + `|(?:i|you)[\u2019']?re on mute|i[\u2019']m on mute|(?:i|we)(?:[\u2019']?m| are)? (?:cutting out|breaking up|on a delay)`
+const LOGISTICS_PAUSE = '(?:just\\s+)?give me\\s+(?:a|one|30|60)\\s+(?:second|sec|secs|seconds|moment|minute)'
+  + '|(?:one|a)\\s+(?:quick\\s+)?(?:second|sec|secs|seconds|moment|minute)|hang on|hold on'
+  + `|hold\\s+on(?:${LOGISTICS_SEP}(?:a|one)\\s+(?:sec|second|moment|minute))?`
+  + `|i[\u2019']ll\\s+(?:be right back|come back in a minute|grab (?:my|the) [a-z][a-z ]{1,24})`
+  + `|back\\s+(?:now|with you)`
+
+const logisticsChunk = new RegExp(
+  `^(?:(${LOGISTICS_MECHANICS})(?:${LOGISTICS_SEP}${LOGISTICS_TAG})?|${LOGISTICS_PAUSE}|${LOGISTICS_FILLER})${LOGISTICS_SEP_OR_EMPTY}`,
+  'i',
+)
+
 export function isLogisticalCheck(question = '') {
-  const q = String(question || '').trim()
-  if (/^(?:(?:hello|hi)[,.!? ]*)?(?:am i audible|can you hear me|is (?:it|this|that|my screen) visible(?: (?:to|for) you)?|can you see (?:it|this|that|my screen)|is (?:the )?(?:audio|screen share) (?:fine|clear|working)|are you (?:able to )?(?:hear|see) me)(?:\s+(?:now|from (?:my|your) side))?[?.! ]*$/i.test(q)) return true
-  // Short acknowledgments are not a request to regenerate the previous answer.
-  // Keep this anchored: "Okay, can you write the code?" MUST remain actionable.
-  if (/^(?:(?:hello|hi|hey|yes|yeah|yep|okay|ok|right|sure|fine|absolutely|exactly|understood|got it|good enough|that's good enough|thank you|thanks|bye)[\s,.!?]+){1,8}$/i.test(q + ' ')) return true
-  if (/^(?:(?:just\s+)?give me\s+(?:a|one)\s+(?:second|moment|minute)|(?:one|a)\s+(?:second|moment|minute)|hold on(?:\s+a\s+(?:moment|second))?|i'?ll\s+(?:be right back|come back in a minute))[.!,\s]*$/i.test(q)) return true
-  return false
+  let rest = String(question || '').trim()
+  // Bounded: at most six chunks, so this stays a cheap linear scan on a Live hot path.
+  for (let chunks = 0; rest && chunks < 6; chunks++) {
+    const match = logisticsChunk.exec(rest)
+    if (!match) return false
+    const next = rest.slice(match[0].length)
+    if (next.length === rest.length) return false
+    rest = next.trim()
+  }
+  return rest === ''
 }
 
 /** @typedef {'software_engineering'|'AI_ML'|'data'|'product'|'business_analysis'|'program_management'|'sales'|'business_development'|'marketing'|'finance'|'operations'|'customer_success'|'customer_support'|'HR'|'design'|'consulting'|'leadership'|'domain_specific'|'unknown'} RoleFamily */

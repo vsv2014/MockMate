@@ -45,6 +45,13 @@ describe('AI pilot benchmark hygiene', () => {
     expect(out.summary.tierRouting).toBe(`${out.deterministic.routing.length}/${out.deterministic.routing.length}`)
     expect(out.summary.screenRelevanceGate).toBe('3/3')
     expect(out.summary.codeContractDetection).toBe('13/13')
+    // Meeting-mechanics coverage was 26/28 at ff21720; the anchored-but-wrapped fix
+    // (shared/interviewClassify.js classify_v4_logistics_wrapped) closed both misses. A regression
+    // here means a real question is being dropped, or a paid call is being wasted on "can you hear me".
+    const [skipOk, skipTotal] = out.summary.skipDetection.split('/').map(Number)
+    expect(skipTotal).toBeGreaterThan(0)
+    expect(skipOk, `skip/logistical detection regressed: ${out.summary.skipDetection}`).toBe(skipTotal)
+    expect(out.summary.promptContractFailures).toEqual([])
     expect(out.summary.contextPlacementFailures).toEqual([])
     expect(out.summary.implementationGate.recall).toBe(1)
     // Grounded-gap validator must accept exactly the two verbatim quotes and reject the rest.
