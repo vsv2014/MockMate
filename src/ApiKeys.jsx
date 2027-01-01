@@ -497,6 +497,8 @@ export default function ApiKeysPanel({ onSaved, showStatus = false, onModeChange
           desc="Routes through MockMate’s authenticated backend with platform keys. Requires sign-in and a configured hosted API. Until then, add BYOK keys so Live/Solo still work."
           checks={['No personal API keys (when hosted)', 'Automatic model routing', 'Built-in failover', 'Usage caps may apply', 'Needs account + hosted API']}
           cta={managedSelectable ? 'Use Managed AI' : (MANAGED_AVAILABLE ? 'Sign in to use Managed AI' : 'Coming after hosted launch')} />
+        {/* BYOK accent is the app's one deliberate secondary (violet): it distinguishes
+            BYOK from the teal Managed card. Brand accent stays teal — see src/auth/tokens.js. */}
         <ProviderCard value="byok" selected={mode === 'byok'} onSelect={() => setMode('byok')}
           icon="🔑" accent="#8b5cf6" title="Bring your own API key" subtitle="Use your own provider keys"
           recommended={!managedSelectable}

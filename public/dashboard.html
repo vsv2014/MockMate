@@ -10,17 +10,17 @@
 <style>
   *{box-sizing:border-box;margin:0;padding:0}
   :root{
-    --bg:#0a0a0e; --card:#16161d; --card2:#1c1c25;
+    --bg:#050d12; --card:#0a1a20; --card2:#10262e;
     --line:rgba(255,255,255,0.07); --line2:rgba(255,255,255,0.13);
     --t1:rgba(255,255,255,0.92); --t2:rgba(255,255,255,0.55); --t3:rgba(255,255,255,0.32);
-    --purple:#8b5cf6; --purple-deep:#7c3aed; --grad:linear-gradient(135deg,#7c3aed,#f97316);
+    --teal:#14b8a6; --teal-deep:#0f766e; --grad:linear-gradient(135deg,#0f766e,#115e59);
     --live:#fb5d6a; --solo:#5b9dff; --job:#34d399; --resume:#f5a524; --ok:#22c55e;
     --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,system-ui,sans-serif;
   }
   body{
     font-family:var(--font);color:var(--t1);-webkit-font-smoothing:antialiased;min-height:100vh;
     background:
-      radial-gradient(900px 500px at 18% -5%,rgba(124,58,237,0.16),transparent 60%),
+      radial-gradient(900px 500px at 18% -5%,rgba(20,184,166,0.16),transparent 60%),
       radial-gradient(800px 500px at 95% 108%,rgba(249,115,22,0.10),transparent 55%),
       var(--bg);
   }
@@ -30,16 +30,16 @@
   /* top bar */
   .topbar{display:flex;align-items:center;gap:14px;padding:16px 0;border-bottom:1px solid var(--line)}
   .brand{display:flex;align-items:center;gap:10px;font-weight:600;font-size:15px}
-  .mark{width:28px;height:28px;border-radius:9px;background:var(--grad);display:grid;place-items:center;box-shadow:0 4px 14px -4px var(--purple-deep)}
+  .mark{width:28px;height:28px;border-radius:9px;background:var(--grad);display:grid;place-items:center;box-shadow:0 4px 14px -4px var(--teal-deep)}
   .topbar .back{margin-left:18px;font-size:13px;color:var(--t2)}
   .topbar .back:hover{color:var(--t1)}
   .topbar .right{margin-left:auto;display:flex;align-items:center;gap:14px;position:relative}
-  .avatar{display:inline-flex;align-items:center;justify-content:center;border-radius:50%;background:rgba(124,58,237,0.18);color:var(--purple);font-weight:600}
+  .avatar{display:inline-flex;align-items:center;justify-content:center;border-radius:50%;background:rgba(20,184,166,0.18);color:var(--teal);font-weight:600}
   .avatar.sm{width:30px;height:30px;font-size:12px}
   .avatar.lg{width:48px;height:48px;font-size:17px}
   .userbtn{display:flex;align-items:center;gap:9px;background:none;border:none;color:var(--t1);cursor:pointer;font-family:inherit}
   .userbtn .nm{font-size:13px}
-  .plan{font-size:10px;font-weight:600;padding:2px 8px;border-radius:7px;background:rgba(124,58,237,0.15);color:#c4b5fd}
+  .plan{font-size:10px;font-weight:600;padding:2px 8px;border-radius:7px;background:rgba(20,184,166,0.15);color:#99f6e4}
   .plan.pro{background:rgba(245,165,36,0.16);color:#f5a524}
   .menu{position:absolute;right:0;top:calc(100% + 10px);min-width:160px;background:#14141a;border:1px solid var(--line);border-radius:12px;padding:6px;box-shadow:0 18px 40px rgba(0,0,0,0.45);display:none;z-index:20}
   .menu button{display:block;width:100%;text-align:left;background:none;border:none;color:var(--t1);font-family:inherit;font-size:13px;padding:9px 11px;border-radius:8px;cursor:pointer}
@@ -149,7 +149,7 @@
     <!-- recent sessions (synced) -->
     <div class="grid" style="margin-top:14px">
       <div class="panel">
-        <div class="ph"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--purple)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9 9 0 0 0-6.7 3M3 4v4h4M12 8v4l3 2"/></svg><span class="t">Recent Sessions</span></div>
+        <div class="ph"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--teal)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9 9 0 0 0-6.7 3M3 4v4h4M12 8v4l3 2"/></svg><span class="t">Recent Sessions</span></div>
         <div class="empty">
           <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="var(--t2)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9z"/><path d="M12 8v4l3 2"/></svg>
           <div class="et">No synced sessions yet</div>
@@ -159,7 +159,7 @@
       </div>
     </div>
 
-    <div class="footer">MockMate · your account works in the app and on the web · <a href="landing.html" style="color:var(--purple)">Official website</a></div>
+    <div class="footer">MockMate · your account works in the app and on the web · <a href="landing.html" style="color:var(--teal)">Official website</a></div>
   </div>
 
   <script src="/assets/mockmate-web-auth-config.js"></script>

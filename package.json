@@ -22,6 +22,7 @@
     "smoke": "node scripts/smoke.mjs",
     "smoke:api": "node scripts/api-smoke.mjs",
     "doctor": "node scripts/doctor.mjs",
+    "docs:build": "node scripts/build-docs.mjs",
     "verify": "node scripts/doctor.mjs && vite build && vitest run",
     "verify:platform": "node scripts/verify-platform-versions.mjs",
     "verify:vite-output": "node scripts/verify-vite-output.mjs",

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="public/icon.svg" alt="MockMate logo" width="112" height="112">
+</p>
+
 # MockMate
 
 **Prepare with context. Improve with evidence.**
@@ -105,9 +109,10 @@ The workspace can boot without AI keys. Configure your provider in Settings or u
 
 ## Documentation
 
+- Start with the branded [documentation site](public/docs/index.html) — install, AI keys, Solo and Live guides, Skills, security, troubleshooting, and FAQ.
 - Learn where the code lives and how requests, storage, and IPC fit together. [Architecture](docs/ARCHITECTURE.md)
 - Check the pending work and native release gates. [Roadmap](docs/ROADMAP.md) · [Release checklist](docs/RELEASE_CHECKLIST.md)
-- Find testing, deployment, operations, and historical records. [Documentation index](docs/README.md) · [Changelog](CHANGELOG.md)
+- Find testing, deployment, operations, and historical records. [Documentation index](docs/README.md) · [Documentation cleanup & publishing guide](docs/DOCUMENTATION.md) · [Changelog](CHANGELOG.md)
 
 ## License
 

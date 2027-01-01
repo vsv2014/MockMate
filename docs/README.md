@@ -1,6 +1,20 @@
+<p align="center">
+  <img src="../public/icon.svg" alt="MockMate" width="72" height="72">
+</p>
+
 # MockMate documentation
 
-**Main baseline:** after merged PR #185 (December 15, 2026). The current open PR #188 branch adds Windows-first local recording source; it is unmerged and not in the published installer. **Published installer:** v1.7.0 unsigned Windows preview (December 3). Read [release information](RELEASE.md) and [validation status](evidence/VALIDATION_STATUS.md) before making availability or readiness claims. Dated reviews preserve original status and do not supersede current guides.
+**Published installer:** v1.7.0 unsigned Windows preview (December 3, 2026). **Source:** v1.7.1 and newer merged work — including source-only features not in that installer. Read [release information](RELEASE.md) and [validation status](evidence/VALIDATION_STATUS.md) before making availability or readiness claims. Dated reviews preserve original status and do not supersede current guides.
+
+## Documentation site
+
+The curated, branded documentation site is generated from [`guide/`](guide/) into [`public/docs/`](../public/docs/index.html) (served at `/docs/index.html`):
+
+- [Get MockMate](guide/getting-started.md) · [AI keys & models](guide/ai-keys.md) · [Your first Interview Kit](guide/first-interview-kit.md)
+- [Solo practice](guide/solo-practice.md) · [Live companion](guide/live-companion.md) · [Resume Studio & Jobs](guide/resume-studio-and-jobs.md) · [Documents & connected sources](guide/connected-sources.md)
+- [Agent Skills](guide/agent-skills.md) · [Mobile companion](guide/mobile-app.md) · [Security & privacy](guide/security-and-privacy.md) · [Troubleshooting](guide/troubleshooting.md) · [FAQ](guide/faq.md) · [For developers](guide/developers.md)
+
+Regenerate after editing a guide: `npm run docs:build`. How the cleanup is organized, and where new docs belong: [Documentation cleanup & publishing guide](DOCUMENTATION.md).
 
 ## Start here
 
@@ -38,7 +52,7 @@
 
 ## Historical records
 
-The documents below preserve release notes, assumptions, and implementation evidence from their stated revisions. Use the current guides for setup and release decisions.
+The documents below preserve release notes, assumptions, and implementation evidence from their stated revisions. Use the current guides for setup and release decisions. The full categorized inventory of every Markdown file in the repository is in [DOCUMENTATION.md](DOCUMENTATION.md#appendix--inventory-of-every-markdown-file).
 
 <details>
 <summary>Historical release notes and validation</summary>
@@ -69,4 +83,4 @@ The documents below preserve release notes, assumptions, and implementation evid
 
 ## Keep this index current
 
-Update the owning guide when behavior or setup changes. Keep [`public/product-release.json`](../public/product-release.json) synchronized with the website, dashboard and README; run `node scripts/verify-public-release.mjs` before review. Distinguish published, source-only, private beta and proposed features. Do not rewrite dated test results. Put open work in the roadmap and test results in exact-revision evidence. Preserve release paths consumed by workflows or existing links. Keep raw interviews, credentials, screenshots, and customer data out of the repository.
+Update the owning guide when behavior or setup changes. User-facing guides belong in [`guide/`](guide/) and are published at [`public/docs/`](../public/docs/index.html) via `npm run docs:build` — see [DOCUMENTATION.md](DOCUMENTATION.md). Keep [`public/product-release.json`](../public/product-release.json) synchronized with the website, dashboard and README; run `node scripts/verify-public-release.mjs` before review. Distinguish published, source-only, private beta and proposed features. Do not rewrite dated test results. Put open work in the roadmap and test results in exact-revision evidence. Preserve release paths consumed by workflows or existing links. Keep raw interviews, credentials, screenshots, and customer data out of the repository.
