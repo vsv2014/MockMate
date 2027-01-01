@@ -214,8 +214,13 @@ export function packCandidateContext(profile = {}, extraContext = '', opts = {})
   const jdMode = needs.jd || 'none'
 
   // Soft: always allow RAG/extra when present — never hard-veto selected materials.
+  // Ordering is a caching property: identity + resume + JD are byte-stable for the whole
+  // session, retrieved documents are not. Prefix caches (OpenAI-compatible transports,
+  // Anthropic cache breakpoints) and Groq's rate-limit exemption for cached tokens stop at
+  // the first changed byte, so the per-turn block goes LAST and the stable head goes first.
+  // Which source wins is stated by CONTEXT_PRECEDENCE above, not by position, so reordering
+  // changes no instruction the model reads (docs/AI_COMPETITIVE_ASSESSMENT_2027-01-01.md §7 P1-1).
   if (hasRag && extra) {
-    parts.push(extra)
     if (resume && resumeMode !== 'none') {
       const cap = resumeMode === 'short' ? 500 : 800
       parts.push('RESUME FACT CARD (use only if relevant; do not invent; if retrieved sources conflict, acknowledge uncertainty):\n' + resume.slice(0, cap))
@@ -224,6 +229,7 @@ export function packCandidateContext(profile = {}, extraContext = '', opts = {})
       const cap = jdMode === 'short' ? 400 : 500
       parts.push('JD CONTEXT (use only if relevant):\n' + jd.slice(0, cap))
     }
+    parts.push(extra)
   } else {
     if (resume && resumeMode === 'full') {
       parts.push('CANDIDATE RESUME (ground truth — never invent beyond this):\n' + resume.slice(0, 3600))

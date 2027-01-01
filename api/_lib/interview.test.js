@@ -503,7 +503,11 @@ describe('packCandidateContext (source hierarchy + gating)', () => {
     expect(out).toMatch(/<retrieved_documents>/)
     expect(out).toMatch(/RESUME FACT CARD/)
     expect(out).not.toMatch(/CANDIDATE RESUME \(ground truth/)
-    expect(out.indexOf('<retrieved_documents>')).toBeLessThan(out.indexOf('RESUME FACT CARD'))
+    // Prioritization is asserted as a downgrade of the resume to a capped fact card plus the
+    // precedence sentence — NOT as position in the block. Retrieval now follows the stable head
+    // on purpose, so the session-invariant prefix can stay cached (see the two tests below).
+    expect(out).toMatch(/CONTEXT PRECEDENCE|Source precedence/i)
+    expect(out.indexOf('RESUME FACT CARD')).toBeLessThan(out.indexOf('<retrieved_documents>'))
   })
 
   it('includes custom voice instructions', () => {
@@ -538,6 +542,47 @@ describe('packCandidateContext (source hierarchy + gating)', () => {
     expect(out).toMatch(/SmartAssist/)
     expect(out).not.toMatch(/CANDIDATE RESUME \(ground truth/)
     expect(out).not.toMatch(/JOB DESCRIPTION/)
+  })
+
+  // Prefix stability is a throughput property, not a cosmetics one. OpenAI-compatible
+  // prefix caches, Anthropic cache breakpoints and Groq's rate-limit exemption for cached
+  // tokens all stop at the first changed byte, and retrieved documents change on nearly
+  // every Live turn while identity/résumé/JD do not. Retrieval used to be placed first,
+  // which invalidated the whole stable head each turn (docs/AI_COMPETITIVE_ASSESSMENT_2027-01-01.md §7 P1-1).
+  it('keeps a byte-identical stable head when only retrieval results change', () => {
+    const profile = {
+      name: 'Ada', targetRole: 'SWE', targetCompany: 'Acme', yearsExp: '6',
+      resume: 'Built Kafka pipelines at Acme. '.repeat(20),
+      jobDescription: 'Need Kafka + Go experience. '.repeat(10),
+    }
+    const rag = query => `RELEVANT FROM YOUR DOCUMENTS (ground the answer in these — they were retrieved for THIS question):\n- ${query}`
+    const turnA = packCandidateContext(profile, rag('Redis streams note'))
+    const turnB = packCandidateContext(profile, rag('Kafka exactly-once note'))
+    const stableHead = turnA.slice(0, turnA.indexOf('RELEVANT FROM YOUR DOCUMENTS'))
+    expect(stableHead.length).toBeGreaterThan(100)
+    expect(turnB.startsWith(stableHead)).toBe(true)
+    // The stable head must actually contain the identity/résumé/JD blocks it is meant to cache.
+    expect(stableHead).toMatch(/CANDIDATE IDENTITY/)
+    expect(stableHead).toMatch(/RESUME FACT CARD/)
+    expect(stableHead).toMatch(/JD CONTEXT|JOB DESCRIPTION/)
+  })
+
+  it('keeps every source present after reordering (nothing dropped or duplicated)', () => {
+    const profile = {
+      name: 'Ada', targetRole: 'SWE',
+      resume: 'Built Kafka pipelines at Acme. '.repeat(20),
+      jobDescription: 'Need Kafka + Go experience. '.repeat(10),
+    }
+    const rag = 'RELEVANT FROM YOUR DOCUMENTS (ground the answer in these — they were retrieved for THIS question):\n- Doc note about Redis'
+    const out = packCandidateContext(profile, rag)
+    expect(out.match(/RELEVANT FROM YOUR DOCUMENTS/g)).toHaveLength(1)
+    expect(out.match(/RESUME FACT CARD/g)).toHaveLength(1)
+    expect(out).toMatch(/Doc note about Redis/)
+    expect(out).toMatch(/Kafka \+ Go experience/)
+    expect(out).toMatch(/CONTEXT PRECEDENCE|Source precedence/i)
+    // Retrieval stays the answer-defining source: the precedence sentence, not position,
+    // carries that instruction, so the block itself must still follow the fact card.
+    expect(out.indexOf('RELEVANT FROM YOUR DOCUMENTS')).toBeGreaterThan(out.indexOf('RESUME FACT CARD'))
   })
 
   it('dsa soft fact card + coding language when set', () => {
