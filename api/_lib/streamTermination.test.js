@@ -91,3 +91,34 @@ describe('provider SSE terminal marker', () => {
     expect(fetchMock).toHaveBeenCalledOnce()
   })
 })
+
+describe('observeStreamTermination onResponse', () => {
+  function quotaResponse() {
+    return new Response(new ReadableStream({
+      start(controller) { controller.enqueue(encode('data: [DONE]\n\n')); controller.close() },
+    }), { headers: {
+      'content-type': 'text/event-stream',
+      'x-ratelimit-remaining-requests': '0',
+      'x-ratelimit-reset-requests': '45s',
+    } })
+  }
+
+  it('reports the raw response (and its quota headers) to the observer once', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => quotaResponse()))
+    const seen = []
+    const observed = observeStreamTermination({ onResponse: response => seen.push(response) })
+    const body = await observed.fetch('https://example.test/')
+    expect(await body.text()).toBe('data: [DONE]\n\n')
+    expect(seen).toHaveLength(1)
+    expect(seen[0].headers.get('x-ratelimit-remaining-requests')).toBe('0')
+    expect(seen[0].headers.get('x-ratelimit-reset-requests')).toBe('45s')
+  })
+
+  it('never breaks the stream when the observer throws', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => quotaResponse()))
+    const observed = observeStreamTermination({ onResponse: () => { throw new Error('observer boom') } })
+    const body = await observed.fetch('https://example.test/')
+    expect(await body.text()).toBe('data: [DONE]\n\n')
+    expect(observed.done).toBe(true)
+  })
+})

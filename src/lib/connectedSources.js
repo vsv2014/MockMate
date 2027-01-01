@@ -10,6 +10,7 @@ const MAX_RECORDS = 100
 export const SOURCE_TYPES = Object.freeze({
   github: Object.freeze({ label: 'GitHub Markdown', mimeType: 'text/markdown' }),
   googledrive: Object.freeze({ label: 'Google Drive document text', mimeType: 'text/plain' }),
+  composio: Object.freeze({ label: 'Google Drive via Composio', mimeType: 'text/plain' }),
   googlecalendar: Object.freeze({ label: 'Google Calendar event notes', mimeType: 'text/calendar-event' }),
   publicjob: Object.freeze({
     label: 'Public job description', mimeType: 'text/plain', documentType: 'jd',

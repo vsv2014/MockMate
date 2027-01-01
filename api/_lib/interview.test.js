@@ -1,5 +1,5 @@
-import { describe, it, expect, vi } from 'vitest'
-import { buildHintUserContext, hintAnswerStyle, pickPlaybook, packCandidateContext, analyzeScreen, answerRequirementBlock, hasOnlineCompilerHarness, isLogisticalCheck, streamHint } from './interview.js'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { buildHintUserContext, hintAnswerStyle, pickPlaybook, packCandidateContext, analyzeScreen, answerRequirementBlock, automaticHintProvider, isFrugalRetryable, frugalRetryDelayMs, FRUGAL_MAX_TOKENS, hasOnlineCompilerHarness, isLogisticalCheck, streamHint } from './interview.js'
 import { classifyTurn } from '../../shared/interviewClassify.js'
 import { glanceLayers } from '../../shared/hintLayers.js'
 
@@ -595,5 +595,92 @@ describe('shared hint context and budgets', () => {
   })
   it.each(['concise', 'balanced', 'detailed'])('keeps enough code budget for %s on either transport', style => {
     expect(hintAnswerStyle(style, 'strong', 'answer').maxTokens).toBeGreaterThanOrEqual(1800)
+  })
+})
+
+// Regression: under the default 'balanced' strategy, non-strong playbooks
+// (intro/behavioral/technical) used to route to the FAST tier, so free-tier
+// flash models wrote most Live answers even with paid keys configured.
+describe('automaticHintProvider (Live answer quality)', () => {
+  const KEYS = ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GROQ_API_KEY', 'CEREBRAS_API_KEY', 'OPENROUTER_API_KEY', 'LLM_API_KEY']
+  const saved = {}
+  beforeEach(async () => {
+    for (const k of KEYS) { saved[k] = process.env[k]; delete process.env[k] }
+    const { _resetProviderHealthForTests } = await import('./core.js')
+    _resetProviderHealthForTests()
+  })
+  afterEach(() => {
+    for (const k of KEYS) {
+      if (saved[k] === undefined) delete process.env[k]
+      else process.env[k] = saved[k]
+    }
+  })
+
+  it('balanced leads with the strong tier even when only a free Gemini key exists', () => {
+    process.env.GEMINI_API_KEY = 'test-gemini'
+    expect(automaticHintProvider('balanced')).toBe('gemini_3_flash')
+  })
+
+  it('fast strategy still deliberately chooses the fast tier', () => {
+    process.env.GEMINI_API_KEY = 'test-gemini'
+    expect(automaticHintProvider('fast')).toBe('gemini_flash_lite')
+  })
+
+  it('balanced prefers the OpenAI strong route over a Gemini fast route', () => {
+    process.env.GEMINI_API_KEY = 'test-gemini'
+    process.env.OPENAI_API_KEY = 'test-openai'
+    expect(automaticHintProvider('balanced')).toBe('openai')
+  })
+
+  it('balanced falls back to the fast tier when no strong route is configured', () => {
+    process.env.GROQ_API_KEY = 'test-groq'
+    expect(automaticHintProvider('balanced')).toBe('groq')
+  })
+
+  it('explanation answers are no longer truncated at 700 tokens', () => {
+    expect(hintAnswerStyle('balanced', 'fast', 'answer').maxTokens).toBe(1200)
+    expect(hintAnswerStyle('detailed', 'fast', 'answer').maxTokens).toBe(1800)
+    expect(hintAnswerStyle('concise', 'fast', 'answer').maxTokens).toBe(600)
+  })
+})
+
+describe('session-budget frugal retry + history diet', () => {
+  it('only rate/quota/cooling exhaustion is frugal-retryable', () => {
+    expect(isFrugalRetryable(Object.assign(new Error('x'), { kind: 'rate' }))).toBe(true)
+    expect(isFrugalRetryable(Object.assign(new Error('x'), { kind: 'quota' }))).toBe(true)
+    expect(isFrugalRetryable(Object.assign(new Error('x'), { kind: 'provider_mixed' }))).toBe(true)
+    expect(isFrugalRetryable(Object.assign(new Error('x'), { status: 429 }))).toBe(true)
+    expect(isFrugalRetryable(Object.assign(new Error('x'), { kind: 'auth' }))).toBe(false)
+    expect(isFrugalRetryable(Object.assign(new Error('x'), { kind: 'transient' }))).toBe(false)
+    expect(isFrugalRetryable(null)).toBe(false)
+  })
+
+  it('caps the retry delay and defaults when no Retry-After is present', () => {
+    expect(frugalRetryDelayMs({ retryAfterMs: 2500 })).toBe(2500)
+    expect(frugalRetryDelayMs({ retryAfterMs: 90_000 })).toBe(4000)
+    expect(frugalRetryDelayMs({})).toBe(1500)
+    expect(FRUGAL_MAX_TOKENS).toBe(600)
+  })
+
+  it('shrinks retained history in long sessions so per-turn input stays bounded', () => {
+    const turns = Array.from({ length: 30 }, (_, i) => ({
+      role: i % 2 ? 'candidate' : 'interviewer',
+      text: `turn-${i} ` + 'x'.repeat(900),
+    }))
+    const prompt = buildHintUserContext({ question: 'current question?', conversationHistory: turns })
+    // Newest turns and the current question survive; the diet bounds total size.
+    expect(prompt).toContain('turn-29')
+    expect(prompt).toContain('current question?')
+    expect(prompt).not.toContain('turn-0 ')
+    expect(prompt.length).toBeLessThan(13_000)
+  })
+
+  it('keeps the full history budget early in a session', () => {
+    const turns = Array.from({ length: 6 }, (_, i) => ({
+      role: 'candidate', text: `turn-${i} ` + 'y'.repeat(2000),
+    }))
+    const prompt = buildHintUserContext({ question: 'q?', conversationHistory: turns })
+    expect(prompt).toContain('turn-0')
+    expect(prompt).toContain('turn-5')
   })
 })

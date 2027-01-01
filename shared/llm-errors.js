@@ -99,3 +99,26 @@ export function getRetryAfterMs(error, now = Date.now()) {
   if (!candidates.length) return 0
   return Math.max(1, Math.min(MAX_RETRY_AFTER_MS, Math.max(...candidates)))
 }
+
+/**
+ * Read proactive quota headroom from a SUCCESSFUL response's rate-limit headers
+ * (Groq/OpenAI-style `x-ratelimit-remaining-*`). Returns null when the provider
+ * sends none of them. `resetAt` is the epoch-ms deadline for the current window
+ * (capped at one day, like getRetryAfterMs); null when no reset info was sent.
+ */
+export function parseRateLimitRemaining(headers, now = Date.now()) {
+  const count = name => {
+    const value = headerValue(headers, name)
+    if (value == null) return null
+    const n = Number(value)
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : null
+  }
+  const remainingRequests = count('x-ratelimit-remaining-requests')
+  const remainingTokens = count('x-ratelimit-remaining-tokens')
+  const resetCandidates = ['x-ratelimit-reset-requests', 'x-ratelimit-reset-tokens', 'x-ratelimit-reset']
+    .map(name => parseResetMs(headerValue(headers, name), now))
+    .filter(ms => ms > 0)
+  const resetMs = resetCandidates.length ? Math.min(MAX_RETRY_AFTER_MS, Math.max(...resetCandidates)) : 0
+  if (remainingRequests === null && remainingTokens === null && !resetMs) return null
+  return { remainingRequests, remainingTokens, resetAt: resetMs ? now + resetMs : null }
+}

@@ -10,7 +10,7 @@ Use Node.js 24.x. Follow the lockfile install commands in [Run from source](READ
 
 ## Configure a test account
 
-- Add your own AI provider key through Settings. The development-only `.env.example` contains the available overrides. Keep populated environment files out of git and release artifacts.
+- Add your own AI provider key through Settings. The development-only `.env.example` contains the available overrides. Keep populated environment files out of git and release artifacts. Which key goes where (desktop vs dev `.env` vs hosted server) is summarized in [README → AI keys: where they go](README.md#ai-keys-where-they-go).
 - Voice tests use Deepgram. Use a synthetic or consented fixture and verify the selected audio source in Ready Room.
 - Managed AI requires a configured hosted backend and compatible renderer feature flag. Use the deployment guide for auth, metering, and transcription setup. [Hosted backend](docs/DEPLOY_BACKEND.md)
 - Recover logs through **Settings → Export logs**. Use redacted diagnostics for debugging and issue evidence. [Diagnostics](docs/DIAGNOSTICS.md)

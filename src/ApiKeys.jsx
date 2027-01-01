@@ -585,6 +585,21 @@ export default function ApiKeysPanel({ onSaved, showStatus = false, onModeChange
 
         <div style={{ height: 1, background: T.border }} />
         {addKeyFields}
+
+        <div style={{ height: 1, background: T.border }} />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div style={{ fontSize: workspaceTextSize(12.5), fontWeight: 600, color: T.text1 }}>No budget for API keys? Start free</div>
+          <div style={{ fontSize: workspaceTextSize(11.5), color: T.text2, lineHeight: 1.5 }}>
+            You do not need a paid subscription to practice:
+          </div>
+          <ul style={{ margin: 0, paddingLeft: 18, fontSize: workspaceTextSize(11.5), color: T.text2, lineHeight: 1.55, display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <li><strong style={{ color: T.text1 }}>Groq free tier</strong> — <a href={PROVIDER_KEY_LINKS.groq.href} target="_blank" rel="noopener noreferrer" style={{ color: T.accentFrom }}>{PROVIDER_KEY_LINKS.groq.label}</a>. Hosted open models (GPT-OSS) with free, rate-limited usage — enough for full practice sessions.</li>
+            <li><strong style={{ color: T.text1 }}>OpenRouter Free</strong> — <a href={PROVIDER_KEY_LINKS.openrouter.href} target="_blank" rel="noopener noreferrer" style={{ color: T.accentFrom }}>{PROVIDER_KEY_LINKS.openrouter.label}</a>, save it above, then tick “Use OpenRouter Free Models for Solo” in Solo setup. Free models rotate as providers retire them; MockMate follows automatically.</li>
+            <li><strong style={{ color: T.text1 }}>Gemini / Cerebras free tiers</strong> — key creation is free at <a href={PROVIDER_KEY_LINKS.gemini.href} target="_blank" rel="noopener noreferrer" style={{ color: T.accentFrom }}>Google AI Studio</a> and <a href={PROVIDER_KEY_LINKS.cerebras.href} target="_blank" rel="noopener noreferrer" style={{ color: T.accentFrom }}>Cerebras</a>; limits depend on the tier (see the Gemini privacy note above).</li>
+            <li><strong style={{ color: T.text1 }}>Your own machine (advanced)</strong> — point MockMate at a local OpenAI-compatible server such as Ollama or LM Studio via <code>LLM_BASE_URL</code> / <code>LLM_MODEL</code> (see <code>.env.example</code>). No per-token fees; speed and quality depend on your hardware.</li>
+          </ul>
+          <div style={muted}>Models retire often — when a free model is retired, automatic selection moves to the next available one, so there is nothing to reconfigure. Voice transcription still needs a paid Deepgram key in BYOK mode; Managed plans include voice minutes.</div>
+        </div>
       </div>
       </>)}
 

@@ -4,13 +4,14 @@ import { MODEL_CATALOG, MODEL_PRIORITIES, EMBEDDING_MODELS, configuredModel, use
 // Shared logic for the serverless functions (api/*.js) and the local dev server
 // (server.js). Files prefixed with _ are not treated as routes by Vercel.
 import OpenAI from 'openai'
+import { createAnthropicCompatClient } from './anthropicAdapter.js'
 import { isCurrentChatModel, isDiscoveredChatModel, isCurrentProviderChoice, isActiveModelRecord, isModelUnavailableError } from '../../shared/currentModels.js'
 import { analyze } from '../../shared/delivery.js'
 import { isEnabledEnvValue } from '../../shared/envFlags.js'
 import { fetchWithTimeout } from './http.js'
 import { cancelResponse } from '../../shared/transport/httpCore.js'
 import { observeStreamTermination } from './streamTermination.js'
-import { getRetryAfterMs, isRateLimit, isQuotaExhausted, isTransient } from '../../shared/llm-errors.js'
+import { getRetryAfterMs, parseRateLimitRemaining, isRateLimit, isQuotaExhausted, isTransient } from '../../shared/llm-errors.js'
 import { LIVE_PROVIDER_ATTEMPT_TIMEOUT_MS, LIVE_STREAM_STALL_TIMEOUT_MS, LIVE_SDK_CONNECT_TIMEOUT_MS } from '../../shared/liveTiming.js'
 import {
   MANAGED_VISION_RATE_MESSAGE,
@@ -69,6 +70,86 @@ const quarantinedModels = new Map()
 // Per-process proof of a successful blocking AND end-to-end streaming probe.
 // Saving a key or listing /models alone never creates a verified route.
 const verifiedRoutes = new Map()
+// Measured route latency from REAL traffic (per-process): TTFT/blocking
+// EMAs keyed by endpoint family feed picker tie-breaks, so Automatic
+// prefers a proven-fast route over static catalog order. This is the
+// latency-feedback half of verified routing — probes alone go stale.
+const routeLatency = new Map()
+const LATENCY_EMA_ALPHA = 0.35
+function familyLatencyKey(id) { return baseUrlFor(baseOf(id)) || baseOf(id) || String(id || '') }
+function noteRouteLatency(id, { ttftMs = null, blockingMs = null } = {}) {
+  const key = familyLatencyKey(id)
+  if (!key) return
+  const entry = routeLatency.get(key) || { ttftEmaMs: null, ttftSamples: 0, blockingEmaMs: null, blockingSamples: 0 }
+  const ema = (prev, v) => (prev === null ? v : prev + LATENCY_EMA_ALPHA * (v - prev))
+  if (Number.isFinite(ttftMs) && ttftMs >= 0) { entry.ttftEmaMs = ema(entry.ttftEmaMs, ttftMs); entry.ttftSamples += 1 }
+  if (Number.isFinite(blockingMs) && blockingMs >= 0) { entry.blockingEmaMs = ema(entry.blockingEmaMs, blockingMs); entry.blockingSamples += 1 }
+  routeLatency.set(key, entry)
+}
+function routeTtftEma(id) {
+  return routeLatency.get(familyLatencyKey(id))?.ttftEmaMs ?? null
+}
+// Proactive quota headroom from successful-response rate-limit headers, per
+// endpoint family. A family whose last response reported 0 remaining
+// requests/tokens in the current window stays out of AUTOMATIC picks until
+// the window resets — routing around exhaustion BEFORE the 429 lands,
+// instead of only reacting to it. Pinned/frugal paths never consult this.
+const routeQuota = new Map()
+const QUOTA_SNAPSHOT_FALLBACK_TTL_MS = 60_000
+function noteRouteQuota(id, headers) {
+  const parsed = parseRateLimitRemaining(headers)
+  if (!parsed) return
+  const key = familyLatencyKey(id)
+  if (!key) return
+  const prev = routeQuota.get(key) || {}
+  routeQuota.set(key, {
+    remainingRequests: parsed.remainingRequests ?? prev.remainingRequests ?? null,
+    remainingTokens: parsed.remainingTokens ?? prev.remainingTokens ?? null,
+    resetAt: parsed.resetAt ?? prev.resetAt ?? null,
+    at: Date.now(),
+  })
+}
+function routeQuotaFor(id) {
+  return routeQuota.get(familyLatencyKey(id)) || null
+}
+// Headroom fields piggybacked onto usage events so the Live client gauge can
+// show REAL provider headroom (when reported) next to its heuristic budgets.
+function quotaUsageFields(id) {
+  const q = routeQuotaFor(id)
+  return q ? { quotaRemainingRequests: q.remainingRequests, quotaRemainingTokens: q.remainingTokens } : {}
+}
+function routeQuotaExhausted(id, now = Date.now()) {
+  const entry = routeQuota.get(familyLatencyKey(id))
+  if (!entry) return false
+  if (now >= (entry.resetAt ?? entry.at + QUOTA_SNAPSHOT_FALLBACK_TTL_MS)) return false
+  return entry.remainingRequests === 0 || entry.remainingTokens === 0
+}
+// Fetch seam for blocking calls: capture quota headers off every response
+// without touching the SDK's parsed result.
+function quotaCapturingFetch(id) {
+  return async (...args) => {
+    const response = await globalThis.fetch(...args)
+    try { noteRouteQuota(id, response.headers) } catch {}
+    return response
+  }
+}
+// Among usable candidates prefer the best MEASURED ttft; with no samples
+// anywhere, static catalog order wins (Infinity never displaces Infinity).
+// Header-reported exhausted families are skipped while any candidate with
+// headroom (or no quota signal) remains.
+function fastestUsableCandidate(candidates) {
+  const usable = candidates.filter(Boolean).filter(automaticRouteUsable)
+  if (!usable.length) return null
+  const withQuota = usable.filter(candidate => !routeQuotaExhausted(candidate))
+  const pool = withQuota.length ? withQuota : usable
+  let best = pool[0]
+  let bestMs = routeTtftEma(best) ?? Infinity
+  for (const candidate of pool.slice(1)) {
+    const ms = routeTtftEma(candidate) ?? Infinity
+    if (ms < bestMs) { best = candidate; bestMs = ms }
+  }
+  return best
+}
 const VERIFIED_ROUTE_TTL_MS = 30 * 60 * 1000
 const MODEL_QUARANTINE_MS = 6 * 60 * 60 * 1000
 const MODEL_REFRESH_INTERVAL_MS = 15 * 60 * 1000
@@ -271,10 +352,17 @@ export async function testProviderConnection(providerId, { optimize = false } = 
           streamParams.stream_options = { include_usage: true }
         }
         // Probe the same compatible request shape Live will use.
-        const termination = observeStreamTermination()
+        const termination = observeStreamTermination({
+          onResponse: response => noteRouteQuota(id, response.headers),
+        })
+        // TTFT is measured from the STREAMING phase start only — including the
+        // blocking probe before it would inflate ttftMs by a round-trip and
+        // compress latency penalties across providers (review finding).
+        const streamStartedAt = Date.now()
         const stream = await createWithThinkingFallback(clientFor(provider, termination.fetch), streamParams, options)
         // Read to a provider completion signal before marking the route ready.
         let sawText = false
+        let firstTextAt = null
         let sawStop = false
         for await (const chunk of stream) {
           const reason = chunk?.choices?.[0]?.finish_reason
@@ -282,6 +370,7 @@ export async function testProviderConnection(providerId, { optimize = false } = 
           sawStop ||= reason === 'stop'
           if (String(chunk?.choices?.[0]?.delta?.content || '').trim()) {
             sawText = true
+            if (!firstTextAt) firstTextAt = Date.now()
           }
         }
         controller.signal.throwIfAborted()
@@ -296,7 +385,9 @@ export async function testProviderConnection(providerId, { optimize = false } = 
         clearTextProviderBan(id)
         lastWorkingTextProvider = baseOf(id)
         const probeMs = Date.now() - attemptStartedAt
-        verifiedRoutes.set(family, { family, model: provider.model, checkedAt: Date.now(), probeMs })
+        const probeTtftMs = firstTextAt ? firstTextAt - streamStartedAt : null
+        verifiedRoutes.set(family, { family, model: provider.model, checkedAt: Date.now(), probeMs, ttftMs: probeTtftMs })
+        if (probeTtftMs !== null) noteRouteLatency(family, { ttftMs: probeTtftMs })
         return {
           ok: true, provider: id, model: provider.model, checked: ['blocking', 'streaming'],
           ...(optimize ? { optimized: Boolean(selectedModel), probeMs } : {}),
@@ -335,15 +426,26 @@ function automaticRouteUsable(id) {
 // Latency is one small probe, so scores remain heuristics, NOT a quality benchmark.
 function preferredVerifiedRoute(lane) {
   const now = Date.now()
-  const eligible = [...verifiedRoutes.values()].filter(record => {
+  let eligible = [...verifiedRoutes.values()].filter(record => {
     if (now - record.checkedAt > VERIFIED_ROUTE_TTL_MS) return false
     if (!automaticRouteUsable(record.family) || isQuarantinedModel(record.family, record.model)) return false
     const known = knownModelCatalog(record.family)?.models
     return !known || known.has(record.model)
   })
+  // Same proactive-quota skip as the catalog pickers: don't lead with a
+  // verified route whose family just reported an empty window.
+  const withQuota = eligible.filter(record => !routeQuotaExhausted(record.family, now))
+  if (withQuota.length) eligible = withQuota
   const preference = record => {
     const quality = modelPreferenceScore({ provider: record.family, model: record.model })
-    const latencyPenalty = Math.min(65, record.probeMs / (lane === 'fast' ? 180 : 340))
+    // Freshest signal wins: live-traffic TTFT EMA, then probe TTFT, then the
+    // legacy whole-probe duration (kept for records predating ttftMs).
+    const liveTtft = routeTtftEma(record.family)
+    const latencyPenalty = liveTtft !== null
+      ? Math.min(65, liveTtft / (lane === 'fast' ? 60 : 120))
+      : Number.isFinite(record.ttftMs)
+        ? Math.min(65, record.ttftMs / (lane === 'fast' ? 60 : 120))
+        : Math.min(65, record.probeMs / (lane === 'fast' ? 180 : 340))
     return lane === 'fast'
       ? quality * 0.55 + (isThinkingModel(record.family, record.model) ? 0 : 24) - latencyPenalty
       : quality + (isThinkingModel(record.family, record.model) ? 0 : 8) - latencyPenalty
@@ -353,7 +455,7 @@ function preferredVerifiedRoute(lane) {
   return preferred ? `${preferred.family}::${preferred.model}` : null
 }
 
-export function pickFastProvider() {
+export function pickFastProvider({ ignoreCooldown = false } = {}) {
   const candidates = [
     process.env.GEMINI_API_KEY && (newestDiscovered('gemini', MODEL_PRIORITIES.fast.gemini) || 'gemini_flash_lite'),
     process.env.OPENAI_API_KEY && (newestDiscovered('openai', MODEL_PRIORITIES.fast.openai) || 'openai_mini'),
@@ -362,7 +464,12 @@ export function pickFastProvider() {
     process.env.ANTHROPIC_API_KEY && (newestDiscovered('claude_sonnet', MODEL_PRIORITIES.fast.claude_sonnet) || 'claude_haiku'),
     process.env.OPENROUTER_API_KEY && (newestDiscovered('openrouter', MODEL_PRIORITIES.strong.openrouter) || 'openrouter'),
   ]
-  return preferredVerifiedRoute('fast') || candidates.find(automaticRouteUsable) || null
+  // ignoreCooldown (frugal session-budget retry): return the fast alias even
+  // when its family is currently banned — the caller makes ONE small direct
+  // attempt past the ban via frugalOnce, so filtering here would null it out.
+  return preferredVerifiedRoute('fast')
+    || (ignoreCooldown ? candidates.find(Boolean) : fastestUsableCandidate(candidates))
+    || null
 }
 
 // Which model automatic routing would use right now for quick answers and for
@@ -379,7 +486,14 @@ export function describeAutomaticRouting() {
         && Date.now() - record.checkedAt <= VERIFIED_ROUTE_TTL_MS
         && (knownModelCatalog(family)?.models.has(record.model) ?? true)
         && !isQuarantinedModel(family, record.model) && automaticRouteUsable(family))
-      return { id, model: provider.model, label: modelDisplayName(provider.model), ...(verified ? { verified: true } : {}) }
+      const quota = routeQuotaFor(family)
+      const quotaFields = quota && (quota.remainingRequests !== null || quota.remainingTokens !== null)
+        ? {
+            ...(quota.remainingRequests !== null ? { quotaRemainingRequests: quota.remainingRequests } : {}),
+            ...(quota.remainingTokens !== null ? { quotaRemainingTokens: quota.remainingTokens } : {}),
+          }
+        : {}
+      return { id, model: provider.model, label: modelDisplayName(provider.model), ...(verified ? { verified: true } : {}), ...quotaFields }
     } catch { return null }
   }
   return { fast: describe(pickFastProvider()), strong: describe(pickStrongProvider()) }
@@ -392,7 +506,7 @@ export function pickStrongProvider() {
     process.env.GEMINI_API_KEY && (newestDiscovered('gemini', MODEL_PRIORITIES.strong.gemini) || 'gemini_3_flash'),
     process.env.OPENROUTER_API_KEY && (newestDiscovered('openrouter', MODEL_PRIORITIES.strong.openrouter) || 'openrouter'),
   ]
-  return preferredVerifiedRoute('strong') || candidates.find(automaticRouteUsable) || pickFastProvider()
+  return preferredVerifiedRoute('strong') || fastestUsableCandidate(candidates) || pickFastProvider()
 }
 
 export function pickBestProvider() {
@@ -575,7 +689,7 @@ function resolveProvider(id, { strict = false } = {}) {
     const known = knownModelCatalog(family)?.models
     if (cc && process.env[cc.envKey] && (known ? known.has(model) : isCurrentChatModel(family, model))
       && !isQuarantinedModel(family, model) && (!known || known.has(model))) {
-      return { key: process.env[cc.envKey], baseURL: cc.baseURL, model }
+      return { key: process.env[cc.envKey], baseURL: cc.baseURL, model, native: cc.native }
     }
     if (strict) throw aiError('model_unavailable', 503)
     id = base   // base unusable → fall through to normal resolution
@@ -583,7 +697,7 @@ function resolveProvider(id, { strict = false } = {}) {
   const c = CATALOG[id]
   if (c && process.env[c.envKey]) {
     const model = selectActiveModel(id)
-    if (model) return { key: process.env[c.envKey], baseURL: c.baseURL, model }
+    if (model) return { key: process.env[c.envKey], baseURL: c.baseURL, model, native: c.native }
   }
   if (strict && id !== 'custom') throw aiError('no_provider', 402)
   if (process.env.LLM_API_KEY) return { key: process.env.LLM_API_KEY, baseURL: process.env.LLM_BASE_URL, model: process.env.LLM_MODEL || MODEL_CATALOG.openai_mini.defaultModel }
@@ -591,12 +705,19 @@ function resolveProvider(id, { strict = false } = {}) {
   const first = availableProviders()[0]
   if (first && CATALOG[first.id]) {
     const p = CATALOG[first.id], model = selectActiveModel(first.id)
-    if (model) return { key: process.env[p.envKey], baseURL: p.baseURL, model }
+    if (model) return { key: process.env[p.envKey], baseURL: p.baseURL, model, native: p.native }
   }
   throw aiError('no_provider', 402)
 }
 
 function clientFor(prov, fetch) {
+  // Catalog entries flagged native:'anthropic' use the official Anthropic
+  // SDK via an adapter presenting this same OpenAI-client shape (prompt
+  // caching included). Everything else keeps the OpenAI client, whose
+  // baseURL doubles as the OpenAI-compatible transport for Gemini, Groq,
+  // Cerebras, and OpenRouter routes.
+  if (prov.native === 'anthropic')
+    return createAnthropicCompatClient({ apiKey: prov.key, ...(fetch ? { fetch } : {}) })
   return new OpenAI({ apiKey: prov.key, ...(prov.baseURL ? { baseURL: prov.baseURL } : {}), ...(fetch ? { fetch } : {}) })
 }
 
@@ -813,6 +934,8 @@ export function _resetProviderHealthForTests() {
   lastSuccessfulDiscoveries = new Set()
   quarantinedModels.clear()
   verifiedRoutes.clear()
+  routeLatency.clear()
+  routeQuota.clear()
   nextModelDiscoveryAt = 0
   for (const k of Object.keys(textBannedUntil)) delete textBannedUntil[k]
   for (const k of Object.keys(textBannedReason)) delete textBannedReason[k]
@@ -826,11 +949,13 @@ export function _getProviderHealthForTests() {
     textBannedReason: { ...textBannedReason },
     quarantinedModels: Object.fromEntries(quarantinedModels),
     verifiedRoutes: Object.fromEntries(verifiedRoutes),
+    routeLatency: Object.fromEntries([...routeLatency].map(([k, v]) => [k, { ...v }])),
+    routeQuota: Object.fromEntries([...routeQuota].map(([k, v]) => [k, { ...v }])),
   }
 }
 
 /** Test-only: seed text/vision preference without calling providers. */
-export function _setProviderHealthForTests({ text, vision, banText, banTextReason } = {}) {
+export function _setProviderHealthForTests({ text, vision, banText, banTextReason, quota } = {}) {
   if (text !== undefined) lastWorkingTextProvider = text
   if (vision !== undefined) lastWorkingVisionProvider = vision
   if (banText) {
@@ -838,6 +963,9 @@ export function _setProviderHealthForTests({ text, vision, banText, banTextReaso
   }
   if (banTextReason) {
     for (const [id, reason] of Object.entries(banTextReason)) textBannedReason[id] = reason
+  }
+  if (quota) {
+    for (const { id, headers } of quota) noteRouteQuota(id, headers)
   }
 }
 
@@ -935,7 +1063,7 @@ export function assertProviderConfigured() {
   throw aiError('no_provider', 402)
 }
 
-export function getFallbackProviders(requestedId, { primaryOnly = false } = {}) {
+export function getFallbackProviders(requestedId, { primaryOnly = false, ignoreCooldown = false } = {}) {
   if (requestedId === OPENROUTER_FREE_ROUTE) {
     if (!process.env.OPENROUTER_API_KEY) throw aiError('no_provider', 402)
     return [OPENROUTER_FREE_ROUTE]
@@ -968,7 +1096,10 @@ export function getFallbackProviders(requestedId, { primaryOnly = false } = {}) 
   const reqBase = baseOf(safeRequestedId)
   if (primaryOnly) {
     if (!configured.includes(reqBase)) throw aiError('model_unavailable', 503)
-    if (textBannedUntil[reqBase] > now) throw textProviderCoolingError(reqBase)
+    // frugalOnce (interview.js session-budget retry): one deliberate small
+    // attempt past our own cooldown — bans are routing conservatism, while
+    // provider per-minute windows may already admit a tiny request.
+    if (!ignoreCooldown && textBannedUntil[reqBase] > now) throw textProviderCoolingError(reqBase)
     return [safeRequestedId]
   }
   const encoded = !!safeRequestedId && safeRequestedId !== reqBase   // 'provider::model' dynamic pick
@@ -1109,10 +1240,13 @@ function createTextCompletion(llm, params, options, observation) {
   })()
 }
 
-export async function completeJSON({ messages, maxTokens = 1600, provider, primaryOnly = false, thinkingTokenFloor = 0, signal, onProviderAttempt }) {
+export async function completeJSON({ messages, maxTokens = 1600, provider, primaryOnly = false, thinkingTokenFloor = 0, signal, onProviderAttempt, frugalOnce = false }) {
   signal?.throwIfAborted()
   if (provider !== OPENROUTER_FREE_ROUTE) assertProviderConfigured()
-  const providerQueue = getFallbackProviders(provider, { primaryOnly })
+  // frugalOnce: single direct attempt past cooldown (never in managed mode,
+  // where prepaid attempt budgets own retry policy).
+  const frugal = frugalOnce && !currentRequestTrace()?.managedText
+  const providerQueue = getFallbackProviders(provider, { primaryOnly: primaryOnly || frugal, ignoreCooldown: frugal })
   if (!providerQueue.length) throw textProviderCoolingError()
   let lastError, sawQuota = false, sawRate = false, sawTransient = false, retryAfterMs = 0
   // Full rehearsal grading shares one prepaid reservation across stages.
@@ -1127,7 +1261,7 @@ export async function completeJSON({ messages, maxTokens = 1600, provider, prima
     const provId = providerQueue[queueIndex]
     let prov
     try { prov = resolveProvider(provId, { strict: primaryOnly || !!currentRequestTrace()?.managedText }) } catch { continue }
-    const llm = clientFor(prov), model = prov.model
+    const llm = clientFor(prov, quotaCapturingFetch(provId)), model = prov.model
     const providerStartedAt = Date.now()
     const attemptId = newProviderAttemptId()
     providerDiagnostic('attempt_started', { attemptId, operation: 'json', provider: provId, model, maxTokens: Object.values(completionBudget(prov, maxTokens, thinkingTokenFloor))[0], attemptIndex: queueIndex, contextChars: JSON.stringify(messages).length })
@@ -1164,6 +1298,7 @@ export async function completeJSON({ messages, maxTokens = 1600, provider, prima
             inputTokens: r.usage?.prompt_tokens ?? null,
             outputTokens: r.usage?.completion_tokens ?? null,
           })
+          noteRouteLatency(provId, { blockingMs: Date.now() - requestStartedAt })
           // A content-filter / safety refusal / some Gemini responses come back with an empty
           // choices array. Throw a transient-classified error so we retry, rather than a raw
           // TypeError on r.choices[0].
@@ -1573,10 +1708,11 @@ async function createWithThinkingFallback(llm, params, requestOpts, onRejected) 
   }
 }
 
-export async function streamText({ messages, maxTokens = 700, provider, primaryOnly = false, thinkingTokenFloor = 0, onToken, onUsage, onProviderEvent, signal }) {
+export async function streamText({ messages, maxTokens = 700, provider, primaryOnly = false, thinkingTokenFloor = 0, onToken, onUsage, onProviderEvent, signal, frugalOnce = false }) {
   signal?.throwIfAborted()
   if (provider !== OPENROUTER_FREE_ROUTE) assertProviderConfigured()
-  const providerQueue = getFallbackProviders(provider, { primaryOnly })
+  const frugal = frugalOnce && !currentRequestTrace()?.managedText
+  const providerQueue = getFallbackProviders(provider, { primaryOnly: primaryOnly || frugal, ignoreCooldown: frugal })
   if (!providerQueue.length) throw textProviderCoolingError()
   let lastError, emitted = false, sawQuota = false, sawRate = false, sawTransient = false, retryAfterMs = 0
   const recoveredFamilies = new Set()
@@ -1584,7 +1720,9 @@ export async function streamText({ messages, maxTokens = 700, provider, primaryO
     const provId = providerQueue[attemptIndex]
     let prov
     try { prov = resolveProvider(provId, { strict: primaryOnly || !!currentRequestTrace()?.managedText }) } catch { continue }
-    const termination = observeStreamTermination()
+    const termination = observeStreamTermination({
+      onResponse: response => noteRouteQuota(provId, response.headers),
+    })
     const llm = clientFor(prov, termination.fetch), model = prov.model
     const providerStartedAt = Date.now()
     let firstTokenAt = null
@@ -1632,11 +1770,11 @@ export async function streamText({ messages, maxTokens = 700, provider, primaryO
       signal?.throwIfAborted()
       const completed = finishReason === 'stop' || termination.done
       if (finishReason === 'length') {
-        if (usage && onUsage) onUsage({ model,input:usage.prompt_tokens || 0,output:usage.completion_tokens || 0 })
+        if (usage && onUsage) onUsage({ model, input: usage.prompt_tokens || 0, output: usage.completion_tokens || 0, ...quotaUsageFields(provId) })
         throw Object.assign(new Error('The model reached its output limit. Partial answer retained; retry for a complete answer.'),{ code:'output_truncated',status:502 })
       }
       if (finishReason === 'content_filter') {
-        if (usage && onUsage) onUsage({ model, input: usage.prompt_tokens || 0, output: usage.completion_tokens || 0 })
+        if (usage && onUsage) onUsage({ model, input: usage.prompt_tokens || 0, output: usage.completion_tokens || 0, ...quotaUsageFields(provId) })
         throw Object.assign(new Error('The provider content filter stopped this answer.'), { code: 'output_filtered', status: 422 })
       }
       if (!completed) deadline.signal.throwIfAborted()
@@ -1646,11 +1784,12 @@ export async function streamText({ messages, maxTokens = 700, provider, primaryO
         throw error
       }
       if (!completed) {
-        if (usage && onUsage) onUsage({ model, input: usage.prompt_tokens || 0, output: usage.completion_tokens || 0 })
+        if (usage && onUsage) onUsage({ model, input: usage.prompt_tokens || 0, output: usage.completion_tokens || 0, ...quotaUsageFields(provId) })
         throw Object.assign(new Error('Provider closed the stream before the answer completed.'), { status: 502 })
       }
       lastWorkingTextProvider = baseOf(provId)
-      if (usage && onUsage) onUsage({ model, input: usage.prompt_tokens || 0, output: usage.completion_tokens || 0 })
+      if (firstTokenAt) noteRouteLatency(provId, { ttftMs: firstTokenAt - providerStartedAt })
+      if (usage && onUsage) onUsage({ model, input: usage.prompt_tokens || 0, output: usage.completion_tokens || 0, ...quotaUsageFields(provId) })
       providerDiagnostic('attempt_succeeded', { attemptId, operation: 'stream', provider: provId, model, durationMs: Date.now() - providerStartedAt, ttftMs: firstTokenAt ? firstTokenAt - providerStartedAt : null, attemptIndex, status: 200, inputTokens: usage?.prompt_tokens ?? null, outputTokens: usage?.completion_tokens ?? null })
       try { onProviderEvent?.({ type: 'succeeded', attemptId, attemptIndex, provider: provId, model, durationMs: Date.now() - providerStartedAt }) } catch {}
       return

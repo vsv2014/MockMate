@@ -61,6 +61,57 @@ describe('provider connection test', () => {
     expect(streaming).toMatchObject({ stream: true, stream_options: { include_usage: true } })
   })
 
+  it('records probe TTFT and exposes the verified route through automatic routing', async () => {
+    process.env.OPENAI_API_KEY = 'unit-test-key'
+    process.env.GROQ_API_KEY = 'unit-test-groq'
+    const fetchMock = vi.fn(async (_url, options = {}) => {
+      const body = options.body ? JSON.parse(options.body) : {}
+      return body.stream ? streamingAnswer(body.model) : jsonAnswer()
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    await testProviderConnection('openai_mini')
+    await testProviderConnection('groq')
+
+    const health = _getProviderHealthForTests()
+    const verified = Object.values(health.verifiedRoutes)
+    expect(verified.map(r => r.family).sort()).toEqual(['groq', 'openai'])
+    for (const record of verified) expect(Number.isFinite(record.ttftMs)).toBe(true)
+    const fast = describeAutomaticRouting().fast
+    expect(fast?.id).toMatch(/^(openai|groq)::/)
+    expect(fast?.verified).toBe(true)
+  })
+
+  it('measures probe TTFT from the streaming phase only, not the blocking round-trip', async () => {
+    process.env.OPENAI_API_KEY = 'unit-test-key'
+    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+    const delayedStreaming = (model, delayMs) => {
+      const event = {
+        id: 'chatcmpl-test', object: 'chat.completion.chunk', created: 1, model,
+        choices: [{ index: 0, delta: { content: 'OK' }, finish_reason: null }],
+      }
+      const body = new ReadableStream({
+        async start(controller) {
+          await sleep(delayMs)
+          controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`))
+          controller.close()
+        },
+      })
+      return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+    }
+    vi.stubGlobal('fetch', vi.fn(async (_url, options = {}) => {
+      const body = options.body ? JSON.parse(options.body) : {}
+      if (body.stream) return delayedStreaming(body.model, 30)
+      await sleep(500)   // slow BLOCKING probe must not inflate ttftMs
+      return jsonAnswer()
+    }))
+    await testProviderConnection('openai_mini')
+
+    const record = _getProviderHealthForTests().verifiedRoutes.openai
+    expect(record).toBeTruthy()
+    expect(record.probeMs).toBeGreaterThanOrEqual(500)   // whole probe includes blocking
+    expect(record.ttftMs).toBeLessThan(400)              // TTFT excludes it (~30ms + slack)
+  })
+
   it('discovers accessible models, verifies both transports, then routes to the efficient verified model', async () => {
     process.env.OPENAI_API_KEY = 'unit-test-openai'
     process.env.GROQ_API_KEY = 'unit-test-groq'

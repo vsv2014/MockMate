@@ -14,6 +14,7 @@ import { requireAuth } from './src/middleware/auth.js'
 import { checkCap, reserveSttLease, recordLlm, releaseLlm, enforceManagedModelPolicy, describeManagedTextRouting } from './src/middleware/meter.js'
 import { registerApiRoutes } from '../api/_lib/apiRoutes.js'
 import billingRoutes, { stripeWebhook } from './src/routes/billing.js'
+import composioRoutes from './src/routes/connectors.composio.js'
 import { assertHostedConfig, envFlag, isPublicBind, parseCorsOrigins } from './src/hostedConfig.js'
 import { publicCapabilityStatus, reasoningPolicy } from './src/arch.js'
 import { makeManagedSttGateway } from './src/managedSttGateway.js'
@@ -56,6 +57,14 @@ try { hostedConfig = assertHostedConfig() }
 catch (error) { console.error(`[backend] FATAL: ${error.message}`); process.exit(1) }
 if (hostedConfig?.hosted) process.env.MOCKMATE_HOSTED = '1'
 process.env.MOCKMATE_MANAGED = '1'
+// Operator guardrail (docs/MANAGED_VS_BYOK.md): managed mode spends THIS
+// deployment's provider keys on end-user traffic. Keys must be paid-tier
+// product keys on your own provider contracts — never pooled free-tier or
+// consumer-plan keys (provider terms ban key transfer and limit
+// circumvention, and one suspension stops every user). Prompts transit this
+// server; keep request-content logging off (diagnostics are content-free by
+// design) or treat those logs as the sensitive data they are.
+console.warn('[backend] Managed mode: provider keys below are spent on end-user requests. Use paid-tier product keys on your own contracts only — never pooled free/consumer keys. See docs/MANAGED_VS_BYOK.md.')
 
 const app = express()
 
@@ -120,6 +129,10 @@ app.get('/arch/capabilities', requireAuth, (req, res) => res.json(publicCapabili
 app.use('/auth', authRoutes)
 app.use('/me', meRoutes)
 app.use('/billing', billingRoutes)
+// Composio Google Drive connector: server-side key, JWT-scoped userId. Disabled
+// (503) until COMPOSIO_API_KEY + COMPOSIO_GOOGLEDRIVE_AUTH_CONFIG_ID are set.
+app.use('/connectors/composio', rateLimit({ windowMs: 60_000, limit: 30, standardHeaders: true, legacyHeaders: false,
+  message: { error: 'Too many connector requests. Please slow down for a moment.' } }), composioRoutes)
 
 registerApiRoutes(app, {
   auth: [requireAuth, checkCap, enforceManagedModelPolicy],

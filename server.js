@@ -75,6 +75,17 @@ app.use('/api', (req, res, next) => {
   if (!localOriginAllowed(origin)) return res.status(403).json({ error: 'This local API is only available to the MockMate renderer.' })
   next()
 })
+// DNS-rebinding guard: bound to loopback, this API must also only ANSWER to
+// loopback Host names — an attacker domain resolving to 127.0.0.1 sends a
+// non-loopback Host and is rejected here even before Origin checks matter.
+// Hostname-only comparison keeps the Vite dev proxy (any local port) working.
+app.use('/api', (req, res, next) => {
+  const host = String(req.get('Host') || '').toLowerCase().replace(/:\d+$/, '').replace(/^\[|\]$/g, '')
+  if (host && host !== 'localhost' && host !== '127.0.0.1' && host !== '::1') {
+    return res.status(403).json({ error: 'This local API only accepts loopback hosts.' })
+  }
+  next()
+})
 app.use(express.json({ limit: '2mb' }))
 app.use('/api', rateLimit({ windowMs: 60_000, limit: 120, standardHeaders: true, legacyHeaders: false }))
 

@@ -34,10 +34,10 @@ At minimum, configure:
 - `HOST=0.0.0.0`
 - `MOCKMATE_HOSTED=1`
 - explicit production `CORS_ORIGIN` (include `http://localhost:3002` and `http://127.0.0.1:3002` for installed Electron desktop clients, plus the web app HTTPS origin)
-- the provider credentials used by Managed AI
+- the provider credentials used by Managed AI (the `*_API_KEY` set and per-model overrides are listed in [`.env.example`](../.env.example); how keys map to providers and models is summarized in [README → AI keys: where they go](../README.md#ai-keys-where-they-go))
 - `DEEPGRAM_API_KEY` for managed voice
 
-Never package Mongo credentials or platform provider keys in the desktop application.
+These server-side keys power Managed AI for your users only. Never package Mongo credentials or platform provider keys in the desktop application, and never point end users at this file for their own BYOK keys — theirs belong in the app's Settings → API keys. Managed keys must be paid-tier product keys on your own contracts with prepaid caps — never pooled free/consumer keys (terms ban key transfer + limit circumvention; see [Managed SaaS vs BYOK](MANAGED_VS_BYOK.md)).
 
 ### Email verification / recovery
 
