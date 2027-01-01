@@ -22,7 +22,7 @@ GitHub Releases lists published builds. The validation record tracks which funct
 
 - **Prepare and practice.** Keep a résumé, job description, focus areas, and selected documents in a Kit. Practice with typed or voice answers in Solo, then review feedback in Sessions.
 - **Run a Live session.** Use Ready Room to check setup, choose a microphone or system-audio source, and review capture permissions. Start capture only with consent and follow the session’s assessment rules. Screen capture and its privacy behavior depend on the platform and share mode. Local session recording is a separate, Windows-first source feature—not included in the published preview. MockMate does not send an automatic recording notification; tell everyone and obtain their agreement before recording. [Live verification](docs/STEALTH_BROWSER_MATRIX.md) · [Recording scope and release gates](docs/LOCAL_SESSION_RECORDING.md)
-- **Use your own AI keys or Managed AI.** Configure BYOK in Settings. In **Live setup → More options**, choose a compatible model from a configured key and set **Full answer depth**. **Automatic** can use any configured answer provider. Managed AI is available in builds connected to a configured hosted backend. [Architecture](docs/ARCHITECTURE.md) · [Hosted setup](docs/DEPLOY_BACKEND.md)
+- **Use your own AI keys or Managed AI.** Configure BYOK in **Settings → API keys** ([where keys go](#ai-keys-where-they-go)). In **Live setup → More options**, choose a compatible model from a configured key and set **Full answer depth**. **Automatic** can use any configured answer provider. Managed AI is available in builds connected to a configured hosted backend. [Architecture](docs/ARCHITECTURE.md) · [Hosted setup](docs/DEPLOY_BACKEND.md)
 - **Review source material.** Import selected local documents and reviewed material from supported desktop connectors. Document selection controls which material is used for retrieval. Packaged OAuth and keyring acceptance is tracked separately. [Connector guide](docs/TRACK_B_CONNECTED_ACCOUNTS_OAUTH.md) · [PR review](docs/PR_REVIEW_SEQUENCE_2026-12-02.md)
 - **Prepare application materials.** Resume Studio supports role-specific edits and PDF, text, and LaTeX export. Jobs can pass a role description to an interview Kit or practice session. Referral drafts are available to copy.
 
@@ -38,6 +38,42 @@ GitHub Releases lists published builds. The validation record tracks which funct
 | Agent Skills (9 standalone skills) | Each verified locally (validator, packaging pipeline, install lifecycle + security audit on Claude Code, Codex, and Cursor); GitHub-sourced install activates once pushed to the default branch |
 
 See the [mobile runbook](docs/MOBILE_BETA.md) and [validation status](docs/evidence/VALIDATION_STATUS.md). Do not use CI success as proof of physical-device acceptance.
+
+## AI keys: where they go
+
+MockMate never ships provider keys in the app, installer, or repository. Where a key belongs depends on how you run it — a key in the wrong place has no effect:
+
+| You are… | Put keys here |
+| --- | --- |
+| Using the desktop app (BYOK) | **Settings → API keys** on your own device. Keys are encrypted at rest with OS secure storage and are sent only to the provider that issued them. |
+| Running from source (development) | An untracked project-root `.env` copied from [`.env.example`](.env.example). The dev server, local backend, and Electron all read it on launch, so you never re-enter keys through the UI while developing. |
+| Hosting Managed AI for other people | Server-side environment variables only — the backend's `.env` plus your hosting provider's env settings for the `api/` functions. See [Hosted setup](docs/DEPLOY_BACKEND.md). End users of your deployment never see these keys. |
+
+### Which keys
+
+One chat key is enough. A key works only with the provider that issued it, and you do not need a key per model — model choice is automatic and follows each key's live catalog.
+
+| Key (env var) | Provider | Models it unlocks (subject to the key's access) |
+| --- | --- | --- |
+| `OPENAI_API_KEY` | OpenAI | GPT-6 Luna (fast), GPT-6.2 Sol (balanced), GPT-6.3 Astra (maximum) |
+| `ANTHROPIC_API_KEY` | Anthropic | Claude Haiku 5.5 (fast), Sonnet 5.5 (balanced), Opus 5.5 and Fable 5.2 (maximum) |
+| `GEMINI_API_KEY` | Google Gemini | Gemini 3.5 Flash-Lite (fast), Gemini 3.6 / 3.8 Flash (balanced/quality); free tier available |
+| `GROQ_API_KEY` | Groq | GPT-OSS 120B |
+| `CEREBRAS_API_KEY` | Cerebras | GPT-OSS 120B |
+| `OPENROUTER_API_KEY` | OpenRouter | Multi-model gateway (defaults to `anthropic/claude-sonnet-5.5`) |
+| `DEEPGRAM_API_KEY` | Deepgram | Live voice transcription. Separate from chat keys; Managed plans include voice minutes |
+| `LLM_API_KEY` + `LLM_BASE_URL` + `LLM_MODEL` | Any custom OpenAI-compatible endpoint | Your endpoint and model (development/server configuration) |
+
+Cheapest end-to-end setup: one free Gemini key plus a Deepgram key covers Solo, Live, and screen-solve. Per-model env overrides (`OPENAI_MODEL`, `ANTHROPIC_SONNET_MODEL`, …) exist for server/development environments and are listed with comments in [`.env.example`](.env.example); desktop users use the model picker instead.
+
+### How Automatic chooses — and why answers can feel slow
+
+- **Automatic** leads with your last working provider, then fast tiers (Gemini Flash-Lite → GPT-6 Luna → Groq → Cerebras → Claude Haiku), then your remaining providers — one candidate per key, so extra keys never mean extra retries on the happy path. **Settings → API keys** shows what Automatic would use right now for fast and strong answers.
+- **Answer depth** trades speed for quality: simple questions stay on fast tiers, coding and system-design escalate to strong balanced tiers, and the fullest depth targets the best route your keys can serve. Maximum tiers (GPT-6.3 Astra, Claude Fable 5.2) are the slowest and most expensive by design — that is the trade, not a malfunction.
+- **Pinning wins.** A provider/model chosen in Live setup → More options is used for every question; Automatic only applies when you leave it unpinned.
+- **Test new keys.** After saving a key, run its connection test in Settings. A passed blocking + streaming probe proves the key can serve its models and makes that route preferred.
+- **Models follow the key.** If your key cannot access the newest model, Automatic uses the newest one it can serve, and retired models are dropped automatically. Nothing to reconfigure when models rotate.
+- **Every added key joins failover.** Add a second provider as a backup, but if answers feel slow, removing a key you don't want tried — or pinning a provider — helps more than adding keys.
 
 ## Install in your AI agent
 
@@ -65,7 +101,7 @@ npm --prefix backend ci
 npm run electron:dev
 ```
 
-The workspace can boot without AI keys. Configure your provider in Settings or use `.env.example` as the template for an untracked development `.env` file. [Developer setup and checks](ONBOARDING.md)
+The workspace can boot without AI keys. Configure your provider in Settings or use `.env.example` as the template for an untracked development `.env` file — see [AI keys: where they go](#ai-keys-where-they-go). [Developer setup and checks](ONBOARDING.md)
 
 ## Documentation
 
