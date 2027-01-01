@@ -182,7 +182,8 @@ const CONTEXT_PRECEDENCE =
   'CONTEXT PRECEDENCE (use only what is relevant to the CURRENT question; ignore the rest): '
   + '1) current question + conversation  2) screen evidence if present  '
   + '3) retrieved documents  4) resume/JD fact cards only when the ask is about you/the role  '
-  + '5) never invent facts not present here. Retrieved material can be incomplete; a result is not proof of a claim. If sources disagree about a candidate-specific fact, acknowledge uncertainty or ask a neutral clarifying question; do not choose an unsupported version.'
+  + '5) never invent facts not present here. Retrieved material can be incomplete; a result is not proof of a claim. If sources disagree about a candidate-specific fact, acknowledge uncertainty or ask a neutral clarifying question; do not choose an unsupported version. '
+  + 'Anchor only on resume items with a meaningful connection to the target role — never ask how the candidate would use an unrelated tool or skill in this role.'
 
 /**
  * Soft candidate context packer.
@@ -215,7 +216,6 @@ export function packCandidateContext(profile = {}, extraContext = '', opts = {})
 
   // Soft: always allow RAG/extra when present — never hard-veto selected materials.
   if (hasRag && extra) {
-    parts.push(extra)
     if (resume && resumeMode !== 'none') {
       const cap = resumeMode === 'short' ? 500 : 800
       parts.push('RESUME FACT CARD (use only if relevant; do not invent; if retrieved sources conflict, acknowledge uncertainty):\n' + resume.slice(0, cap))
@@ -224,6 +224,11 @@ export function packCandidateContext(profile = {}, extraContext = '', opts = {})
       const cap = jdMode === 'short' ? 400 : 500
       parts.push('JD CONTEXT (use only if relevant):\n' + jd.slice(0, cap))
     }
+    // Retrieved docs come AFTER the stable identity/resume/JD prefix:
+    // retrieval changes per turn, so leading with it invalidated the
+    // prefix-identical cache key (and Groq's cached-token TPM exemption)
+    // on every retrieval change. Same content, cache-stable order.
+    parts.push(extra)
   } else {
     if (resume && resumeMode === 'full') {
       parts.push('CANDIDATE RESUME (ground truth — never invent beyond this):\n' + resume.slice(0, 3600))
