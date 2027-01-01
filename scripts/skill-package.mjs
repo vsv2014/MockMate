@@ -45,7 +45,12 @@ export function parseFrontmatter(content) {
   if (!content.startsWith('---')) throw new Error('SKILL.md must start with YAML frontmatter (---).')
   const end = content.indexOf('\n---', 3)
   if (end === -1) throw new Error('SKILL.md frontmatter is not closed.')
-  const raw = content.slice(3, end)
+  // Normalise CRLF before parsing. Slicing to `end` leaves the final frontmatter
+  // line's carriage return attached when the file uses CRLF, and because `.` does
+  // not match \r the per-line regex then rejects a perfectly valid line
+  // ("Invalid frontmatter line."). That made the whole suite fail on a Windows
+  // checkout with core.autocrlf, where every file on disk is CRLF.
+  const raw = content.slice(3, end).replace(/\r\n?/g, '\n')
   const body = content.slice(end + 4).replace(/^\r?\n/, '')
   const data = Object.create(null)
   let currentMap = null

@@ -44,6 +44,20 @@ describe('parseFrontmatter', () => {
   it('throws when frontmatter is missing', () => {
     expect(() => parseFrontmatter('# No frontmatter\n')).toThrow()
   })
+  // A Windows checkout with core.autocrlf rewrites every file to CRLF. Slicing
+  // the frontmatter out left the final line's carriage return attached, and
+  // because `.` does not match \r the line regex rejected a valid line --
+  // failing the whole suite on Windows only. .gitattributes pins the bytes to
+  // LF, and this keeps the parser tolerant anyway.
+  it('parses CRLF frontmatter identically to LF', () => {
+    const crlf = VALID_SKILL_MD.replace(/\r\n?/g, '\n').replace(/\n/g, '\r\n')
+    const fromLf = parseFrontmatter(VALID_SKILL_MD)
+    const fromCrlf = parseFrontmatter(crlf)
+    expect(fromCrlf.data).toEqual(fromLf.data)
+    expect(fromCrlf.data.name).toBe('mockmate-design-rehearsal')
+    expect(fromCrlf.data.metadata.version).toBe('1.0.0')
+    expect(fromCrlf.body.replace(/\r\n?/g, '\n')).toBe(fromLf.body.replace(/\r\n?/g, '\n'))
+  })
 })
 
 describe('validateSkill', () => {

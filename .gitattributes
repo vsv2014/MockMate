@@ -1,0 +1,36 @@
+# Line endings.
+#
+# This repository hashes file bytes and commits the results:
+#   - scripts/generate-skill-discovery.mjs records a sha256 of every
+#     skills/<name>/SKILL.md as `sourceDigest`, plus a sha256 of each built zip.
+#   - the skills build itself embeds those bytes.
+#
+# A Windows checkout with core.autocrlf=true rewrites those bytes to CRLF, so a
+# committed digest computed from LF silently stops matching and `npm test`
+# fails on Windows only ("Invalid frontmatter line." / digest mismatch). Since
+# the digests are the contract, the bytes are pinned to LF here rather than left
+# to each contributor's git config.
+#
+# `eol=lf` forces LF in the working tree on every platform; `text=auto` still
+# normalises on commit. parseFrontmatter additionally tolerates CRLF so a skill
+# vendored from elsewhere cannot break the build.
+* text=auto eol=lf
+
+# Archives and images must never be line-ending converted.
+*.zip binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.icns binary
+*.gif binary
+*.webp binary
+*.mp3 binary
+*.mp4 binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.otf binary
+
+# Test fixtures that intentionally contain CRLF or bytes as-is.
+*.crlf text eol=crlf
