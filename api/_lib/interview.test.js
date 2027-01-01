@@ -1,5 +1,5 @@
-import { describe, it, expect, vi } from 'vitest'
-import { buildHintUserContext, hintAnswerStyle, pickPlaybook, packCandidateContext, analyzeScreen, answerRequirementBlock, hasOnlineCompilerHarness, isLogisticalCheck, streamHint } from './interview.js'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { buildHintUserContext, hintAnswerStyle, pickPlaybook, packCandidateContext, analyzeScreen, answerRequirementBlock, automaticHintProvider, hasOnlineCompilerHarness, isLogisticalCheck, streamHint } from './interview.js'
 import { classifyTurn } from '../../shared/interviewClassify.js'
 import { glanceLayers } from '../../shared/hintLayers.js'
 
@@ -595,5 +595,51 @@ describe('shared hint context and budgets', () => {
   })
   it.each(['concise', 'balanced', 'detailed'])('keeps enough code budget for %s on either transport', style => {
     expect(hintAnswerStyle(style, 'strong', 'answer').maxTokens).toBeGreaterThanOrEqual(1800)
+  })
+})
+
+// Regression: under the default 'balanced' strategy, non-strong playbooks
+// (intro/behavioral/technical) used to route to the FAST tier, so free-tier
+// flash models wrote most Live answers even with paid keys configured.
+describe('automaticHintProvider (Live answer quality)', () => {
+  const KEYS = ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GROQ_API_KEY', 'CEREBRAS_API_KEY', 'OPENROUTER_API_KEY', 'LLM_API_KEY']
+  const saved = {}
+  beforeEach(async () => {
+    for (const k of KEYS) { saved[k] = process.env[k]; delete process.env[k] }
+    const { _resetProviderHealthForTests } = await import('./core.js')
+    _resetProviderHealthForTests()
+  })
+  afterEach(() => {
+    for (const k of KEYS) {
+      if (saved[k] === undefined) delete process.env[k]
+      else process.env[k] = saved[k]
+    }
+  })
+
+  it('balanced leads with the strong tier even when only a free Gemini key exists', () => {
+    process.env.GEMINI_API_KEY = 'test-gemini'
+    expect(automaticHintProvider('balanced')).toBe('gemini_3_flash')
+  })
+
+  it('fast strategy still deliberately chooses the fast tier', () => {
+    process.env.GEMINI_API_KEY = 'test-gemini'
+    expect(automaticHintProvider('fast')).toBe('gemini_flash_lite')
+  })
+
+  it('balanced prefers the OpenAI strong route over a Gemini fast route', () => {
+    process.env.GEMINI_API_KEY = 'test-gemini'
+    process.env.OPENAI_API_KEY = 'test-openai'
+    expect(automaticHintProvider('balanced')).toBe('openai')
+  })
+
+  it('balanced falls back to the fast tier when no strong route is configured', () => {
+    process.env.GROQ_API_KEY = 'test-groq'
+    expect(automaticHintProvider('balanced')).toBe('groq')
+  })
+
+  it('explanation answers are no longer truncated at 700 tokens', () => {
+    expect(hintAnswerStyle('balanced', 'fast', 'answer').maxTokens).toBe(1200)
+    expect(hintAnswerStyle('detailed', 'fast', 'answer').maxTokens).toBe(1800)
+    expect(hintAnswerStyle('concise', 'fast', 'answer').maxTokens).toBe(600)
   })
 })
