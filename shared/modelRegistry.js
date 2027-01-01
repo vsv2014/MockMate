@@ -41,6 +41,15 @@ export const OPENROUTER_FREE_ROUTE = 'openrouter::openrouter/free'
 // deprecation without one. note carries routing behaviour and migration traps
 // that a bare status cannot express. source is the provider's own page and
 // verifiedAt is the last date we re-read it.
+//
+// suggestedAlternative is ADVISORY ONLY: a curated hint for humans and for
+// tests, never an automatic routing target. No runtime path consumes it —
+// automatic fallbacks (quarantine replacement, catalog defaults, discovery)
+// only ever select same-provider, same-endpoint, same-modality candidates
+// through their own capability checks. Several official replacements change
+// endpoint or modality (legacy TTS → Realtime API, batch transcribe → live
+// transcribe); routing to those automatically from a string field would
+// break the request contract. Keep them separate.
 export const LIFECYCLE_STATUSES = Object.freeze({
   PREFERRED: 'preferred',
   SUPPORTED: 'supported',
