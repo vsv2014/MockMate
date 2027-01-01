@@ -23,7 +23,7 @@ Health Check:   /health
 - **Railway configuration:** [`railway.toml`](../railway.toml) declares a Nixpacks build, the commands above, `/health`, `HOST=0.0.0.0`, hosted mode, one trusted proxy hop, and restart-on-failure retries. The backend package starts with `node server.js`; it does not use PM2. Hosted/public mode requires MongoDB.
 - **Vercel configuration:** [`vercel.json`](../vercel.json) declares the Vite build and `dist` output, enables Git deployments from `main` only, sets a 30-second limit for `api/*.js`, and rewrites selected endpoints to shared functions. This is repository configuration, not proof that a production deployment is currently live or healthy.
 - **GitHub Actions:** [`desktop-ci.yml`](../.github/workflows/desktop-ci.yml) runs Linux/Windows validation and packaged smoke; [`mobile-beta.yml`](../.github/workflows/mobile-beta.yml) checks the private-beta client; release and preview workflows build the Windows channels described in [RELEASE.md](RELEASE.md). Workflow definitions do not prove that all external branch-protection settings or deployment environments are active.
-- **Not adopted in this repository:** no Kubernetes manifests/Helm deployment, Docker deployment definition, groundcover configuration, or PM2 process-manager configuration was found. Do not claim any of these is in use without separate deployment evidence. Likewise, Railway/Vercel config alone does not verify live services.
+- **Not adopted in this repository:** no Kubernetes manifests/Helm deployment, groundcover configuration, or PM2 process-manager configuration was found. A Docker definition exists ([`Dockerfile.backend`](../Dockerfile.backend), built and smoke-booted by [`backend-docker.yml`](../.github/workflows/backend-docker.yml)) but it is **not** the live Railway builder until the adoption step in [Docker image and rollback](#docker-image-and-rollback) is taken. Do not claim any of these is in use without separate deployment evidence. Likewise, Railway/Vercel config alone does not verify live services.
 
 ## Required hosted configuration
 
@@ -155,6 +155,7 @@ Then verify the host:
 ```bash
 API=https://your-api.example.com
 curl -s "$API/health"
+curl -s "$API/ready"
 curl -s -o /dev/null -w "%{http_code}\n" -X POST "$API/api/interview" -d '{}'
 # unauthenticated managed call should return 401
 ```
@@ -201,6 +202,26 @@ rebuild, check that the emitted asset contains only the intended origin, and
 exercise signup, verification, sign-in, dashboard, logout and reset with a
 disposable hosted account. Web session tokens are tab-local and origin-bound;
 users with old unbound tokens or a changed API origin must sign in again.
+
+`/health` answers `200 { ok: true }` only when the process is up **and** the store reports ready; it is the Railway healthcheck path. `/ready` additionally reports the store mode (`mongo` vs file) and whether hosted mode is on — use it for operator diagnosis, not as the platform healthcheck.
+
+## Docker image and rollback
+
+[`Dockerfile.backend`](../Dockerfile.backend) packages the backend reproducibly on Node 24 (the backend's declared engine range). The build context is the **repository root** — never `backend/` alone — because `backend/server.js` imports `../../shared/*` and `../api/_lib/apiRoutes.js`, and `api/_lib/core.js` statically imports `openai` from the root install. The image installs both lockfiles' production dependencies (`--omit=dev --ignore-scripts`), copies `backend/`, `shared/`, `api/` and the root `package.json`, and starts `node backend/server.js`. [`.github/workflows/backend-docker.yml`](../.github/workflows/backend-docker.yml) builds the image and smoke-boots it (local file-store mode) whenever `backend/`, `shared/`, `api/` or the packaging files change; no image is pushed anywhere.
+
+The live Railway service still builds via **Nixpacks** (`railway.toml`). To adopt the Docker image:
+
+1. In `railway.toml` `[build]`, set `builder = "DOCKERFILE"` and `dockerfilePath = "Dockerfile.backend"` (keep the root context and the existing `[deploy]` section unchanged).
+2. Redeploy and watch the `/health` healthcheck (120s timeout). Railway injects `PORT`; hosted mode still requires `MONGO_URI`, `HOST=0.0.0.0` and `MOCKMATE_HOSTED=1` from `[deploy.env]`.
+3. Roll back by reverting the `railway.toml` builder lines to Nixpacks (or `git revert` of the adoption commit) and redeploying — or redeploy the previous commit from the Railway dashboard. A failed healthcheck fails the new deployment; the previous deployment remains the rollback target. `restartPolicyType = "ON_FAILURE"` (10 retries) covers process crashes, not bad builds.
+
+Local check without Railway:
+
+```bash
+docker build -f Dockerfile.backend -t mockmate-backend:local .
+docker run --rm -p 4000:4000 -e HOST=127.0.0.1 mockmate-backend:local &
+curl -s http://127.0.0.1:4000/health
+```
 
 ## Production evidence gate
 

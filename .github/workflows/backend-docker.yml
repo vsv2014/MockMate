@@ -1,0 +1,60 @@
+name: backend-docker
+
+# Reproducible backend image: builds Dockerfile.backend from the repo-root
+# context and smoke-boots it (local file-store mode). This verifies the
+# Docker packaging only — the live Railway service still builds via
+# Nixpacks (railway.toml) until the builder switch in docs/DEPLOY_BACKEND.md
+# is adopted. No image is pushed anywhere by this workflow.
+
+on:
+  pull_request:
+    paths:
+      - 'backend/**'
+      - 'shared/**'
+      - 'api/**'
+      - 'Dockerfile.backend'
+      - '.dockerignore'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/backend-docker.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'backend/**'
+      - 'shared/**'
+      - 'api/**'
+      - 'Dockerfile.backend'
+      - '.dockerignore'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/backend-docker.yml'
+
+jobs:
+  build-and-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build backend image (repo-root context)
+        run: docker build -f Dockerfile.backend -t mockmate-backend:ci .
+      - name: Smoke-boot and probe health/readiness
+        run: |
+          docker run -d --name mockmate-backend-smoke \
+            -e HOST=127.0.0.1 -e PORT=4000 \
+            -p 14000:4000 mockmate-backend:ci
+          healthy=""
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:14000/health >/dev/null 2>&1; then
+              healthy=1
+              break
+            fi
+            sleep 2
+          done
+          if [ -n "$healthy" ]; then
+            curl -fsS http://127.0.0.1:14000/ready >/dev/null
+            echo "readiness endpoint ok"
+          fi
+          docker logs mockmate-backend-smoke || true
+          docker rm -f mockmate-backend-smoke >/dev/null 2>&1 || true
+          test -n "$healthy"
+          echo "backend image booted and reported healthy"

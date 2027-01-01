@@ -1,0 +1,33 @@
+# syntax=docker/dockerfile:1
+# MockMate backend — reproducible Railway image (alternative to the Nixpacks
+# build declared in railway.toml; adoption steps in docs/DEPLOY_BACKEND.md).
+#
+# The build context MUST be the repository root: backend/server.js imports
+# ../../shared/* and ../api/_lib/apiRoutes.js, and api/_lib/core.js statically
+# imports 'openai', which exists only in the root install. A backend-only
+# context cannot resolve those modules. Both lockfiles are installed
+# (root prod deps + backend deps), mirroring the Nixpacks layout.
+FROM node:24-bookworm-slim AS deps
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts
+COPY backend/package.json backend/package-lock.json backend/
+RUN npm --prefix backend ci --omit=dev --ignore-scripts
+
+FROM node:24-bookworm-slim AS runtime
+ENV NODE_ENV=production
+WORKDIR /app
+COPY backend ./backend
+COPY shared ./shared
+COPY api ./api
+COPY package.json package-lock.json ./
+COPY --from=deps /app/node_modules ./node_modules
+COPY --from=deps /app/backend/node_modules ./backend/node_modules
+# Railway injects PORT; server.js defaults to 4000. Hosted mode also needs
+# MONGO_URI + HOST=0.0.0.0 (see railway.toml [deploy.env]); the image refuses
+# non-local binds without Mongo by design. Set MOCKMATE_DATA_DIR to a mounted
+# volume for durable file-store state in local (non-hosted) runs.
+EXPOSE 4000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||4000)+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+CMD ["node", "backend/server.js"]

@@ -1,0 +1,17 @@
+# Docker build context exclusions (Dockerfile.backend builds from repo root).
+# Nixpacks/Railway's current builder does not read this file.
+.git
+.github
+node_modules
+backend/node_modules
+mobile
+electron
+dist
+build
+release
+coverage
+out
+*.log
+.env
+.env.*
+!.env.example
