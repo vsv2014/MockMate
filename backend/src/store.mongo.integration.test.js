@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import crypto from 'node:crypto'
 import bcrypt from 'bcryptjs'
 import mongoose from 'mongoose'
@@ -9,6 +9,7 @@ import { createTestServer } from './test-utils/createTestServer.js'
 const mongoUri = String(process.env.MOCKMATE_MONGO_INTEGRATION_URI || '').trim()
 const describeMongo = mongoUri ? describe : describe.skip
 const digest = value => crypto.createHash('sha256').update(value).digest('hex')
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const withAuthServer = createTestServer('/auth', authRoutes)
 const postAuth = (base, route, body) => fetch(`${base}/auth${route}`, {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
@@ -33,6 +34,7 @@ describeMongo('real Mongo managed STT ticket contract', () => {
   let oldMongoUri
   let oldJwtSecret
   let SttTicket
+  let SttStreamRegistry
 
   beforeAll(async () => {
     oldMongoUri = process.env.MONGO_URI
@@ -41,12 +43,14 @@ describeMongo('real Mongo managed STT ticket contract', () => {
     process.env.JWT_SECRET = 'mongo-integration-jwt-secret'.repeat(4)
     await initStore()
     SttTicket = mongoose.models.SttTicket
+    SttStreamRegistry = mongoose.models.SttStreamRegistry
     await Promise.all([SttTicket.syncIndexes(), mongoose.models.User.syncIndexes(), mongoose.models.Usage.syncIndexes()])
   })
 
   afterEach(async () => {
     await Promise.all([
       SttTicket.deleteMany({}),
+      SttStreamRegistry.deleteMany({}),
       mongoose.models.User.deleteMany({ email: /@mongo-integration\.invalid$/ }),
     ])
   })
@@ -102,6 +106,147 @@ describeMongo('real Mongo managed STT ticket contract', () => {
     } finally { await Promise.all([store().deleteUser(user.id), store().deleteUser(other.id)]) }
   })
 
+  it('reconciles an expired undispatched lease once across concurrent Mongo callers', async () => {
+    const user = await store().createUser({ email: `lease-${crypto.randomUUID()}@mongo-integration.invalid` })
+    const period = '2027-01'
+    try {
+      const lease = await store().reserveUsageLease({
+        userId: user.id, period, kind: 'stt', limit: 100, units: 30,
+        leaseId: `lease-${crypto.randomUUID()}`, ownerId: `owner-${crypto.randomUUID()}`,
+        ttlMs: 1, now: Date.now() - 1_000,
+      })
+      const results = await Promise.all([
+        store().reconcileUsageLeases({ now: Date.now() }),
+        store().reconcileUsageLeases({ now: Date.now() }),
+      ])
+      expect(results.reduce((sum, result) => sum + result.settled, 0)).toBe(1)
+      const row = await mongoose.models.Usage.findOne({ userId: user.id, period }).lean()
+      expect(row.sttSeconds).toBe(0)
+      expect(row.leases.find(item => item.leaseId === lease.leaseId)).toMatchObject({
+        state: 'settled', refundedUnits: 30, consumedUnits: 0,
+      })
+    } finally { await store().deleteUser(user.id) }
+  })
+
+  it('does not auto-refund dispatched Mongo work and settles a requested refund once', async () => {
+    const user = await store().createUser({ email: `lease-active-${crypto.randomUUID()}@mongo-integration.invalid` })
+    const period = '2027-01'
+    const leaseId = `lease-${crypto.randomUUID()}`
+    const ownerId = `owner-${crypto.randomUUID()}`
+    try {
+      await store().reserveUsageLease({
+        userId: user.id, period, kind: 'stt', limit: 100, units: 30,
+        leaseId, ownerId, ttlMs: 60_000, now: Date.now(),
+      })
+      await store().markUsageLeaseDispatched({
+        userId: user.id, period, leaseId, ownerId, now: Date.now(), expiresAt: Date.now() + 300_000,
+      })
+      const reconciled = await store().reconcileUsageLeases({ now: Date.now() + 120_000 })
+      expect(reconciled.settled).toBe(0)
+      expect((await store().getUsage(user.id, period)).sttSeconds).toBe(30)
+      await store().requestUsageLeaseSettlement({
+        userId: user.id, period, leaseId, ownerId, refundUnits: 10, now: Date.now(),
+      })
+      const results = await Promise.all([
+        store().settleUsageLease({ userId: user.id, period, leaseId, ownerId, now: Date.now() }),
+        store().settleUsageLease({ userId: user.id, period, leaseId, ownerId, now: Date.now() }),
+      ])
+      expect(results.filter(result => result?.status === 'settled')).toHaveLength(1)
+      const row = await mongoose.models.Usage.findOne({ userId: user.id, period }).lean()
+      expect(row.sttSeconds).toBe(20)
+      expect(row.leases.find(item => item.leaseId === leaseId)).toMatchObject({
+        state: 'settled', refundedUnits: 10, consumedUnits: 20,
+      })
+    } finally { await store().deleteUser(user.id) }
+  })
+
+  it('recovers stale dispatched Mongo leases without refunding possible spend', async () => {
+    const user = await store().createUser({ email: `lease-stale-${crypto.randomUUID()}@mongo-integration.invalid` })
+    const period = '2027-01'
+    const leaseId = `lease-${crypto.randomUUID()}`
+    const ownerId = `owner-${crypto.randomUUID()}`
+    const now = Date.now()
+    try {
+      await store().reserveUsageLease({
+        userId: user.id, period, kind: 'stt', limit: 100, units: 30,
+        leaseId, ownerId, ttlMs: 100, now: now - 20,
+      })
+      await store().markUsageLeaseDispatched({
+        userId: user.id, period, leaseId, ownerId, now: now - 10, expiresAt: now - 5,
+      })
+      const reconciled = await store().reconcileUsageLeases({ now })
+      expect(reconciled).toMatchObject({ requested: 1, settled: 1, errors: 0 })
+      const row = await mongoose.models.Usage.findOne({ userId: user.id, period }).lean()
+      expect(row.sttSeconds).toBe(30)
+      expect(row.leases.find(item => item.leaseId === leaseId)).toMatchObject({
+        state: 'settled', refundedUnits: 0, consumedUnits: 30, reason: 'expired_dispatched',
+      })
+      await expect(store().requestUsageLeaseSettlement({
+        userId: user.id, period, leaseId, ownerId, refundUnits: 30, now: now + 1,
+      })).rejects.toMatchObject({ code: 'USAGE_LEASE_CONFLICT' })
+    } finally { await store().deleteUser(user.id) }
+  })
+
+  it('bounds Mongo reconciliation by lease candidates within one usage row', async () => {
+    const user = await store().createUser({ email: `lease-cap-${crypto.randomUUID()}@mongo-integration.invalid` })
+    const period = '2027-01'
+    const now = Date.now()
+    const reserve = suffix => store().reserveUsageLease({
+      userId: user.id, period, kind: 'stt', limit: 100, units: 30,
+      leaseId: `lease-${suffix}-${crypto.randomUUID()}`, ownerId: `owner-${suffix}-${crypto.randomUUID()}`,
+      ttlMs: 1, now: now - 10,
+    })
+    try {
+      const firstLease = await reserve('first')
+      const secondLease = await reserve('second')
+      const first = await store().reconcileUsageLeases({ userId: user.id, period, now, maxCandidates: 1 })
+      expect(first).toMatchObject({ candidates: 1, settled: 1, errors: 0 })
+      expect((await store().getUsage(user.id, period)).sttSeconds).toBe(30)
+      const second = await store().reconcileUsageLeases({ userId: user.id, period, now: now + 1, maxCandidates: 1 })
+      expect(second).toMatchObject({ candidates: 1, settled: 1, errors: 0 })
+      const row = await mongoose.models.Usage.findOne({ userId: user.id, period }).lean()
+      expect(row.sttSeconds).toBe(0)
+      expect(row.leases.find(item => item.leaseId === firstLease.leaseId).state).toBe('settled')
+      expect(row.leases.find(item => item.leaseId === secondLease.leaseId).state).toBe('settled')
+    } finally { await store().deleteUser(user.id) }
+  })
+
+  it('extends only an owned live dispatched Mongo lease', async () => {
+    const user = await store().createUser({ email: `lease-heartbeat-${crypto.randomUUID()}@mongo-integration.invalid` })
+    const period = '2027-01'
+    const leaseId = `lease-${crypto.randomUUID()}`
+    const ownerId = `owner-${crypto.randomUUID()}`
+    const identity = { userId: user.id, period, leaseId, ownerId }
+    const now = Date.now()
+    try {
+      await store().reserveUsageLease({
+        ...identity, kind: 'stt', limit: 100, units: 30, ttlMs: 100, now,
+      })
+      await expect(store().heartbeatUsageLease({
+        ...identity, now: now + 10, ttlMs: 500,
+      })).resolves.toBeNull()
+      await store().markUsageLeaseDispatched({
+        ...identity, now: now + 10, expiresAt: now + 100,
+      })
+      await expect(store().heartbeatUsageLease({
+        ...identity, ownerId: 'wrong-owner', now: now + 20, ttlMs: 500,
+      })).resolves.toBeNull()
+      await expect(store().heartbeatUsageLease({
+        ...identity, now: now + 20, ttlMs: 500,
+      })).resolves.toMatchObject({ state: 'dispatched', expiresAt: now + 520 })
+      await expect(store().heartbeatUsageLease({
+        ...identity, now: now + 21, ttlMs: 1,
+      })).resolves.toMatchObject({ state: 'dispatched', expiresAt: now + 520 })
+      await expect(store().heartbeatUsageLease({
+        ...identity, now: now + 520, ttlMs: 500,
+      })).resolves.toBeNull()
+      await store().reconcileUsageLeases({ userId: user.id, period, now: now + 521 })
+      expect((await store().getUsage(user.id, period)).leases[0]).toMatchObject({
+        state: 'settled', refundedUnits: 0, consumedUnits: 30,
+      })
+    } finally { await store().deleteUser(user.id) }
+  })
+
   it('persists only the ticket digest and creates unique and TTL indexes', async () => {
     const rawTicket = crypto.randomBytes(32).toString('base64url')
     const tokenHash = crypto.createHash('sha256').update(rawTicket).digest('hex')
@@ -150,6 +295,146 @@ describeMongo('real Mongo managed STT ticket contract', () => {
 
     await expect(store().deleteUser(user.id)).resolves.toBe(true)
     await expect(SttTicket.countDocuments({ tokenHash })).resolves.toBe(0)
+  })
+
+  it('revokes only the deleted account claims in the deletion session', async () => {
+    const user = await store().createUser({ email: `revoke-${crypto.randomUUID()}@mongo-integration.invalid` })
+    const other = await store().createUser({ email: `other-revoke-${crypto.randomUUID()}@mongo-integration.invalid` })
+    const session = await mongoose.startSession()
+    const updateOne = vi.spyOn(SttStreamRegistry, 'updateOne')
+    try {
+      await store().acquireSttStream({
+        userId: user.id, streamId: `revoke-${crypto.randomUUID()}`, ownerId: 'owner-a', ttlMs: 60_000,
+      })
+      await store().acquireSttStream({
+        userId: other.id, streamId: `other-${crypto.randomUUID()}`, ownerId: 'owner-b', ttlMs: 60_000,
+      })
+      updateOne.mockClear()
+      await expect(store().deleteUser(user.id, { session })).resolves.toBe(true)
+      expect(updateOne).toHaveBeenCalledWith(
+        { _id: 'global' },
+        { $pull: { claims: { userId: String(user.id) } } },
+        { session },
+      )
+      const registry = await SttStreamRegistry.findOne({ _id: 'global' }).lean()
+      expect(registry.claims.map(claim => String(claim.userId))).toEqual([String(other.id)])
+    } finally {
+      updateOne.mockRestore()
+      await session.endSession()
+      await Promise.all([store().deleteUser(user.id), store().deleteUser(other.id)])
+    }
+  })
+
+  it('enforces per-user and global stream caps with concurrent real Mongo writers', async () => {
+    const prefix = crypto.randomUUID()
+    const claim = (userId, index, globalMaxStreams = 256) => store().acquireSttStream({
+      userId, streamId: `${prefix}-${index}`, ownerId: `owner-${index}`,
+      ttlMs: 60_000, maxStreams: 2, globalMaxStreams,
+    })
+    const perUser = await Promise.all(Array.from({ length: 16 }, (_, index) =>
+      claim(`${prefix}-user`, index)))
+    expect(perUser.filter(Boolean)).toHaveLength(2)
+    await SttStreamRegistry.deleteMany({})
+
+    const global = await Promise.all(Array.from({ length: 16 }, (_, index) =>
+      claim(`${prefix}-global-${index % 4}`, index, 3)))
+    expect(global.filter(Boolean)).toHaveLength(3)
+  })
+
+  it('fences stale stream owners and reclaims expired claims in real Mongo', async () => {
+    const prefix = crypto.randomUUID()
+    const base = { userId: `${prefix}-user`, streamId: `${prefix}-stream`, ttlMs: 30, maxStreams: 2 }
+    await store().acquireSttStream({ ...base, ownerId: 'old-owner' })
+    await sleep(60)
+    const replacement = await store().acquireSttStream({ ...base, ownerId: 'new-owner', ttlMs: 60_000 })
+    expect(replacement).toMatchObject({ ownerId: 'new-owner' })
+    expect(await store().releaseSttStream({
+      userId: base.userId, streamId: base.streamId, ownerId: 'old-owner',
+    })).toBe(false)
+    await expect(store().heartbeatSttStream({
+      userId: base.userId, streamId: base.streamId, ownerId: 'old-owner', ttlMs: 60_000,
+    })).resolves.toBeNull()
+    const current = await store().heartbeatSttStream({
+      userId: base.userId, streamId: base.streamId, ownerId: 'new-owner', ttlMs: 60_000,
+    })
+    expect(current).toMatchObject({ ownerId: 'new-owner' })
+    expect(current.expiresAt).toBeGreaterThan(Date.now())
+    expect(await store().releaseSttStream({
+      userId: base.userId, streamId: base.streamId, ownerId: 'new-owner',
+    })).toBe(true)
+
+    await store().acquireSttStream({ ...base, streamId: `${prefix}-expired`, ownerId: 'expired-owner', ttlMs: 10 })
+    await sleep(30)
+    await expect(store().reconcileSttStreams({ maxCandidates: 10 }))
+      .resolves.toMatchObject({ candidates: 1, released: 1 })
+  })
+
+  it('uses the Mongo clock and fences a paused owner after expiry', async () => {
+    const prefix = crypto.randomUUID()
+    const base = { userId: `${prefix}-user`, streamId: `${prefix}-stream`, ttlMs: 100, maxStreams: 2 }
+    const before = Date.now()
+    const old = await store().acquireSttStream({
+      ...base, ownerId: 'old-owner', now: before - 60_000,
+    })
+    expect(old.expiresAt).toBeGreaterThan(before - 1_000)
+    await sleep(150)
+    await expect(store().heartbeatSttStream({
+      ...base, ownerId: 'old-owner', now: before - 60_000, ttlMs: 60_000,
+    })).resolves.toBeNull()
+    const replacement = await store().acquireSttStream({
+      ...base, ownerId: 'new-owner', now: before + 60_000, ttlMs: 60_000,
+    })
+    expect(replacement).toMatchObject({ ownerId: 'new-owner' })
+    expect(await store().releaseSttStream({ ...base, ownerId: 'old-owner' })).toBe(false)
+    await expect(store().heartbeatSttStream({
+      ...base, ownerId: 'old-owner', ttlMs: 60_000,
+    })).resolves.toBeNull()
+  })
+
+  it('bounds cleanup and preserves additive registry data during acquisition', async () => {
+    const prefix = crypto.randomUUID()
+    const now = Date.now()
+    await SttStreamRegistry.collection.insertOne({
+      _id: 'global', legacyMarker: 'preserve',
+      claims: Array.from({ length: 5 }, (_, index) => ({
+        userId: `${prefix}-expired-${index}`, streamId: `${prefix}-expired-${index}`,
+        ownerId: `owner-${index}`, expiresAt: now - 1_000 - index,
+        acquiredAt: now - 2_000, updatedAt: now - 2_000,
+      })),
+    })
+    const acquired = await store().acquireSttStream({
+      userId: `${prefix}-new`, streamId: `${prefix}-new`, ownerId: 'new-owner',
+      now: now + 86_400_000, ttlMs: 60_000, maxStreams: 2, globalMaxStreams: 256,
+    })
+    expect(acquired).toBeTruthy()
+    let document = await SttStreamRegistry.collection.findOne({ _id: 'global' })
+    expect(document.legacyMarker).toBe('preserve')
+    expect(document.claims).toHaveLength(6)
+    expect(document.claims.filter(row => Number(row.expiresAt) <= Date.now())).toHaveLength(5)
+
+    await expect(store().reconcileSttStreams({ maxCandidates: 2, now: now + 86_400_000 }))
+      .resolves.toEqual({ candidates: 2, released: 2 })
+    document = await SttStreamRegistry.collection.findOne({ _id: 'global' })
+    expect(document.claims).toHaveLength(4)
+    await expect(store().reconcileSttStreams({ maxCandidates: 10 }))
+      .resolves.toEqual({ candidates: 3, released: 3 })
+    document = await SttStreamRegistry.collection.findOne({ _id: 'global' })
+    expect(document.legacyMarker).toBe('preserve')
+    expect(document.claims).toHaveLength(1)
+    expect(document.claims[0]).toMatchObject({ streamId: `${prefix}-new`, ownerId: 'new-owner' })
+  })
+
+  it('serializes singleton registry contention without duplicate stream owners', async () => {
+    const prefix = crypto.randomUUID()
+    const results = await Promise.all(Array.from({ length: 24 }, (_, index) =>
+      store().acquireSttStream({
+        userId: `${prefix}-user-${index % 3}`, streamId: `${prefix}-shared`,
+        ownerId: `owner-${index}`, ttlMs: 60_000, maxStreams: 2, globalMaxStreams: 256,
+      }).then(value => ({ value }), error => ({ error: error.code }))))
+    expect(results.filter(result => result.value)).toHaveLength(1)
+    expect(results.filter(result => result.error === 'STT_STREAM_CONFLICT')).toHaveLength(23)
+    const document = await SttStreamRegistry.collection.findOne({ _id: 'global' })
+    expect(document.claims).toHaveLength(1)
   })
 
   it('consumes a reset token once through real routes and persists one password version', async () => {

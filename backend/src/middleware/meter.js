@@ -4,6 +4,7 @@ import { describeManagedTextAvailability } from '../../../api/_lib/core.js'
 import { store, currentPeriod } from '../store.js'
 import { REHEARSAL_JSON_ATTEMPTS_PER_STAGE } from '../../../shared/rehearsal/attemptBudget.js'
 import { effectivePlan, limitFor, measureInputChars, estimateLlmUnits, rehearsalOperation, canonicalLlmPath } from '../plans.js'
+import { dispatchMeteredUsage, reserveMeteredUsage, settleMeteredUsage } from '../usageLeaseExecutor.js'
 
 // Re-exported for existing consumers/tests; the definitions live in plans.js
 // (single source of truth — blast-radius review fix).
@@ -14,6 +15,50 @@ export { measureInputChars, estimateLlmUnits }
 // now reserves the server-probed media duration atomically before provider spend
 // (the read-only check allowed "1s remaining → upload a long clip" overruns).
 export const STT_GRANT_LEASE_SECONDS = 300
+export const REQUEST_LEASE_TTL_MS = 60_000
+export const REQUEST_LEASE_HEARTBEAT_MS = 30_000
+
+function legacyLlmReserve(backend, input) {
+  const units = Math.max(1, Number(input.units) || 1)
+  return units > 1
+    ? backend.reserveLlmUsage(input.userId, input.period, input.limit, units)
+    : backend.reserveLlmUsage(input.userId, input.period, input.limit)
+}
+
+function legacyLlmRelease(backend, reservation, refund) {
+  const units = Math.max(1, Number(reservation.reservedUnits) || 1)
+  if (units === 1 && refund === 1) return backend.releaseLlmUsage(reservation.userId, reservation.period)
+  return backend.releaseLlmUsage(reservation.userId, reservation.period, refund)
+}
+
+async function dispatchRequestLease(req, reservation, legacyRelease) {
+  if (!reservation?.durable) return
+  try {
+    await dispatchMeteredUsage(store(), reservation, {
+      expiresAt: Date.now() + REQUEST_LEASE_TTL_MS,
+      ttlMs: REQUEST_LEASE_TTL_MS,
+      heartbeatIntervalMs: REQUEST_LEASE_HEARTBEAT_MS,
+      onHeartbeatError: error => console.error('[meter] usage lease heartbeat failed:', error?.message || error),
+    })
+  } catch (error) {
+    // No provider work has started yet. Make a best effort to release the
+    // undispatched reservation; the watchdog remains the final recovery path.
+    try {
+      await settleMeteredUsage(store(), reservation, {
+        refundUnits: reservation.reservedUnits, reason: 'dispatch_failed',
+        legacyRelease,
+      })
+    } catch (settlementError) {
+      console.error('[meter] dispatch cleanup failed:', settlementError?.message || settlementError)
+    }
+    throw error
+  }
+}
+
+async function settleRequestLease(req, reservation, refundUnits, reason, legacyRelease) {
+  if (!reservation) return null
+  return settleMeteredUsage(store(), reservation, { refundUnits, reason, legacyRelease })
+}
 
 /**
  * STT lease reservation (round-6 review): replaces the read-only remaining-check
@@ -26,14 +71,18 @@ export const STT_GRANT_LEASE_SECONDS = 300
  */
 export async function reserveSttLease(req, res, next) {
   if (!process.env.MONGO_URI) { req._sttLeaseSeconds = 0; return next() }
+  const backend = store()
   try {
-    const user = await store().findUserById(req.userId)
+    const user = await backend.findUserById(req.userId)
     if (!user) return res.status(401).json({ error: 'Your session expired. Please sign in again.', code: 'unauthorized' })
     const plan = effectivePlan(user)
     const period = currentPeriod()
     const limit = limitFor(plan).sttSeconds
-    const reserved = await store().reserveSttUsage(req.userId, period, limit, STT_GRANT_LEASE_SECONDS)
-    if (!reserved) {
+    const reservation = await reserveMeteredUsage(backend, {
+      userId: req.userId, period, kind: 'stt', limit,
+      units: STT_GRANT_LEASE_SECONDS, ttlMs: REQUEST_LEASE_TTL_MS, now: Date.now(),
+    }, input => backend.reserveSttUsage(input.userId, input.period, input.limit, input.units))
+    if (!reservation || (reservation.durable && reservation.state !== 'reserved')) {
       return res.status(402).json({
         error: 'You’ve used this month’s voice-transcription allowance. It resets next billing period, or upgrade for more.',
         code: 'stt_quota_exhausted',
@@ -41,9 +90,11 @@ export async function reserveSttLease(req, res, next) {
       })
     }
     req._sttLeaseSeconds = STT_GRANT_LEASE_SECONDS
+    req._sttLeaseReservation = reservation
     // Pin the usage period: a grant minted before midnight on month-end must
     // release its own reservation, not next month's allowance.
     req._sttLeasePeriod = period
+    await dispatchRequestLease(req, reservation, refund => backend.releaseSttUsage(req.userId, period, refund))
     next()
   } catch (e) {
     console.error('[meter] reserveSttLease failed (blocking):', e.message)
@@ -51,10 +102,22 @@ export async function reserveSttLease(req, res, next) {
   }
 }
 
+/** Settle a legacy/durable grant reservation after minting or a mint failure. */
+export async function settleSttLease(req, refundUnits, reason = 'stt_grant_closed') {
+  const reservation = req._sttLeaseReservation
+  if (!reservation) return null
+  const backend = store()
+  return settleMeteredUsage(backend, reservation, {
+    refundUnits, reason,
+    legacyRelease: refund => backend.releaseSttUsage(req.userId, req._sttLeasePeriod || currentPeriod(), refund),
+  })
+}
+
 export async function checkCap(req, res, next) {
   if (!process.env.MONGO_URI) { req._plan = 'local'; return next() }
+  const backend = store()
   try {
-    const user = await store().findUserById(req.userId)
+    const user = await backend.findUserById(req.userId)
     if (!user) return res.status(401).json({ error: 'Account not found' })
     const plan = effectivePlan(user)
     const limit = limitFor(plan)
@@ -68,10 +131,11 @@ export async function checkCap(req, res, next) {
     }
     const units = estimateLlmUnits(req.body, req.path)
     const period = currentPeriod()
-    const reserved = units > 1
-      ? await store().reserveLlmUsage(req.userId, period, limit.llmCalls, units)
-      : await store().reserveLlmUsage(req.userId, period, limit.llmCalls)
-    if (!reserved) {
+    const reservation = await reserveMeteredUsage(backend, {
+      userId: req.userId, period, kind: 'llm', limit: limit.llmCalls,
+      units, ttlMs: REQUEST_LEASE_TTL_MS, now: Date.now(),
+    }, input => legacyLlmReserve(backend, input))
+    if (!reservation || (reservation.durable && reservation.state !== 'reserved')) {
       return res.status(402).json({
         error: "You've reached your monthly MockMate AI limit. Upgrade to Pro for more usage, or add your own API key in Settings.",
         code: 'limit_reached',
@@ -81,6 +145,15 @@ export async function checkCap(req, res, next) {
     req._llmReserved = true
     req._llmUnits = units
     req._llmPeriod = period
+    req._llmLeaseReservation = reservation
+    await dispatchRequestLease(req, reservation, refund => legacyLlmRelease(backend, reservation, refund))
+    // Some route adapters can return before their normal metering hook. The
+    // response hooks are a final refund safety net; normal hooks settle first.
+    const releaseOnResponse = () => {
+      if (req._llmReserved) void releaseLlm(req)
+    }
+    res?.once?.('finish', releaseOnResponse)
+    res?.once?.('close', releaseOnResponse)
     next()
   } catch (e) {
     console.error('[meter] checkCap failed (blocking):', e.message)
@@ -92,40 +165,52 @@ export async function checkCap(req, res, next) {
 }
 
 export async function recordLlm(req) {
-  if (req._rehearsalLlmSettled) return
+  if (req._rehearsalLlmSettled || req._llmSettled) return
   if (req._llmReserved) {
     req._llmReserved = false
-    // Charge actual rehearsal attempts, including failed ones; release unused units.
-    if (rehearsalOperation(req.body, req.path)) {
+    req._llmSettled = true
+    const reservation = req._llmLeaseReservation
+    const rehearsal = rehearsalOperation(req.body, req.path)
+    if (rehearsal) {
       // Mark before awaiting the refund; concurrent or repeated settlement must
       // never fall through to the unreserved/local addUsage path.
       req._rehearsalLlmSettled = true
       const policy = currentRequestTrace()?.managedText
-      if (policy && Number.isSafeInteger(policy.limit) && Number.isSafeInteger(policy.remaining)) {
-        const unused = Math.max(0, Math.min(req._llmUnits, policy.remaining))
-        if (unused) {
-          try { await store().releaseLlmUsage(req.userId, req._llmPeriod, unused) }
-          catch (e) { console.error('[meter] rehearsal settlement failed:', e.message) }
-        }
-      }
+      const unused = policy && Number.isSafeInteger(policy.limit) && Number.isSafeInteger(policy.remaining)
+        ? Math.max(0, Math.min(req._llmUnits, policy.remaining)) : 0
+      try {
+        await settleRequestLease(req, reservation, unused, 'llm_consumed',
+          refund => legacyLlmRelease(store(), reservation, refund))
+      } catch (e) { console.error('[meter] rehearsal settlement failed:', e.message) }
+    } else {
+      // The counter was already incremented at reservation. A durable lease
+      // still needs a zero-refund settlement; legacy accounting is complete.
+      try {
+        await settleRequestLease(req, reservation, 0, 'llm_consumed',
+          refund => legacyLlmRelease(store(), reservation, refund))
+      } catch (e) { console.error('[meter] LLM settlement failed:', e.message) }
     }
     return
   }
+  // A request with a reservation must never fall through to addUsage after a
+  // release/settlement race. Truly unreserved local callers retain old behavior.
+  if (req._llmLeaseReservation) return
   const units = Math.max(1, Number(req._llmUnits) || 1)
   try { await store().addUsage(req.userId, req._llmPeriod || currentPeriod(), { llmCalls: units }) }
   catch (e) { console.error('[meter] recordLlm failed:', e.message) }
 }
 
 export async function releaseLlm(req) {
-  if (req._rehearsalLlmSettled || !req._llmReserved) return
+  if (req._rehearsalLlmSettled || req._llmSettled || !req._llmReserved) return
   req._llmReserved = false
+  req._llmSettled = true
   if (rehearsalOperation(req.body, req.path)) req._rehearsalLlmSettled = true
+  const reservation = req._llmLeaseReservation
   const units = Math.max(1, Number(req._llmUnits) || 1)
   try {
-    if (units > 1) await store().releaseLlmUsage(req.userId, req._llmPeriod || currentPeriod(), units)
-    else await store().releaseLlmUsage(req.userId, req._llmPeriod || currentPeriod())
-  }
-  catch (e) { console.error('[meter] releaseLlm failed:', e.message) }
+    await settleRequestLease(req, reservation, units, 'llm_released',
+      refund => legacyLlmRelease(store(), reservation, refund))
+  } catch (e) { console.error('[meter] releaseLlm failed:', e.message) }
 }
 
 function managedTextAliasesForPath(path) {

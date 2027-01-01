@@ -12,6 +12,7 @@ import crypto from 'node:crypto'
 import { store, currentPeriod } from './store.js'
 import { SPEECH_MODEL_IDS } from '../../shared/modelRegistry.js'
 import { effectivePlan, limitFor } from './plans.js'
+import { reserveMeteredUsage, settleMeteredUsage } from './usageLeaseExecutor.js'
 
 export const STT_LEASE_SECONDS = 300
 export const STT_PCM_BYTES_PER_SECOND = 32_000
@@ -27,6 +28,9 @@ const MAX_TICKET_LOOKUPS_PER_SOURCE = 120
 const MAX_TICKET_LOOKUPS_GLOBAL = 600
 const MAX_TICKET_RATE_SOURCES = 1024
 const MAX_OPEN_STREAMS_PER_USER = 2
+const MAX_OPEN_STREAMS_GLOBAL = 256
+export const STT_STREAM_CLAIM_TTL_MS = 30_000
+export const STT_STREAM_HEARTBEAT_INTERVAL_MS = 10_000
 const MAGIC = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 const PROTOCOL = 'mockmate-stt'
 
@@ -167,6 +171,11 @@ export function makeManagedSttGateway({
   now = Date.now,
   originAllowed = () => true,
   maxSeconds = STT_LEASE_SECONDS,
+  leaseTtlMs = 60_000,
+  maxStreamsPerUser = MAX_OPEN_STREAMS_PER_USER,
+  maxGlobalStreams = MAX_OPEN_STREAMS_GLOBAL,
+  streamClaimTtlMs = STT_STREAM_CLAIM_TTL_MS,
+  streamHeartbeatIntervalMs = STT_STREAM_HEARTBEAT_INTERVAL_MS,
   ticketLookupTimeoutMs = TICKET_LOOKUP_TIMEOUT_MS,
   maxPendingTicketLookups = MAX_PENDING_TICKET_LOOKUPS,
   ticketLookupRateWindowMs = TICKET_LOOKUP_RATE_WINDOW_MS,
@@ -174,7 +183,6 @@ export function makeManagedSttGateway({
   maxTicketLookupsGlobal = MAX_TICKET_LOOKUPS_GLOBAL,
   getLookupSource = (_req, socket) => socket.remoteAddress || 'unknown',
 } = {}) {
-  const activePerUser = new Map()
   const sockets = new Set()
   const socketClosers = new Map()
   const pendingStartups = new Set()
@@ -204,6 +212,19 @@ export function makeManagedSttGateway({
       () => pendingTicketOperations.delete(operation),
     )
     return operation
+  }
+
+  function releaseStreamClaim(claim) {
+    if (!claim) return Promise.resolve(false)
+    return trackTicketOperation(Promise.resolve().then(() => getStore().releaseSttStream({
+      userId: claim.userId,
+      streamId: claim.streamId,
+      ownerId: claim.ownerId,
+      now: now(),
+    })).catch(error => {
+      console.error('[stt-gateway] stream claim release failed')
+      return false
+    }))
   }
 
   function allowTicketLookup(req, socket) {
@@ -321,10 +342,39 @@ export function makeManagedSttGateway({
     if (draining) return rejectUpgrade(socket, 503)
 
     const userId = record.userId
-    const nActive = activePerUser.get(userId) || 0
-    if (nActive >= MAX_OPEN_STREAMS_PER_USER || sockets.size >= 256) return rejectUpgrade(socket, 429)
     if (!getProviderKey()) return rejectUpgrade(socket, 503)
-    activePerUser.set(userId, nActive + 1)
+    const streamId = crypto.randomUUID()
+    const ownerId = crypto.randomUUID()
+    let streamClaim = null
+    // Keep ownership of the socket through the asynchronous durable claim too.
+    // A shutdown or disconnect during this write must not leave a leaked slot.
+    socket.once('error', abandon)
+    socket.once('close', abandon)
+    preAuthClosers.set(socket, () => {
+      abandoned = true
+      rejectUpgrade(socket, 503)
+      try { socket.destroy() } catch {}
+    })
+    try {
+      const claim = await trackTicketOperation(Promise.resolve().then(() => getStore().acquireSttStream({
+        userId, streamId, ownerId, now: now(), ttlMs: streamClaimTtlMs,
+        maxStreams: maxStreamsPerUser, globalMaxStreams: maxGlobalStreams,
+      })))
+      if (claim) streamClaim = { ...claim, userId, streamId, ownerId }
+    } catch {
+      console.error('[stt-gateway] durable stream claim failed')
+      return rejectUpgrade(socket, 503)
+    } finally {
+      preAuthClosers.delete(socket)
+      socket.removeListener('error', abandon)
+      socket.removeListener('close', abandon)
+    }
+    if (!streamClaim) return rejectUpgrade(socket, 429)
+    if (abandoned || socket.destroyed || draining) {
+      await releaseStreamClaim(streamClaim)
+      streamClaim = null
+      return
+    }
     sockets.add(socket)
     const accept = crypto.createHash('sha1').update(key + MAGIC).digest('base64')
     socket.write('HTTP/1.1 101 Switching Protocols\r\n'
@@ -335,6 +385,7 @@ export function makeManagedSttGateway({
     let closed = false
     let reserved = false
     let settled = false
+    let reservation = null
     let period = null
     let reservedSeconds = maxSeconds
     let provider = null
@@ -347,6 +398,8 @@ export function makeManagedSttGateway({
     let pendingFinalize = false
     let leaseTimer = null
     let connectTimer = null
+    let streamHeartbeatTimer = null
+    let streamHeartbeatPending = false
 
     function write(opcode, payload) {
       if (closed || socket.destroyed || socket.writableLength > MAX_BACKPRESSURE) return false
@@ -364,30 +417,98 @@ export function makeManagedSttGateway({
       cleanup()
     }
 
+    function streamHeartbeatInput(claim) {
+      return {
+        userId: claim.userId, streamId: claim.streamId, ownerId: claim.ownerId,
+        now: now(), ttlMs: streamClaimTtlMs,
+      }
+    }
+
+    function sameStreamClaim(claim) {
+      return streamClaim && streamClaim.userId === claim.userId
+        && streamClaim.streamId === claim.streamId && streamClaim.ownerId === claim.ownerId
+    }
+
+    async function revalidateStream(claim) {
+      if (closed || !sameStreamClaim(claim)) return 'closed'
+      const identity = await getStore().findUserById(claim.userId)
+      if (!identity) return 'account'
+      if (closed || !sameStreamClaim(claim)) return 'closed'
+      const currentClaim = await getStore().heartbeatSttStream(streamHeartbeatInput(claim))
+      if (!currentClaim) return 'claim'
+      if (closed || !sameStreamClaim(claim)) return 'closed'
+      return 'ok'
+    }
+
+    function heartbeatStream() {
+      if (closed || !streamClaim || draining || streamHeartbeatPending) return
+      const claim = streamClaim
+      streamHeartbeatPending = true
+      const operation = (async () => {
+        const result = await revalidateStream(claim)
+        if (result === 'account') close(4001, 'Account expired')
+        else if (result === 'claim') close(1013, 'STT stream lease expired')
+      })().catch(() => {
+        console.error('[stt-gateway] stream heartbeat failed')
+        if (!closed) close(1013, 'STT stream registry unavailable')
+      }).finally(() => { streamHeartbeatPending = false })
+      trackTicketOperation(operation)
+    }
+
+    async function reserveQuota(seconds, limit) {
+      const backend = getStore()
+      const lease = await reserveMeteredUsage(backend, {
+        userId, period, kind: 'stt', limit, units: seconds,
+        ttlMs: leaseTtlMs, now: now(),
+      }, input => backend.reserveSttUsage(input.userId, input.period, input.limit, input.units))
+      if (!lease || (lease.durable && lease.state !== 'reserved')) return false
+      reservation = lease
+      reserved = true
+      reservedSeconds = Number(lease.reservedUnits)
+      return true
+    }
+
+    function settleQuota(refund, reason) {
+      if (settled) return Promise.resolve(null)
+      settled = true
+      if (!reservation) return Promise.resolve(null)
+      const backend = getStore()
+      // The durable helper persists refund intent before applying it. If this
+      // process crashes between those writes, reconciliation finishes the same
+      // refund once. Legacy stores retain their counter-only compatibility.
+      return settleMeteredUsage(backend, reservation, {
+        refundUnits: refund, reason, now,
+        legacyRelease: seconds => backend.releaseSttUsage(userId, period, seconds),
+      })
+    }
+
+    function trackQuotaSettlement(refund, reason) {
+      trackSettlement(settleQuota(refund, reason))
+    }
+
     function cleanup() {
       if (closed) return
       closed = true
       clearTimeout(leaseTimer)
       clearTimeout(connectTimer)
+      clearInterval(streamHeartbeatTimer)
+      streamHeartbeatTimer = null
+      const claim = streamClaim
+      streamClaim = null
       sockets.delete(socket)
       socketClosers.delete(socket)
-      const count = activePerUser.get(userId) || 1
-      if (count <= 1) activePerUser.delete(userId)
-      else activePerUser.set(userId, count - 1)
+      if (claim) void releaseStreamClaim(claim)
       pending = []
       pendingFinalize = false
       pendingBytes = 0
       try { provider?.close() } catch {}
       if (reserved && !settled) {
-        settled = true
         const elapsed = connectedAt == null ? 0 : Math.max(0, (now() - connectedAt) / 1000)
         const seconds = Math.min(reservedSeconds, Math.ceil(Math.max(elapsed, audioSent / STT_PCM_BYTES_PER_SECOND)))
         const refund = reservedSeconds - seconds
-        if (refund > 0) {
-          trackSettlement(
-            Promise.resolve().then(() => getStore().releaseSttUsage(userId, period, refund)),
-          )
-        }
+        // Durable leases need a zero-refund settlement too; otherwise a full
+        // consumption would remain permanently visible as an active lease.
+        trackQuotaSettlement(refund, 'stream_closed')
       }
     }
 
@@ -448,6 +569,8 @@ export function makeManagedSttGateway({
     })
     socket.once('error', cleanup)
     socket.once('close', cleanup)
+    streamHeartbeatTimer = setInterval(heartbeatStream, streamHeartbeatIntervalMs)
+    streamHeartbeatTimer.unref?.()
     if (head?.length) {
       try { reader.push(head) } catch { close(1002, 'Invalid websocket frame') }
     }
@@ -458,24 +581,22 @@ export function makeManagedSttGateway({
         if (!identity) return close(4001, 'Account expired')
         const limit = getLimit(getPlan(identity)).sttSeconds
         period = getPeriod()
-        reserved = Boolean(await getStore().reserveSttUsage(userId, period, limit, maxSeconds))
+        reserved = await reserveQuota(maxSeconds, limit)
         if (!reserved) {
           // Preserve remaining monthly quota even when below a full segment.
           // The smaller retry is still an atomic, capped reservation.
           const usage = await getStore().getUsage(userId, period)
           const remaining = Math.max(0, Math.floor(limit - Number(usage?.sttSeconds || 0)))
           if (remaining > 0 && remaining < maxSeconds) {
-            reserved = Boolean(await getStore().reserveSttUsage(userId, period, limit, remaining))
-            if (reserved) reservedSeconds = remaining
+            reserved = await reserveQuota(remaining, limit)
           }
         }
         if (!reserved) return close(4008, 'STT allowance exhausted')
         if (closed) {
           // A disconnect may race with the database reservation. A completed
           // reservation must be refunded even when cleanup ran earlier.
-          settled = true
           try {
-            await getStore().releaseSttUsage(userId, period, reservedSeconds)
+            await settleQuota(reservedSeconds, 'startup_closed')
           } catch (err) {
             settlementFailures += 1
             throw err
@@ -488,14 +609,61 @@ export function makeManagedSttGateway({
         if (audioBytes > reservedSeconds * STT_PCM_BYTES_PER_SECOND) {
           return close(4009, 'STT segment elapsed: reconnect to continue')
         }
-        connectedAt = now()
+        if (reservation?.durable) {
+          // Dispatch intent is durable BEFORE any provider connection. A crash
+          // after this write remains charged; a crash before it can be refunded
+          // safely by the expired-reservation reconciler.
+          const dispatchedAt = now()
+          const dispatched = await getStore().markUsageLeaseDispatched({
+            userId, period, leaseId: reservation.leaseId, ownerId: reservation.ownerId,
+            now: dispatchedAt,
+            // Keep the lease alive for the entire permitted stream plus a
+            // grace period. A crashed owner is then conservatively settled as
+            // fully consumed; an active owner can close and refund normally.
+            expiresAt: dispatchedAt + reservedSeconds * 1000 + leaseTtlMs,
+          })
+          if (!dispatched) {
+            try { await settleQuota(reservedSeconds, 'dispatch_rejected') }
+            catch { settlementFailures += 1 }
+            return close(1013, 'STT usage lease expired')
+          }
+        }
+        // The socket may have closed while dispatch was in flight. Cleanup has
+        // already started settlement; never construct a provider for that socket.
+        if (closed) {
+          if (reserved && !settled) trackQuotaSettlement(reservedSeconds, 'startup_closed')
+          return
+        }
+        // Account deletion can remove the durable claim while any startup
+        // lookup is in flight. Revalidate both the account and the owned claim
+        // immediately before provider construction. A stale identity snapshot
+        // must not authorize a new provider connection.
+        const claim = streamClaim
+        if (!claim) return
+        const preConstruction = await revalidateStream(claim)
+        if (preConstruction === 'account') return close(4001, 'Account expired')
+        if (preConstruction === 'claim') return close(1013, 'STT stream lease expired')
+        if (preConstruction === 'closed' || closed) return
         leaseTimer = setTimeout(() => close(4009, 'STT segment elapsed: reconnect to continue'), reservedSeconds * 1000)
-        const upstream = connectProvider(upstreamUrl, getProviderKey())
+        // Provider construction is synchronous for the normal WebSocket
+        // adapter, but accepting a thenable keeps the race boundary explicit
+        // for adapters that construct asynchronously.
+        const constructed = connectProvider(upstreamUrl, getProviderKey())
+        const upstream = constructed && typeof constructed.then === 'function'
+          ? await constructed
+          : constructed
+        if (closed) {
+          try { upstream?.close() } catch {}
+          return
+        }
         provider = upstream
         connectTimer = setTimeout(() => close(1013, 'STT provider connection timeout'), 15_000)
-        upstream.addEventListener('open', () => {
-          if (closed) return
+        let providerOpened = upstream.readyState === 1
+        let providerAuthorized = false
+        const activateProvider = () => {
+          if (closed || !providerAuthorized || providerReady || !providerOpened) return
           clearTimeout(connectTimer)
+          connectedAt = now()
           providerReady = true
           for (const bytes of pending) {
             if (upstream.bufferedAmount > MAX_BACKPRESSURE) return close(1013, 'STT provider congested')
@@ -509,9 +677,14 @@ export function makeManagedSttGateway({
             try { upstream.send(JSON.stringify({ type: 'Finalize' })) }
             catch { close(1011, 'STT provider disconnected') }
           }
+        }
+        upstream.addEventListener('open', () => {
+          if (closed) return
+          providerOpened = true
+          activateProvider()
         })
         upstream.addEventListener('message', ev => {
-          if (closed) return
+          if (closed || !providerAuthorized || !providerReady) return
           const bytes = typeof ev.data === 'string' ? Buffer.from(ev.data) : Buffer.from(ev.data)
           if (bytes.length > MAX_FRAME || !write(typeof ev.data === 'string' ? 1 : 2, bytes)) {
             close(1013, 'STT client is too slow')
@@ -527,6 +700,14 @@ export function makeManagedSttGateway({
           const code = [1008, 4001, 4003, 4008].includes(ev.code) ? ev.code : 1012
           close(code, code === 1012 ? 'STT provider connection closed' : 'STT provider rejected the stream')
         })
+        // Construction can race account deletion too. Do not activate the
+        // provider or forward buffered audio until this second check passes.
+        const postConstruction = await revalidateStream(claim)
+        if (postConstruction === 'account') return close(4001, 'Account expired')
+        if (postConstruction === 'claim') return close(1013, 'STT stream lease expired')
+        if (postConstruction === 'closed' || closed) return
+        providerAuthorized = true
+        activateProvider()
       } catch {
         console.error('[stt-gateway] session establishment failed')
         close(1011, 'STT provider temporarily unavailable')
@@ -556,6 +737,9 @@ export function makeManagedSttGateway({
     // Its startup task performs the matching refund; do not close Mongo first.
     await Promise.allSettled([...pendingStartups])
     await Promise.allSettled([...pendingSettlements])
+    // Cleanup can release a claim while an earlier startup/heartbeat finishes.
+    // Drain those late registry writes before reporting shutdown complete.
+    await Promise.allSettled([...pendingTicketOperations])
     if (settlementFailures > 0) {
       throw new Error('Managed STT usage settlement failed during shutdown')
     }

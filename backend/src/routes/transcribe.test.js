@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createTestServer } from '../test-utils/createTestServer.js'
+import { wav } from '../test-utils/audioFixtures.js'
 
 const { storeMock, executeTranscriptionMock } = vi.hoisted(() => ({
   storeMock: {
@@ -40,25 +41,6 @@ function mp4(seconds, timescale = 1000) {
   moov.write('moov', 4, 'ascii')
   mvhd.copy(moov, 8)
   return moov
-}
-
-function wav(seconds, byteRate = 16000) {
-  const dataSize = Math.round(seconds * byteRate)
-  const out = Buffer.alloc(44 + dataSize)
-  out.write('RIFF', 0, 'ascii')
-  out.writeUInt32LE(out.length - 8, 4)
-  out.write('WAVE', 8, 'ascii')
-  out.write('fmt ', 12, 'ascii')
-  out.writeUInt32LE(16, 16)
-  out.writeUInt16LE(1, 20)
-  out.writeUInt16LE(1, 22)
-  out.writeUInt32LE(16000, 24)
-  out.writeUInt32LE(byteRate, 28)
-  out.writeUInt16LE(1, 32)
-  out.writeUInt16LE(8, 34)
-  out.write('data', 36, 'ascii')
-  out.writeUInt32LE(dataSize, 40)
-  return out
 }
 
 const withServer = createTestServer('/transcribe', router, { json: false })

@@ -7,11 +7,11 @@ import crypto from 'crypto'
 import express from 'express'
 import cors from 'cors'
 import { rateLimit } from 'express-rate-limit'
-import { initStore, storeMode, storeReady, closeStore, store, currentPeriod } from './src/store.js'
+import { initStore, storeMode, storeReady, closeStore, store } from './src/store.js'
 import authRoutes from './src/routes/auth.js'
 import meRoutes from './src/routes/me.js'
 import { requireAuth } from './src/middleware/auth.js'
-import { checkCap, reserveSttLease, recordLlm, releaseLlm, enforceManagedModelPolicy, describeManagedTextRouting } from './src/middleware/meter.js'
+import { checkCap, reserveSttLease, settleSttLease, recordLlm, releaseLlm, enforceManagedModelPolicy, describeManagedTextRouting } from './src/middleware/meter.js'
 import { registerApiRoutes } from '../api/_lib/apiRoutes.js'
 import billingRoutes, { stripeWebhook } from './src/routes/billing.js'
 import composioRoutes from './src/routes/connectors.composio.js'
@@ -144,9 +144,8 @@ registerApiRoutes(app, {
   // the read-only pre-check plus actual-duration accounting.
   sttGuard: [reserveSttLease],
   issueManagedSttTicket: process.env.MONGO_URI ? req => managedSttGateway.issueTicket(req) : null,
-  onSttRelease: req => (req._sttLeaseSeconds
-    ? store().releaseSttUsage(req.userId, req._sttLeasePeriod || currentPeriod(), req._sttLeaseSeconds)
-    : Promise.resolve()),
+  onSttConsume: req => settleSttLease(req, 0, 'stt_grant_minted'),
+  onSttRelease: req => settleSttLease(req, req._sttLeaseSeconds || 0, 'stt_grant_mint_failed'),
   onLlm: recordLlm,
   onLlmFailure: releaseLlm,
   reasoningPolicy,
@@ -155,6 +154,26 @@ registerApiRoutes(app, {
 const PORT = Number(process.env.PORT) || 4000
 let server = null
 let shuttingDown = false
+let usageLeaseWatchdog = null
+let usageLeaseReconciliation = null
+
+function reconcileUsageLeases() {
+  if (usageLeaseReconciliation) return usageLeaseReconciliation
+  usageLeaseReconciliation = (async () => {
+    if (typeof store().reconcileUsageLeases === 'function') {
+      const result = await store().reconcileUsageLeases({ retryAfterMs: 1_000, maxCandidates: 100 })
+      if (result.errors) console.error(`[backend] usage lease reconciliation incomplete: ${result.errors} error(s)`)
+    }
+    if (typeof store().reconcileSttStreams === 'function') {
+      const result = await store().reconcileSttStreams({ maxCandidates: 256 })
+      if (result.released) console.log(`[backend] reclaimed ${result.released} expired STT stream claim(s)`)
+    }
+  })().catch(error => {
+    console.error('[backend] usage lease reconciliation failed:', error?.message || error)
+  }).finally(() => { usageLeaseReconciliation = null })
+  return usageLeaseReconciliation
+}
+
 async function shutdown(signal) {
   if (shuttingDown) return
   shuttingDown = true
@@ -162,8 +181,11 @@ async function shutdown(signal) {
   console.log(`[backend] ${signal}: draining`)
   const force = setTimeout(() => process.exit(1), 10_000); force.unref?.()
   try {
+    if (usageLeaseWatchdog) clearInterval(usageLeaseWatchdog)
+    usageLeaseWatchdog = null
     await managedSttGateway.closeAll()
     if (server) await new Promise(resolve => server.close(() => resolve()))
+    if (usageLeaseReconciliation) await usageLeaseReconciliation
     await closeStore()
     clearTimeout(force)
     process.exit(0)
@@ -178,6 +200,13 @@ process.once('SIGINT', () => shutdown('SIGINT'))
 
 initStore()
   .then(async () => {
+    await reconcileUsageLeases()
+    const reconciliationInterval = Number(process.env.USAGE_LEASE_RECONCILE_MS || 60_000)
+    if (reconciliationInterval >= 1_000 && (typeof store().reconcileUsageLeases === 'function'
+      || typeof store().reconcileSttStreams === 'function')) {
+      usageLeaseWatchdog = setInterval(() => { void reconcileUsageLeases() }, reconciliationInterval)
+      usageLeaseWatchdog.unref?.()
+    }
     if (storeMode() === 'mongo') {
       const { default: sessionRoutes } = await import('./src/routes/sessions.js')
       const { default: documentRoutes } = await import('./src/routes/documents.js')

@@ -66,6 +66,23 @@ describe('/api/deepgram-token STT lease enforcement (round-5/6)', () => {
     expect(order).toEqual(['reserve', 'mint'])
   })
 
+  it('settles a successful direct grant as consumed without releasing it', async () => {
+    const consumed = []
+    const released = []
+    const app = buildApp({
+      sttGuard: [(req, _res, next) => { req.userId = 'u1'; req._sttLeaseSeconds = 300; next() }],
+      onSttConsume: req => consumed.push(req.userId),
+      onSttRelease: () => released.push('released'),
+    })
+    deepgramTokenMock.mockResolvedValue({ access_token: 'grant', expires_in: 300 })
+    await withServer(app, async base => {
+      const res = await fetch(`${base}/api/deepgram-token`, { method: 'POST' })
+      expect(res.status).toBe(200)
+    })
+    expect(consumed).toEqual(['u1'])
+    expect(released).toEqual([])
+  })
+
   it('releases the reserved lease when minting fails (outage must not burn allowance)', async () => {
     const releases = []
     const err = new Error('Deepgram grant failed (503)')
@@ -129,6 +146,28 @@ describe('/api/deepgram-token managed gateway identity and spend boundaries', ()
         expect(r.status).toBe(503)
         expect((await r.json()).code).toBe('managed_stt_gateway_required')
       })
+      expect(deepgramTokenMock).not.toHaveBeenCalled()
+    } finally {
+      if (prev === undefined) delete process.env.MOCKMATE_HOSTED
+      else process.env.MOCKMATE_HOSTED = prev
+    }
+  })
+
+  it('releases a reserved direct-grant lease when hosted mode rejects it', async () => {
+    const prev = process.env.MOCKMATE_HOSTED
+    process.env.MOCKMATE_HOSTED = '1'
+    const released = []
+    try {
+      const app = buildApp({
+        authLight: [(req, _res, next) => { req.userId = 'u1'; next() }],
+        sttGuard: [(req, _res, next) => { req._sttLeaseSeconds = 300; next() }],
+        onSttRelease: () => released.push('released'),
+      })
+      await withServer(app, async base => {
+        const r = await fetch(base + '/api/deepgram-token', { method: 'POST' })
+        expect(r.status).toBe(503)
+      })
+      expect(released).toEqual(['released'])
       expect(deepgramTokenMock).not.toHaveBeenCalled()
     } finally {
       if (prev === undefined) delete process.env.MOCKMATE_HOSTED
