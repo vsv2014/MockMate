@@ -10,8 +10,9 @@ import Anthropic from '@anthropic-ai/sdk'
 // thinking-scrub retry, and metering stay unchanged.
 //
 // Translation policy (core.js owns provider selection):
-//  - system/developer messages become the top-level `system` prompt, with
-//    an ephemeral cache breakpoint (it is the stable prefix across turns).
+//  - system/developer messages become top-level `system` blocks in order;
+//    only the FIRST carries the ephemeral cache breakpoint (callers put
+//    the stable prompt first and volatile per-request text after it).
 //  - The last block of the last message also gets a cache breakpoint, so a
 //    multi-turn prefix is read back instead of re-billed each turn.
 //  - max_completion_tokens/max_tokens become max_tokens (required).
@@ -104,8 +105,15 @@ export function toAnthropicParams(params = {}) {
     max_tokens: params.max_tokens ?? params.max_completion_tokens ?? 1024,
     messages,
   }
-  const systemText = systemTexts.join('\n')
-  if (systemText) body.system = [{ type: 'text', text: systemText, cache_control: { ...CACHE_CONTROL } }]
+  // Callers send the stable system prompt first and per-request volatile
+  // system text after it (see interview.js cache-stable layout). Cache the
+  // stable block only: volatile text inside a cached block would rewrite
+  // the cache every turn and forfeit reuse of the stable prefix.
+  if (systemTexts.length) {
+    body.system = systemTexts.map((text, index) => (index === 0
+      ? { type: 'text', text, cache_control: { ...CACHE_CONTROL } }
+      : { type: 'text', text }))
+  }
   const lastMessage = messages[messages.length - 1]
   const lastBlock = lastMessage.content[lastMessage.content.length - 1]
   if (lastBlock && (lastBlock.type === 'text' || lastBlock.type === 'image') && !lastBlock.cache_control)

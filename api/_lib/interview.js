@@ -592,7 +592,14 @@ export async function streamHint({ question, profile = {}, conversationHistory =
   const quality = interviewAnswerPolicy({ question,classification,style,mode,baseBudget:rawMaxTokens })
   const maxTokens = quality.maxTokens
   const thinkingTokenFloor = THINKING_FLOOR[style] || THINKING_FLOOR.balanced
-  const system = baseSystem + directive + classificationBlock(classification)
+  // Cache-stable layout (prompt-caching research: reuse needs an exact
+  // prefix match, so volatile per-question text must sit AFTER the cached
+  // block — inside it, every turn rewrites the Anthropic cache and breaks
+  // OpenAI prefix reuse; on Groq free tier cached tokens also don't count
+  // toward rate limits). Stable = playbook + style directive; volatile =
+  // classification, requirements, code/diagram contracts for THIS question.
+  const stableSystem = baseSystem + directive
+  const volatileSystem = classificationBlock(classification)
     + answerRequirementBlock(question, profile, classification) + quality.directive
 
   let visibleAnswer = ''
@@ -642,21 +649,25 @@ export async function streamHint({ question, profile = {}, conversationHistory =
       metaSent = 'done'
       emitProse(buf)
   }
-  const runHintStream = (streamProvider, streamMaxTokens, streamFloor, streamSystem, streamPrimaryOnly, streamFrugal = false) => streamText({
+  const runHintStream = (streamProvider, streamMaxTokens, streamFloor, streamStable, streamVolatile, streamPrimaryOnly, streamFrugal = false) => streamText({
     provider: streamProvider, primaryOnly: streamPrimaryOnly, maxTokens: streamMaxTokens, thinkingTokenFloor: streamFloor, onProviderEvent,
     onUsage, signal, frugalOnce: streamFrugal,
-    messages: [{ role: 'system', content: streamSystem }, { role: 'user', content: user }],
+    messages: [
+      { role: 'system', content: streamStable },
+      { role: 'system', content: streamVolatile },
+      { role: 'user', content: user },
+    ],
     onToken: onHintToken,
   })
   try {
-    await runHintStream(chosen, maxTokens, thinkingTokenFloor, system, Boolean(userPicked) && primaryOnly === true)
+    await runHintStream(chosen, maxTokens, thinkingTokenFloor, stableSystem, volatileSystem, Boolean(userPicked) && primaryOnly === true)
   } catch (error) {
     // Rate/quota exhaustion before any answer text: one frugal retry on the
     // fast tier (smaller requests fit remaining per-minute windows) instead
     // of failing a long session. Never for pinned models or partial answers.
     if (signal?.aborted || skipped || visibleAnswer.trim() || userPicked || !isFrugalRetryable(error)) throw error
     await abortableDelay(frugalRetryDelayMs(error), signal)
-    await runHintStream(automaticHintProvider('fast', { ignoreCooldown: true }) || chosen, Math.min(maxTokens, FRUGAL_MAX_TOKENS), 0, system + FRUGAL_SYSTEM_NOTE, false, true)
+    await runHintStream(automaticHintProvider('fast', { ignoreCooldown: true }) || chosen, Math.min(maxTokens, FRUGAL_MAX_TOKENS), 0, stableSystem, volatileSystem + FRUGAL_SYSTEM_NOTE, false, true)
   }
   if (skipped) {
     if (!autoSkip) throw emptyHintOutput()
@@ -724,8 +735,11 @@ ${autoSkip ? '{ "skip": true } if this is NOT an interview question, OR ' : ''}{
   "fullAnswer": "<the spoken answer or coaching guide; escape newlines inside this string>"
 }`
 
+  // Same cache-stable split as the streaming path: transport contract
+  // (schemaNote) is stable per session, contracts/requirements are volatile.
   const hintMessages = [
-    { role: 'system', content: baseSystem + directive + classificationBlock(classification) + answerRequirementBlock(question, profile, classification) + quality.directive + schemaNote },
+    { role: 'system', content: baseSystem + directive + schemaNote },
+    { role: 'system', content: classificationBlock(classification) + answerRequirementBlock(question, profile, classification) + quality.directive },
     { role: 'user', content: buildHintUserContext({ question, packed, conversationHistory, searchBlock, followParent, screenNote }) },
   ]
   let hint
@@ -744,8 +758,9 @@ ${autoSkip ? '{ "skip": true } if this is NOT an interview question, OR ' : ''}{
       maxTokens: Math.min(maxTokens, FRUGAL_MAX_TOKENS), thinkingTokenFloor: 0,
       provider: automaticHintProvider('fast', { ignoreCooldown: true }) || chosen, frugalOnce: true, signal,
       messages: [
-        { role: 'system', content: hintMessages[0].content + FRUGAL_SYSTEM_NOTE },
-        hintMessages[1],
+        hintMessages[0],
+        { role: 'system', content: hintMessages[1].content + FRUGAL_SYSTEM_NOTE },
+        hintMessages[2],
       ],
     })
   }

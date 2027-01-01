@@ -195,7 +195,7 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
   const bcRef = useRef(null)   // BroadcastChannel to sync state to PiP window
   const [streaming, setStreaming] = useState(false)
   const [usage, setUsage] = useState({ tokens: 0, cost: 0 })   // session token/cost burn (BYOK gauge)
-  // Free-tier session budget guard: after ~22 answers / 60k tokens the rest
+  // Free-tier session budget guard: after ~15 answers / 60k tokens the rest
   // of the session requests the fast tier + concise answers so a 1-hour
   // session survives per-minute free-tier windows instead of dying at the
   // limit. See src/lib/sessionBudget.js. Pinned models are never switched.

@@ -7,17 +7,20 @@
 // requests down to the fast tier with concise answers for the rest of the
 // session — visible via the budget-saver notice next to the gauge.
 //
-// Thresholds are provider-agnostic on purpose: real per-minute windows
-// differ per provider/tier and change without notice. These defaults size
-// for a ~1-hour session (roughly 30–45 answers): full quality for the
-// first part, sustainable frugality for the second half. Actual 429/quota
-// exhaustion is handled reactively by the server-side frugal retry
-// (api/_lib/interview.js); this guard keeps requests small so that retry
-// rarely has to fire at all. A pinned provider/model is never switched by
-// the strategy step-down (the server honors pins); only answer length is
-// trimmed.
+// Thresholds are provider-agnostic on purpose: real limits differ per
+// provider/model/project and change without notice (Dec 2026 docs: free
+// Gemini Flash ~20 requests/day, Flash-Lite ~500/day, Groq 100/day and
+// 8k tokens/minute — limits are per project, so extra keys from the same
+// project do not add quota). These defaults size for a ~1-hour session
+// (roughly 30–45 answers): spend the tightest daily caps on strong
+// answers only for the first part, then sustainable frugality. Actual
+// 429/quota exhaustion is handled reactively by the server-side frugal
+// retry (api/_lib/interview.js); this guard keeps requests small so that
+// retry rarely has to fire at all. A pinned provider/model is never
+// switched by the strategy step-down (the server honors pins); only
+// answer length is trimmed.
 export const SESSION_TOKEN_BUDGET = 60_000
-export const SESSION_ANSWER_BUDGET = 22
+export const SESSION_ANSWER_BUDGET = 15
 
 export function budgetSaverEngaged(
   { tokens = 0, answers = 0 } = {},

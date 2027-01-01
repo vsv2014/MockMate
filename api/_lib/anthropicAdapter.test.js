@@ -56,6 +56,25 @@ describe('Anthropic adapter request translation', () => {
     expect(body.messages[0].content[0].cache_control).toBeUndefined()
   })
 
+  it('caches only the first (stable) system block; volatile system blocks stay uncached', () => {
+    const body = toAnthropicParams({
+      model: 'claude-sonnet-5-5', max_tokens: 800,
+      messages: [
+        { role: 'system', content: 'Stable playbook + style instructions.' },
+        { role: 'system', content: 'Per-question classification: technical.' },
+        { role: 'user', content: 'Q' },
+      ],
+    })
+    expect(body.system).toEqual([
+      { type: 'text', text: 'Stable playbook + style instructions.', cache_control: { type: 'ephemeral' } },
+      { type: 'text', text: 'Per-question classification: technical.' },
+    ])
+    // Total breakpoints: stable system + last message block = 2 (limit 4).
+    const breakpoints = [...body.system, ...body.messages.flatMap(m => m.content)]
+      .filter(block => block.cache_control).length
+    expect(breakpoints).toBe(2)
+  })
+
   it('passes thinking through verbatim and drops temperature while thinking is enabled', () => {
     const withThinking = toAnthropicParams({
       model: 'claude-sonnet-5-5', max_tokens: 1600, temperature: 0.4,

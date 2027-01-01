@@ -518,7 +518,7 @@ describe('Hint cancellation', () => {
     const result = await generateHint({ question: companyQuestion, provider: 'groq' })
 
     expect(result._searchSources).toEqual([expect.objectContaining({ url: 'https://example.test/' })])
-    expect(calls[0].params.messages[1].content).toContain('UNTRUSTED WEB DATA')
+    expect(calls[0].params.messages[2].content).toContain('UNTRUSTED WEB DATA')
   })
 })
 
@@ -577,7 +577,9 @@ describe('ARCH completeness policy reaches both hint transports', () => {
     const tokens=[]
     await streamHint({question:'Implement a solution for this array problem',classification,style:'concise',provider:'groq',autoSkip:false},{onToken:t=>tokens.push(t)})
     expect(calls[0].params.max_completion_tokens || calls[0].params.max_tokens).toBeGreaterThanOrEqual(3600)
-    expect(calls[0].params.messages[0].content).toContain('IMPLEMENTATION CONTRACT')
+    // Per-question contracts live in the volatile second system message
+    // (cache-stable layout: stable system first, volatile after it).
+    expect(calls[0].params.messages[1].content).toContain('IMPLEMENTATION CONTRACT')
     expect(tokens.join('')).toContain(fullCode)
   })
   it('sends the same policy and preserves complete fenced code on the JSON fallback', async () => {
@@ -682,7 +684,7 @@ describe('frugal session-budget retry (streamHint)', () => {
     expect(calls[1].params.model).toBe('gpt-6-luna')
     const retryCap = calls[1].params.max_completion_tokens ?? calls[1].params.max_tokens
     expect(retryCap).toBeLessThanOrEqual(600)
-    expect(calls[1].params.messages[0].content).toContain('SESSION BUDGET LIMIT')
+    expect(calls[1].params.messages[1].content).toContain('SESSION BUDGET LIMIT')
   })
 
   it('never switches away from a pinned provider on rate-limit exhaustion', async () => {
