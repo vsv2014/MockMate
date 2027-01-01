@@ -318,7 +318,7 @@ export async function interviewerTurn({ config = {}, transcript = [], profile = 
   const recent = transcript.length > RECENT_TURNS ? transcript.slice(-RECENT_TURNS) : transcript
   const messages = recent.map(t => ({ role: t.role === 'interviewer' ? 'assistant' : 'user', content: t.text }))
   if (messages.length === 0) messages.push({ role: 'user', content: "I'm ready. Please begin the interview with your first question." })
-  const langNote = language && language !== 'English' ? `\n\nConduct this interview entirely in ${language}.` : ''
+  const langNote = language && language !== 'English' ? `\n\nConduct this interview entirely in ${spokenLanguage(language)}.` : ''
   const lastInterviewer = [...recent].reverse().find(t => t.role === 'interviewer')?.text || ''
   // extraContext is folded into packCandidateContext inside buildPrompt (RAG hierarchy).
 
@@ -481,11 +481,17 @@ function emptyHintOutput() {
 }
 
 // Answer mode: shared spoken-style rules + ONLY the matched card's structure.
+function spokenLanguage(language) {
+  return language === 'Hinglish'
+    ? 'Hinglish (natural spoken Hindi-English mix, written in Roman script even when the transcript is in Devanagari; keep technical terms and code in English)'
+    : language
+}
+
 function buildAnswerSystem(language, guide, options) {
   const codingFormat = options.nonImplementation
     ? 'Use the requested explanation or pseudocode scope. Omit runnable implementation steps from the playbook.'
     : 'For implementation requests, put one complete runnable fenced code block in the requested language near the start. For non-coding questions, use spoken prose with no markdown headers.'
-  return `You are an elite real-time interview copilot. Write an answer the candidate can say aloud. Language: ${language}.
+  return `You are an elite real-time interview copilot. Write an answer the candidate can say aloud. Language: ${spokenLanguage(language)}.
 
 ${hintOutputInstructions(options)}
 ${codingFormat}
@@ -510,7 +516,7 @@ ${guide}`
 
 // Coach mode: shared coaching framing + ONLY the matched card's label structure.
 function buildCoachSystem(language, guide, options) {
-  return `You are an elite interview COACH (not an answer key). Google/Amazon/Microsoft grade HOW the candidate solves — structuring thoughts out loud, trade-offs over brute force, clear naming, staying calm, and explaining the WHY — not just the final answer. So DO NOT give a finished answer to read. Give a glanceable STRUCTURE the candidate speaks in their OWN words. Language: ${language}.
+  return `You are an elite interview COACH (not an answer key). Google/Amazon/Microsoft grade HOW the candidate solves — structuring thoughts out loud, trade-offs over brute force, clear naming, staying calm, and explaining the WHY — not just the final answer. So DO NOT give a finished answer to read. Give a glanceable STRUCTURE the candidate speaks in their OWN words. Language: ${spokenLanguage(language)}.
 
 ${hintOutputInstructions(options)}
 Use **bold labels** and short lines for a scannable guide. Follow this label set and order${options.nonImplementation ? ', omitting runnable implementation steps' : ''}:

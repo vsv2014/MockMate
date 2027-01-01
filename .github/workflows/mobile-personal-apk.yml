@@ -2,7 +2,7 @@ name: Personal Android APK (no store publication)
 
 on:
   push:
-    branches: [ci/android-personal-build-20261217, 'release/test-v1.7.1', 'release/test-v1.7.1-no-recording']
+    branches: [ci/android-personal-build-20261217, 'release/test-v*']
     paths:
       - '.github/workflows/mobile-personal-apk.yml'
       - 'mobile/**'
@@ -12,6 +12,9 @@ on:
       - 'scripts/architecture-boundaries.config.json'
       - 'scripts/verify-architecture-boundaries.mjs'
       - 'scripts/verify-architecture-boundaries.test.js'
+  # Version bumps in a same-repository PR also produce a test APK (no publication).
+  pull_request:
+    paths: ['mobile/app.json', '.github/workflows/mobile-personal-apk.yml']
   workflow_dispatch:
 
 permissions:

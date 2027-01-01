@@ -1,6 +1,6 @@
 {
   "name": "mockmate",
-  "version": "1.7.1",
+  "version": "1.8.0",
   "type": "module",
   "main": "electron/bootstrap-v153.cjs",
   "description": "Real-Time AI Interview Companion — Solo practice + Live overlay for Zoom/Teams/Meet (content protection on Win/macOS; verify share preview)",
@@ -49,6 +49,8 @@
     "skill:validate": "node scripts/skill-package.mjs validate",
     "skill:package": "node scripts/skill-package.mjs package",
     "skills:data": "node scripts/generate-skills-data.mjs",
+    "skills:discovery": "node scripts/generate-skill-discovery.mjs",
+    "skills:discovery:check": "node scripts/generate-skill-discovery.mjs --check",
     "provenance:sbom": "node scripts/generate-provenance.mjs",
     "check:composio": "node scripts/check-composio-config.mjs",
     "verify:execution-ledger": "node scripts/verify-execution-ledger.mjs"

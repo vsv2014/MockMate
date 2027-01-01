@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "sourceVersion": "1.7.1",
+  "sourceVersion": "1.8.0",
   "published": {
     "tag": "v1.7.0",
     "date": "2026-12-03",
@@ -50,16 +50,5 @@
     "managed": {
       "availability": "configuration-dependent"
     }
-  },
-  "testCandidate": {
-    "version": "1.7.1",
-    "branch": "release/test-v1.7.1",
-    "status": "pending-validation",
-    "published": false,
-    "web": "production-available",
-    "windows": "isolated-actions-artifact",
-    "android": "test-signed-actions-artifact",
-    "ios": "unsigned-simulator-only",
-    "physicalDeviceAcceptance": "pending"
   }
 }
