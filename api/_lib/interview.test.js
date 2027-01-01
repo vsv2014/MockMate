@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { buildHintUserContext, hintAnswerStyle, pickPlaybook, packCandidateContext, analyzeScreen, answerRequirementBlock, automaticHintProvider, hasOnlineCompilerHarness, isLogisticalCheck, streamHint } from './interview.js'
+import { buildHintUserContext, hintAnswerStyle, pickPlaybook, packCandidateContext, analyzeScreen, answerRequirementBlock, automaticHintProvider, isFrugalRetryable, frugalRetryDelayMs, FRUGAL_MAX_TOKENS, hasOnlineCompilerHarness, isLogisticalCheck, streamHint } from './interview.js'
 import { classifyTurn } from '../../shared/interviewClassify.js'
 import { glanceLayers } from '../../shared/hintLayers.js'
 
@@ -641,5 +641,46 @@ describe('automaticHintProvider (Live answer quality)', () => {
     expect(hintAnswerStyle('balanced', 'fast', 'answer').maxTokens).toBe(1200)
     expect(hintAnswerStyle('detailed', 'fast', 'answer').maxTokens).toBe(1800)
     expect(hintAnswerStyle('concise', 'fast', 'answer').maxTokens).toBe(600)
+  })
+})
+
+describe('session-budget frugal retry + history diet', () => {
+  it('only rate/quota/cooling exhaustion is frugal-retryable', () => {
+    expect(isFrugalRetryable(Object.assign(new Error('x'), { kind: 'rate' }))).toBe(true)
+    expect(isFrugalRetryable(Object.assign(new Error('x'), { kind: 'quota' }))).toBe(true)
+    expect(isFrugalRetryable(Object.assign(new Error('x'), { kind: 'provider_mixed' }))).toBe(true)
+    expect(isFrugalRetryable(Object.assign(new Error('x'), { status: 429 }))).toBe(true)
+    expect(isFrugalRetryable(Object.assign(new Error('x'), { kind: 'auth' }))).toBe(false)
+    expect(isFrugalRetryable(Object.assign(new Error('x'), { kind: 'transient' }))).toBe(false)
+    expect(isFrugalRetryable(null)).toBe(false)
+  })
+
+  it('caps the retry delay and defaults when no Retry-After is present', () => {
+    expect(frugalRetryDelayMs({ retryAfterMs: 2500 })).toBe(2500)
+    expect(frugalRetryDelayMs({ retryAfterMs: 90_000 })).toBe(4000)
+    expect(frugalRetryDelayMs({})).toBe(1500)
+    expect(FRUGAL_MAX_TOKENS).toBe(600)
+  })
+
+  it('shrinks retained history in long sessions so per-turn input stays bounded', () => {
+    const turns = Array.from({ length: 30 }, (_, i) => ({
+      role: i % 2 ? 'candidate' : 'interviewer',
+      text: `turn-${i} ` + 'x'.repeat(900),
+    }))
+    const prompt = buildHintUserContext({ question: 'current question?', conversationHistory: turns })
+    // Newest turns and the current question survive; the diet bounds total size.
+    expect(prompt).toContain('turn-29')
+    expect(prompt).toContain('current question?')
+    expect(prompt).not.toContain('turn-0 ')
+    expect(prompt.length).toBeLessThan(13_000)
+  })
+
+  it('keeps the full history budget early in a session', () => {
+    const turns = Array.from({ length: 6 }, (_, i) => ({
+      role: 'candidate', text: `turn-${i} ` + 'y'.repeat(2000),
+    }))
+    const prompt = buildHintUserContext({ question: 'q?', conversationHistory: turns })
+    expect(prompt).toContain('turn-0')
+    expect(prompt).toContain('turn-5')
   })
 })

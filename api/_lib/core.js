@@ -354,7 +354,7 @@ function preferredVerifiedRoute(lane) {
   return preferred ? `${preferred.family}::${preferred.model}` : null
 }
 
-export function pickFastProvider() {
+export function pickFastProvider({ ignoreCooldown = false } = {}) {
   const candidates = [
     process.env.GEMINI_API_KEY && (newestDiscovered('gemini', MODEL_PRIORITIES.fast.gemini) || 'gemini_flash_lite'),
     process.env.OPENAI_API_KEY && (newestDiscovered('openai', MODEL_PRIORITIES.fast.openai) || 'openai_mini'),
@@ -363,7 +363,10 @@ export function pickFastProvider() {
     process.env.ANTHROPIC_API_KEY && (newestDiscovered('claude_sonnet', MODEL_PRIORITIES.fast.claude_sonnet) || 'claude_haiku'),
     process.env.OPENROUTER_API_KEY && (newestDiscovered('openrouter', MODEL_PRIORITIES.strong.openrouter) || 'openrouter'),
   ]
-  return preferredVerifiedRoute('fast') || candidates.find(automaticRouteUsable) || null
+  // ignoreCooldown (frugal session-budget retry): return the fast alias even
+  // when its family is currently banned — the caller makes ONE small direct
+  // attempt past the ban via frugalOnce, so filtering here would null it out.
+  return preferredVerifiedRoute('fast') || candidates.find(id => (ignoreCooldown ? !!id : automaticRouteUsable(id))) || null
 }
 
 // Which model automatic routing would use right now for quick answers and for
@@ -943,7 +946,7 @@ export function assertProviderConfigured() {
   throw aiError('no_provider', 402)
 }
 
-export function getFallbackProviders(requestedId, { primaryOnly = false } = {}) {
+export function getFallbackProviders(requestedId, { primaryOnly = false, ignoreCooldown = false } = {}) {
   if (requestedId === OPENROUTER_FREE_ROUTE) {
     if (!process.env.OPENROUTER_API_KEY) throw aiError('no_provider', 402)
     return [OPENROUTER_FREE_ROUTE]
@@ -976,7 +979,10 @@ export function getFallbackProviders(requestedId, { primaryOnly = false } = {}) 
   const reqBase = baseOf(safeRequestedId)
   if (primaryOnly) {
     if (!configured.includes(reqBase)) throw aiError('model_unavailable', 503)
-    if (textBannedUntil[reqBase] > now) throw textProviderCoolingError(reqBase)
+    // frugalOnce (interview.js session-budget retry): one deliberate small
+    // attempt past our own cooldown — bans are routing conservatism, while
+    // provider per-minute windows may already admit a tiny request.
+    if (!ignoreCooldown && textBannedUntil[reqBase] > now) throw textProviderCoolingError(reqBase)
     return [safeRequestedId]
   }
   const encoded = !!safeRequestedId && safeRequestedId !== reqBase   // 'provider::model' dynamic pick
@@ -1117,10 +1123,13 @@ function createTextCompletion(llm, params, options, observation) {
   })()
 }
 
-export async function completeJSON({ messages, maxTokens = 1600, provider, primaryOnly = false, thinkingTokenFloor = 0, signal, onProviderAttempt }) {
+export async function completeJSON({ messages, maxTokens = 1600, provider, primaryOnly = false, thinkingTokenFloor = 0, signal, onProviderAttempt, frugalOnce = false }) {
   signal?.throwIfAborted()
   if (provider !== OPENROUTER_FREE_ROUTE) assertProviderConfigured()
-  const providerQueue = getFallbackProviders(provider, { primaryOnly })
+  // frugalOnce: single direct attempt past cooldown (never in managed mode,
+  // where prepaid attempt budgets own retry policy).
+  const frugal = frugalOnce && !currentRequestTrace()?.managedText
+  const providerQueue = getFallbackProviders(provider, { primaryOnly: primaryOnly || frugal, ignoreCooldown: frugal })
   if (!providerQueue.length) throw textProviderCoolingError()
   let lastError, sawQuota = false, sawRate = false, sawTransient = false, retryAfterMs = 0
   // Full rehearsal grading shares one prepaid reservation across stages.
@@ -1581,10 +1590,11 @@ async function createWithThinkingFallback(llm, params, requestOpts, onRejected) 
   }
 }
 
-export async function streamText({ messages, maxTokens = 700, provider, primaryOnly = false, thinkingTokenFloor = 0, onToken, onUsage, onProviderEvent, signal }) {
+export async function streamText({ messages, maxTokens = 700, provider, primaryOnly = false, thinkingTokenFloor = 0, onToken, onUsage, onProviderEvent, signal, frugalOnce = false }) {
   signal?.throwIfAborted()
   if (provider !== OPENROUTER_FREE_ROUTE) assertProviderConfigured()
-  const providerQueue = getFallbackProviders(provider, { primaryOnly })
+  const frugal = frugalOnce && !currentRequestTrace()?.managedText
+  const providerQueue = getFallbackProviders(provider, { primaryOnly: primaryOnly || frugal, ignoreCooldown: frugal })
   if (!providerQueue.length) throw textProviderCoolingError()
   let lastError, emitted = false, sawQuota = false, sawRate = false, sawTransient = false, retryAfterMs = 0
   const recoveredFamilies = new Set()

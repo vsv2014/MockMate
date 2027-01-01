@@ -654,3 +654,45 @@ describe('JSON retry ownership and provider cooldown', () => {
     expect(calls.map(call => call.maxRetries)).toEqual([0, 0])
   })
 })
+
+// Session-budget survival: when every configured provider exhausts its
+// per-minute rate window mid-session, streamHint retries ONCE on the fast
+// tier with a tight cap instead of failing the session — unless the user
+// pinned a provider, which is always honored.
+describe('frugal session-budget retry (streamHint)', () => {
+  it('retries once on the fast tier with a tight cap after rate-limit exhaustion', async () => {
+    process.env.OPENAI_API_KEY = 'test-openai'
+    let attempts = 0
+    script = (params, opts) => {
+      attempts += 1
+      if (attempts === 1) throw Object.assign(new Error('Rate limit reached'), { status: 429 })
+      return tokenStream(['ok'], opts)
+    }
+    const { streamHint } = await import('./interview.js')
+    const tokens = []
+    await streamHint(
+      { question: 'Tell me about a challenging project you worked on.' },
+      { onMeta: () => {}, onToken: t => tokens.push(t) },
+    )
+    expect(tokens).toEqual(['ok'])
+    expect(calls).toHaveLength(2)
+    // Balanced leads with the strong tier…
+    expect(calls[0].params.model).toBe('gpt-6.2-sol')
+    // …and the frugal retry drops to the fast tier with a tight reply cap.
+    expect(calls[1].params.model).toBe('gpt-6-luna')
+    const retryCap = calls[1].params.max_completion_tokens ?? calls[1].params.max_tokens
+    expect(retryCap).toBeLessThanOrEqual(600)
+    expect(calls[1].params.messages[0].content).toContain('SESSION BUDGET LIMIT')
+  })
+
+  it('never switches away from a pinned provider on rate-limit exhaustion', async () => {
+    process.env.OPENAI_API_KEY = 'test-openai'
+    script = () => { throw Object.assign(new Error('Rate limit reached'), { status: 429 }) }
+    const { streamHint } = await import('./interview.js')
+    await expect(streamHint(
+      { question: 'Tell me about a challenging project you worked on.', provider: 'openai' },
+      { onMeta: () => {}, onToken: () => {} },
+    )).rejects.toThrow()
+    expect(calls).toHaveLength(1)
+  })
+})

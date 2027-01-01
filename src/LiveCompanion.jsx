@@ -21,6 +21,7 @@ async function companionRequest(path, options = {}) {
 
 import React, { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo } from 'react'
 import { apiFetch } from './lib/apiClient'
+import { budgetSaverEngaged } from './lib/sessionBudget'
 import { useSystemAudio } from './useSystemAudio'
 import { useDeepgram } from './useDeepgram'
 import { createCandidateMicGate } from './lib/dualChannelCapture.js'
@@ -194,6 +195,14 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
   const bcRef = useRef(null)   // BroadcastChannel to sync state to PiP window
   const [streaming, setStreaming] = useState(false)
   const [usage, setUsage] = useState({ tokens: 0, cost: 0 })   // session token/cost burn (BYOK gauge)
+  // Free-tier session budget guard: after ~22 answers / 60k tokens the rest
+  // of the session requests the fast tier + concise answers so a 1-hour
+  // session survives per-minute free-tier windows instead of dying at the
+  // limit. See src/lib/sessionBudget.js. Pinned models are never switched.
+  const [budgetSaver, setBudgetSaver] = useState(false)
+  const budgetSaverRef = useRef(false)
+  const sessionAnswersRef = useRef(0)
+  const sessionTokensRef = useRef(0)
   const [coachMode, setCoachMode] = useState(false)   // 💬 Answer (full answer) ↔ 🎓 Coach (structure only)
   const coachModeRef = useRef(false)
   // Answer verbosity — same SOT as Settings (`getAnswerStyle` / `persistAnswerStyle`).
@@ -531,6 +540,10 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
   useEffect(() => {
     bcRef.current = new BroadcastChannel('mockmate-live')
     sessionActiveRef.current = true
+    budgetSaverRef.current = false
+    sessionAnswersRef.current = 0
+    sessionTokensRef.current = 0
+    setBudgetSaver(false)
     return () => {
       if (sessionActiveRef.current && checkpointRowsRef.current.length) {
         saveLiveCheckpoint({ sessionId: sessionIdRef.current, transcript: checkpointRowsRef.current })
@@ -846,13 +859,19 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
   }
 
   function composeHintBody({ qText, history, prevClassification, classification, attachScreen, selectedScreen, ragContext }) {
+    const frugal = budgetSaverRef.current
     return {
-      question: qText, profile: profileRef.current, conversationHistory: history,
+      question: qText,
+      // Budget saver (long-session free-tier guard): fast strategy + concise
+      // answers for the rest of the session. A pinned provider is untouched
+      // (server honors pins over strategy); only length is trimmed.
+      profile: frugal ? { ...profileRef.current, modelStrategy: 'fast' } : profileRef.current,
+      conversationHistory: history,
       provider: providerRef.current, language: profileRef.current?.language || 'English',
       primaryOnly: Boolean(providerRef.current),
       extraContext: [extraContextRef.current, ragContext].filter(Boolean).join('\n\n') || undefined,
       mode: coachModeRef.current ? 'coach' : 'answer',
-      style: answerStyleRef.current, autoSkip: getAutoSkip(),
+      style: frugal ? 'concise' : answerStyleRef.current, autoSkip: getAutoSkip(),
       lastClassification: prevClassification,
       classification, // one authority — server must not re-classify when present
       recentScreen: attachScreen ? selectedScreen : null,
@@ -1337,6 +1356,12 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
         } else if (ev === 'usage') {
           const u = data || {}
           setUsage(s => ({ tokens: s.tokens + (u.input || 0) + (u.output || 0), cost: s.cost + estimateCost(u.model, u.input || 0, u.output || 0) }))
+          sessionAnswersRef.current += 1
+          sessionTokensRef.current += (u.input || 0) + (u.output || 0)
+          if (!budgetSaverRef.current && budgetSaverEngaged({ tokens: sessionTokensRef.current, answers: sessionAnswersRef.current })) {
+            budgetSaverRef.current = true
+            setBudgetSaver(true)
+          }
         } else if (ev === 'provider') {
           metricsRef.current?.markProviderEvent?.(data || {})
           if (data?.type === 'started') upsert({ providerUsed:{ provider:String(data.provider || '').slice(0,120),model:String(data.model || '').slice(0,160),fallback:Number(data.attemptIndex)>0 } })
@@ -2013,7 +2038,7 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
       <label style={{ display: 'grid', gap: 4 }}>Extra context for AI interview hints
         <textarea value={extraContext} onChange={e => setExtraContext(e.target.value)} rows={2} />
       </label>
-      {usage.tokens > 0 && <span>{usage.tokens.toLocaleString()} tokens · est. ${usage.cost.toFixed(3)}</span>}
+      {usage.tokens > 0 && <span>{usage.tokens.toLocaleString()} tokens · est. ${usage.cost.toFixed(3)}{budgetSaver ? ' · budget saver on (fast tier + concise — long-session guard)' : ''}</span>}
     </div>
   )
 

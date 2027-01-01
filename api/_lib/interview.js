@@ -82,7 +82,12 @@ function styleFor(style, baseTokens, nonImplementation, strongTier = false) {
 // turn a code block into its first 300 characters or clip the current question.
 export function buildHintUserContext({ question, packed = '', conversationHistory = [], searchBlock = '', followParent = '', screenNote = '' }) {
   const selected = []
-  let remaining = HISTORY_CONTEXT_CHAR_BUDGET
+  // Long-session input diet: retained history is re-sent EVERY turn, and
+  // free tiers cap tokens/minute — a 24k-char history alone (~6k tokens) can
+  // starve a 1-hour session. Shrink the budget as the conversation grows so
+  // per-turn input stays bounded; newest turns (kept first below) survive.
+  const turnCount = Array.isArray(conversationHistory) ? conversationHistory.length : 0
+  let remaining = turnCount > 24 ? 10_000 : turnCount > 12 ? 16_000 : HISTORY_CONTEXT_CHAR_BUDGET
   for (const turn of (Array.isArray(conversationHistory) ? conversationHistory : []).slice(-HISTORY_CONTEXT_ENTRY_LIMIT).reverse()) {
     if (!turn || !['interviewer', 'candidate', 'assistant', 'user'].includes(turn.role)) continue
     const text = String(turn.text || '')
@@ -107,6 +112,41 @@ export function hintAnswerStyle(style, tier, mode, nonImplementation = false) {
   return styleFor(style, strongTier ? 2400 : 1200, nonImplementation, strongTier)
 }
 
+// ── Session-budget frugal retry ─────────────────────────────────────────────
+// Free tiers cap tokens per MINUTE, so a 1-hour Live session can exhaust
+// every configured provider mid-session ("API limit exceeded") even though a
+// smaller/faster request would fit the remaining window. When the provider
+// queue exhausts on rate/quota errors BEFORE any answer text was emitted,
+// retry exactly once on the fast tier with a tight cap (and no thinking
+// floor) instead of failing the session. Pinned models are never switched
+// silently — callers gate this on !userPicked.
+export const FRUGAL_MAX_TOKENS = 600
+const FRUGAL_SYSTEM_NOTE = '\n\nSESSION BUDGET LIMIT: the previous provider is rate-limited. Answer CONCISELY — direct answer first, then at most two short supporting sentences; keep any requested code complete but explanation minimal.'
+
+export function isFrugalRetryable(error) {
+  return ['quota', 'rate', 'provider_mixed', 'provider_cooling'].includes(error?.kind) || error?.status === 429
+}
+
+export function frugalRetryDelayMs(error) {
+  const retryAfter = Number(error?.retryAfterMs)
+  return Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter, 4000) : 1500
+}
+
+export function abortableDelay(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(signal.reason || Object.assign(new Error('Aborted'), { name: 'AbortError' })); return }
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(signal.reason || Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+    }
+    const timer = setTimeout(() => {
+      try { signal?.removeEventListener?.('abort', onAbort) } catch {}
+      resolve()
+    }, ms)
+    try { signal?.addEventListener?.('abort', onAbort, { once: true }) } catch {}
+  })
+}
+
 // Automatic provider for Live answers when the user has not pinned a model.
 //   quality  → best route the keys can serve (maximum tiers)
 //   fast     → fast tier (lowest latency, by explicit choice)
@@ -117,10 +157,10 @@ export function hintAnswerStyle(style, tier, mode, nonImplementation = false) {
 //              leak. Balanced answers are still token-bounded by the style
 //              caps above, and the full provider queue remains failover
 //              behind the chosen lead (callers pass primaryOnly=false).
-export function automaticHintProvider(strategy) {
+export function automaticHintProvider(strategy, { ignoreCooldown = false } = {}) {
   if (strategy === 'quality') return pickBestProvider()
-  if (strategy === 'fast') return pickFastProvider()
-  return pickStrongProvider() || pickFastProvider()
+  if (strategy === 'fast') return pickFastProvider({ ignoreCooldown })
+  return pickStrongProvider() || pickFastProvider({ ignoreCooldown })
 }
 
 // Heuristic headroom, not a guarantee of visible output. Applied to the actual
@@ -574,11 +614,7 @@ export async function streamHint({ question, profile = {}, conversationHistory =
     answerPolicy: quality.version, requiresCode: quality.requiresCode,
     ...(ragSources.length ? { ragSources } : {}),
   }
-  await streamText({
-    provider: chosen, primaryOnly: Boolean(userPicked) && primaryOnly === true, maxTokens, thinkingTokenFloor, onProviderEvent,
-    onUsage, signal,
-    messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
-    onToken: tok => {
+  const onHintToken = tok => {
       // After META is parsed, stream tokens as-is (client strips any trailing JSON leak).
       if (skipped) return
       if (metaSent === 'done') { emitProse(tok); return }
@@ -605,8 +641,23 @@ export async function streamHint({ question, profile = {}, conversationHistory =
       onMeta?.({ ...(searchSources.length ? { searchSources } : {}), _routing: routingExtra })
       metaSent = 'done'
       emitProse(buf)
-    }
+  }
+  const runHintStream = (streamProvider, streamMaxTokens, streamFloor, streamSystem, streamPrimaryOnly, streamFrugal = false) => streamText({
+    provider: streamProvider, primaryOnly: streamPrimaryOnly, maxTokens: streamMaxTokens, thinkingTokenFloor: streamFloor, onProviderEvent,
+    onUsage, signal, frugalOnce: streamFrugal,
+    messages: [{ role: 'system', content: streamSystem }, { role: 'user', content: user }],
+    onToken: onHintToken,
   })
+  try {
+    await runHintStream(chosen, maxTokens, thinkingTokenFloor, system, Boolean(userPicked) && primaryOnly === true)
+  } catch (error) {
+    // Rate/quota exhaustion before any answer text: one frugal retry on the
+    // fast tier (smaller requests fit remaining per-minute windows) instead
+    // of failing a long session. Never for pinned models or partial answers.
+    if (signal?.aborted || skipped || visibleAnswer.trim() || userPicked || !isFrugalRetryable(error)) throw error
+    await abortableDelay(frugalRetryDelayMs(error), signal)
+    await runHintStream(automaticHintProvider('fast', { ignoreCooldown: true }) || chosen, Math.min(maxTokens, FRUGAL_MAX_TOKENS), 0, system + FRUGAL_SYSTEM_NOTE, false, true)
+  }
   if (skipped) {
     if (!autoSkip) throw emptyHintOutput()
     return { skipped: true, classification, screenRelevance: relevance }
@@ -673,13 +724,31 @@ ${autoSkip ? '{ "skip": true } if this is NOT an interview question, OR ' : ''}{
   "fullAnswer": "<the spoken answer or coaching guide; escape newlines inside this string>"
 }`
 
-  const hint = await completeJSON({
-    maxTokens, thinkingTokenFloor, provider: chosen, primaryOnly: Boolean(userPicked) && primaryOnly === true, signal,
-    messages: [
-      { role: 'system', content: baseSystem + directive + classificationBlock(classification) + answerRequirementBlock(question, profile, classification) + quality.directive + schemaNote },
-      { role: 'user', content: buildHintUserContext({ question, packed, conversationHistory, searchBlock, followParent, screenNote }) },
-    ],
-  })
+  const hintMessages = [
+    { role: 'system', content: baseSystem + directive + classificationBlock(classification) + answerRequirementBlock(question, profile, classification) + quality.directive + schemaNote },
+    { role: 'user', content: buildHintUserContext({ question, packed, conversationHistory, searchBlock, followParent, screenNote }) },
+  ]
+  let hint
+  try {
+    hint = await completeJSON({
+      maxTokens, thinkingTokenFloor, provider: chosen, primaryOnly: Boolean(userPicked) && primaryOnly === true, signal,
+      messages: hintMessages,
+    })
+  } catch (error) {
+    // Same frugal last resort as the streaming path: rate/quota exhaustion
+    // retries once, smaller and on the fast tier, instead of failing the
+    // session. Never for pinned models (explicit choice is honored).
+    if (signal?.aborted || userPicked || !isFrugalRetryable(error)) throw error
+    await abortableDelay(frugalRetryDelayMs(error), signal)
+    hint = await completeJSON({
+      maxTokens: Math.min(maxTokens, FRUGAL_MAX_TOKENS), thinkingTokenFloor: 0,
+      provider: automaticHintProvider('fast', { ignoreCooldown: true }) || chosen, frugalOnce: true, signal,
+      messages: [
+        { role: 'system', content: hintMessages[0].content + FRUGAL_SYSTEM_NOTE },
+        hintMessages[1],
+      ],
+    })
+  }
   signal?.throwIfAborted()
 
   if (hint?.skip) {
