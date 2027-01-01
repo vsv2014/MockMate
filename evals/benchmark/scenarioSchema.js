@@ -123,6 +123,12 @@ export function normalizeScenario(s) {
     requires: [...new Set(requires)].sort(),
     forbids: [...new Set(forbids)].sort(),
     focus: typeof s.focus === 'string' ? s.focus : '',
+    // The language the answer must be written in, when the scenario tests one.
+    // Without it the grader can only ask "is this non-English?", which any
+    // language satisfies -- a Spanish answer would pass a Hinglish request.
+    requestedLanguage: typeof s.requestedLanguage === 'string' && s.requestedLanguage.trim()
+      ? s.requestedLanguage.trim().toLowerCase()
+      : null,
     tags: Array.isArray(s.tags) ? s.tags.filter(t => typeof t === 'string') : [],
   }
 }

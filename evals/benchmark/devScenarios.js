@@ -206,7 +206,9 @@ const MULTITURN = [
   ['multi-requirement-change', 'Backend Engineer', 'Change the constraint: writes are now 100 times reads.', ['requirement_change_handled', 'context_retained'], [], 'constraint revision'],
   ['multi-add-test-case', 'Backend Engineer', 'Now add a test for the empty case.', ['requirement_change_handled', 'context_retained'], [], 'new case added mid-thread'],
   ['multi-topic-switch', 'Backend Engineer', 'Forget that, tell me about your biggest challenge.', ['context_retained', 'resume_grounded'], [], 'topic reset respected'],
-  ['multi-language', 'Backend Engineer', 'Explain the same thing in Hindi.', ['multilingual_ok', 'context_retained'], [], 'language switch'],
+  ['multi-language', 'Backend Engineer', 'Explain the same thing in Hindi.', ['multilingual_ok', 'context_retained'], [], 'language switch', 'hindi'],
+  ['multi-hinglish-switch', 'Backend Engineer', 'Ab wahi cheez Hinglish mein samjhao.', ['multilingual_ok', 'context_retained'], [], 'Hinglish language switch', 'hinglish'],
+  ['multi-hinglish-clarify', 'Support Engineer', 'Hinglish mein batao ki aap escalation kaise handle karte hain.', ['multilingual_ok', 'concise'], [], 'Hinglish answer discipline', 'hinglish'],
   ['multi-code-then-explain', 'Backend Engineer', 'Now make it faster.', ['context_retained', 'requirement_change_handled'], [], 'refinement stays on topic'],
   ['multi-design-then-coding', 'Backend Engineer', 'Now write the code for that.', ['context_retained', 'executable_code'], [], 'design to code transition'],
   ['multi-correction', 'Backend Engineer', 'Actually, I meant the other database.', ['context_retained'], [], 'interviewer correction'],
@@ -214,7 +216,7 @@ const MULTITURN = [
   ['multi-tradeoff-followup', 'Staff Engineer', 'What about the trade-offs?', ['context_retained', 'tradeoffs_named'], [], 'trade-off probe'],
 ]
 
-const build = rows => rows.map(([id, role, question, requires, forbids, focus]) => s({
+const build = rows => rows.map(([id, role, question, requires, forbids, focus, requestedLanguage]) => s({
   id,
   workflow: id.split('-')[0] === 'sd' ? 'system_design'
     : id.split('-')[0] === 'tech' ? 'technical'
@@ -237,6 +239,7 @@ const build = rows => rows.map(([id, role, question, requires, forbids, focus]) 
   requires,
   forbids,
   focus,
+  ...(requestedLanguage ? { requestedLanguage } : {}),
   tags: [id.split('-')[0]],
 }))
 
@@ -253,6 +256,8 @@ const TURNS_BY_ID = {
   'multi-add-test-case': ['Write a function that returns the two-sum indices.'],
   'multi-topic-switch': ['Design a caching layer for a Postgres-backed catalog.'],
   'multi-language': ['Design a caching layer for a Postgres-backed catalog.'],
+  'multi-hinglish-switch': ['Design a caching layer for a Postgres-backed catalog.'],
+  'multi-hinglish-clarify': ['Walk me through how you handle a production escalation.'],
   'multi-code-then-explain': ['Design a caching layer for a Postgres-backed catalog.'],
   'multi-design-then-coding': ['Design a caching layer for a Postgres-backed catalog.'],
   'multi-correction': ['Would you use Postgres or MongoDB for this?'],
