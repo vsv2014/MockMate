@@ -12,6 +12,7 @@ import { fetchWithTimeout } from './http.js'
 import { cancelResponse } from '../../shared/transport/httpCore.js'
 import { observeStreamTermination } from './streamTermination.js'
 import { getRetryAfterMs, parseRateLimitRemaining, isRateLimit, isQuotaExhausted, isTransient } from '../../shared/llm-errors.js'
+import { applyGatewayProviderPreferences } from '../../shared/policy/providerPrivacy.js'
 import { LIVE_PROVIDER_ATTEMPT_TIMEOUT_MS, LIVE_STREAM_STALL_TIMEOUT_MS, LIVE_SDK_CONNECT_TIMEOUT_MS } from '../../shared/liveTiming.js'
 import {
   MANAGED_VISION_RATE_MESSAGE,
@@ -674,6 +675,28 @@ export function getModelDiscoveryStatus(models) {
 // baseOf() returns the CATALOG key so failover/ban logic keeps working on the provider level.
 const baseOf = id => (id && id.includes('::')) ? id.slice(0, id.indexOf('::')) : id
 
+// Gateways fan a request out to third-party model providers we do not control.
+// OpenRouter's default for the free-model router is data_collection:"allow", so a
+// résumé-bearing request could land on a provider that stores and trains on it.
+// Every gateway request therefore carries a deny/zdr preference unless the
+// caller set one explicitly. Non-gateway providers never see the key.
+const GATEWAY_FAMILIES = new Set(['openrouter'])
+function withGatewayPrivacy(provId, params) {
+  if (!GATEWAY_FAMILIES.has(baseOf(provId))) return params
+  const defaults = applyGatewayProviderPreferences({}).provider
+  const existing = params?.provider && typeof params.provider === 'object' && !Array.isArray(params.provider)
+    ? params.provider
+    : {}
+  // An explicit privacy choice is authoritative, just as it is in the canonical
+  // policy module. Routing-only constraints still receive the privacy defaults.
+  if (Object.hasOwn(existing, 'data_collection') || Object.hasOwn(existing, 'zdr')) {
+    return applyGatewayProviderPreferences(params)
+  }
+  // Merge field-by-field so routing constraints survive without discarding the
+  // default privacy preferences.
+  return { ...params, provider: { ...defaults, ...existing } }
+}
+
 // Resolve a chosen provider id to { key, baseURL, model }, with sensible fallback.
 function resolveProvider(id, { strict = false } = {}) {
   if (id === OPENROUTER_FREE_ROUTE) {
@@ -712,13 +735,10 @@ function resolveProvider(id, { strict = false } = {}) {
 
 const OPENROUTER_API_BASE = /^https:\/\/openrouter\.ai\/api\/v1\/?/i
 
-/** OpenRouter's default can retain prompts for providers that do not opt out. */
+/** Apply the canonical gateway policy to OpenRouter-compatible endpoints. */
 export function withOpenRouterPrivacy(prov, params) {
   if (!OPENROUTER_API_BASE.test(String(prov?.baseURL || ''))) return params
-  const existing = params?.provider && typeof params.provider === 'object' && !Array.isArray(params.provider)
-    ? params.provider
-    : {}
-  return { ...params, provider: { ...existing, data_collection: 'deny' } }
+  return withGatewayPrivacy('openrouter', params)
 }
 
 function clientFor(prov, fetch) {
@@ -1289,7 +1309,7 @@ export async function completeJSON({ messages, maxTokens = 1600, provider, prima
       for (let attempt = 0; ; attempt++) {
         try {
           signal?.throwIfAborted()
-          const params = withOpenRouterPrivacy(prov, { model, ...completionBudget(prov, maxTokens, thinkingTokenFloor), messages: msgs })
+          const params = withGatewayPrivacy(provId, withOpenRouterPrivacy(prov, { model, ...completionBudget(prov, maxTokens, thinkingTokenFloor), messages: msgs }))
           if (useExtras && jsonMode) params.response_format = { type: 'json_object' }
           if (useExtras && claudeThinking) params.thinking = claudeThinking
           if (stagePolicy?.jsonStageLimit && stageStartRemaining - stagePolicy.remaining >= stagePolicy.jsonStageLimit) {
@@ -1748,7 +1768,7 @@ export async function streamText({ messages, maxTokens = 700, provider, primaryO
     })
     try { onProviderEvent?.({ type: 'started', attemptId, attemptIndex, provider: provId, model }) } catch {}
     try {
-      const params = withOpenRouterPrivacy(prov, { model, ...completionBudget(prov, maxTokens, thinkingTokenFloor), messages, stream: true })
+      const params = withGatewayPrivacy(provId, withOpenRouterPrivacy(prov, { model, ...completionBudget(prov, maxTokens, thinkingTokenFloor), messages, stream: true }))
       const claudeThinking = claudeThinkingFor(prov)
       if (claudeThinking) params.thinking = claudeThinking
       if (supportsStreamUsage(prov)) params.stream_options = { include_usage: true }

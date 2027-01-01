@@ -337,7 +337,20 @@
           "behavioral"
         ]
       },
-      "notes": "For a non-HR engineering profile this is behavioral practice, not the HR-only people-operations playbook; the HR-specific route is covered separately."
+      "roleVariants": [
+        {
+          "id": "hr-profile",
+          "profileOverride": {
+            "targetRole": "HR Manager"
+          },
+          "expect": {
+            "questionType": "situational",
+            "playbook": "hr_situational",
+            "tier": "fast"
+          }
+        }
+      ],
+      "notes": "The default backend profile is behavioral practice; the HR profile variant must use the people-operations playbook."
     },
     {
       "id": "pm-01",

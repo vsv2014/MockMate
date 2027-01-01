@@ -6,6 +6,10 @@ export const SESSION_SOURCES = Object.freeze(['desktop', 'mobile', 'web'])
 export const RESPONSE_STYLES = Object.freeze(['concise', 'balanced', 'detailed'])
 export const TRANSCRIPT_ROLES = Object.freeze(['interviewer', 'candidate', 'assistant'])
 export const TRANSCRIPT_KINDS = Object.freeze(['question', 'followup', 'answer'])
+/** Interviewer follow-up pressure. Shared so desktop and mobile offer the same control. */
+export const FOLLOW_UP_DEPTHS = Object.freeze(['light', 'normal', 'deep'])
+/** Interview formats the interviewer can run. */
+export const INTERVIEW_TYPES = Object.freeze(['behavioral', 'technical', 'coding', 'system-design', 'mixed'])
 
 export const SESSION_LIMITS = Object.freeze({
   title: 160,
@@ -19,6 +23,8 @@ export const SESSION_LIMITS = Object.freeze({
   transcriptText: 8000,
   transcriptAnswer: 12000,
   scoreJson: 32_000,
+  resume: 40_000,
+  jobDescription: 40_000,
 })
 export const PLAYBOOK_LIMIT = SESSION_LIMITS.customInstructions
 
@@ -49,6 +55,7 @@ export function normalizeTranscript(input) {
 /** Mobile's editable draft shape. Invalid/missing modes default to Mock. */
 export function normalizeSessionDraft(input = {}) {
   const mode = includes(SESSION_MODES, input?.mode) ? input.mode : 'mock'
+  const yearsExp = input?.yearsExp
   return {
     mode,
     company: clean(input?.company).slice(0, SESSION_LIMITS.company),
@@ -57,6 +64,16 @@ export function normalizeSessionDraft(input = {}) {
     customInstructions: clean(input?.customInstructions).slice(0, PLAYBOOK_LIMIT),
     responseStyle: includes(RESPONSE_STYLES, input?.responseStyle) ? input.responseStyle : 'concise',
     selectedDocumentIds: normalizeSelectedDocumentIds(input?.selectedDocumentIds),
+    // Interviewer shaping. These are advisory: an invalid value falls back to
+    // the documented default rather than failing the draft.
+    interviewType: includes(INTERVIEW_TYPES, input?.interviewType) ? input.interviewType : '',
+    voiceStyle: clean(input?.voiceStyle).slice(0, 120),
+    followupDepth: includes(FOLLOW_UP_DEPTHS, input?.followupDepth) ? input.followupDepth : 'normal',
+    relentless: input?.relentless === true,
+    difficulty: clean(input?.difficulty).slice(0, 40),
+    yearsExp: yearsExp === undefined || yearsExp === null ? '' : clean(String(yearsExp)).slice(0, 40),
+    resume: clean(input?.resume).slice(0, SESSION_LIMITS.resume),
+    jobDescription: clean(input?.jobDescription).slice(0, SESSION_LIMITS.jobDescription),
   }
 }
 

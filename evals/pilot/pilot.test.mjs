@@ -43,6 +43,15 @@ describe('AI pilot benchmark hygiene', () => {
     // The control plane MockMate ships today is correct on the held-out set: routing, tiering,
     // code contracts and the screen-relevance gate must not regress below these floors.
     expect(out.summary.tierRouting).toBe(`${out.deterministic.routing.length}/${out.deterministic.routing.length}`)
+    expect(out.deterministic.roleChecks).toHaveLength(1)
+    expect(out.deterministic.roleChecks[0]).toMatchObject({
+      id: 'hr-01/hr-profile',
+      expectedQuestionType: 'situational',
+      actualQuestionType: 'situational',
+      expectedPlaybook: 'hr_situational',
+      actualPlaybook: 'hr_situational',
+      passed: true,
+    })
     expect(out.summary.screenRelevanceGate).toBe('3/3')
     expect(out.summary.codeContractDetection).toBe('13/13')
     expect(out.summary.contextPlacementFailures).toEqual([])

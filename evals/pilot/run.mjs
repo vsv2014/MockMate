@@ -98,6 +98,7 @@ function runDeterministicArms() {
   const profile = CASES.profile
   const labels = []
   const routing = []
+  const roleChecks = []
   const gates = []
   const grounding = []
   const delivery = []
@@ -158,6 +159,28 @@ function runDeterministicArms() {
       labels.push({ id: c.id, domain: c.domain, expected: c.expect.questionType, accepted: accept, actual: cls.questionType, matched: accept.includes(cls.questionType), playbook: pb.key, tier: pb.tier, knownGap: null })
     }
     if (c.expect.playbook) routing.push({ id: c.id, expectedPlaybook: c.expect.playbook, actual: pb.key, expectedTier: c.expect.tier, actualTier: pb.tier })
+    for (const variant of c.roleVariants || []) {
+      try {
+        const variantBuilt = assembleArmA(c, { ...caseProfile, ...(variant.profileOverride || {}) })
+        const variantClass = variantBuilt.classification
+        const variantPb = variantBuilt.pb
+        const expected = variant.expect
+        roleChecks.push({
+          id: `${c.id}/${variant.id}`,
+          expectedQuestionType: expected.questionType,
+          actualQuestionType: variantClass.questionType,
+          expectedPlaybook: expected.playbook,
+          actualPlaybook: variantPb.key,
+          expectedTier: expected.tier,
+          actualTier: variantPb.tier,
+          passed: variantClass.questionType === expected.questionType
+            && variantPb.key === expected.playbook
+            && (!expected.tier || variantPb.tier === expected.tier),
+        })
+      } catch (e) {
+        errors.push(`${c.id}/${variant.id}: ${e.message}`)
+      }
+    }
     if (c.expect.logistical != null) {
       gates.push({ id: c.id, kind: 'logistical', expected: c.expect.logistical, actual: isLogisticalCheck(c.question) })
     }
@@ -229,7 +252,7 @@ function runDeterministicArms() {
       })
     }
   }
-  return { labels, routing, gates, grounding, delivery, promptBytes, contextIsolation, longSession, errors }
+  return { labels, routing, roleChecks, gates, grounding, delivery, promptBytes, contextIsolation, longSession, errors }
 }
 
 function classificationShape(cls) {
@@ -259,6 +282,7 @@ function summarize(det) {
   const correct = labeled.filter(l => l.matched).length
   const routingOk = det.routing.filter(r => r.expectedPlaybook === r.actual).length
   const tierOk = det.routing.filter(r => !r.expectedTier || r.expectedTier === r.actualTier).length
+  const roleOk = det.roleChecks.filter(r => r.passed).length
   const logistical = det.gates.filter(g => g.kind === 'logistical')
   const codeGates = det.gates.filter(g => g.kind === 'requiresCode')
   const screenGates = det.gates.filter(g => g.kind === 'screenAttach')
@@ -273,6 +297,7 @@ function summarize(det) {
     questionTypeKnownGaps: det.labels.filter(l => l.knownGap).map(l => ({ id: l.id, expected: l.expected, actual: l.actual, note: l.knownGap })),
     playbookRouting: det.routing.length ? `${routingOk}/${det.routing.length}` : '0/0',
     tierRouting: det.routing.length ? `${tierOk}/${det.routing.length}` : '0/0',
+    roleRouting: det.roleChecks.length ? `${roleOk}/${det.roleChecks.length}` : '0/0',
     skipDetection: `${logistical.filter(g => g.expected === g.actual).length}/${logistical.length}`,
     codeContractDetection: `${codeGates.filter(g => g.expected === g.actual).length}/${codeGates.length}`,
     screenRelevanceGate: `${screenGates.filter(g => g.expected === g.actual).length}/${screenGates.length}`,
@@ -346,22 +371,32 @@ function economics(det) {
   }
 }
 
-function armManifest(det) {
+async function armManifest(det) {
   const privacy = []
   const coreSource = readFileSync(resolve(HERE, '..', '..', 'api', '_lib', 'core.js'), 'utf8')
-  const privacyPinned = withOpenRouterPrivacy(
+  // Assert the policy module and the actual request helper, not just a comment.
+  const privacyPolicy = await import('../../shared/policy/providerPrivacy.js')
+  const policyFragment = privacyPolicy.applyGatewayProviderPreferences({})
+  const privacyRequest = withOpenRouterPrivacy(
     { baseURL: 'https://openrouter.ai/api/v1' },
     { model: 'openrouter/free', messages: [] },
-  ).provider?.data_collection === 'deny'
+  )
+  const privacyPolicyWired = Boolean(policyFragment.provider?.data_collection === 'deny')
+    && policyFragment.provider?.zdr === true
+  const privacyRequestWired = privacyRequest.provider?.data_collection === 'deny'
+    && privacyRequest.provider?.zdr === true
+  const coreAppliesPolicy = /withGatewayPrivacy\(/.test(coreSource)
+    && /applyGatewayProviderPreferences/.test(coreSource)
+  const privacyPassed = privacyPolicyWired && privacyRequestWired && coreAppliesPolicy
   privacy.push({
     id: 'openrouter-free-route-data-policy',
     check: 'OpenRouter free route pins a data-collection policy in the request body',
-    passed: privacyPinned,
-    evidence: 'Executable withOpenRouterPrivacy contract plus serialized-request tests in api/_lib/openRouterPolicy.test.js; OpenRouter defaults data_collection to "allow"',
+    passed: privacyPassed,
+    evidence: `shared/policy/providerPrivacy.js returns ${JSON.stringify(policyFragment.provider ?? null)}; executable withOpenRouterPrivacy request returns ${JSON.stringify(privacyRequest.provider ?? null)}; serialized request tests cover blocking, streaming, repair, and provider probes`,
     source: 'https://openrouter.ai/docs/guides/routing/provider-selection',
     severity: 'P1',
-    detail: privacyPinned
-      ? 'The shared request policy sets provider.data_collection="deny" without enabling ZDR; serialized blocking, streaming and repair tests cover the outgoing bodies.'
+    detail: privacyPassed
+      ? 'The shared request policy sets provider.data_collection="deny" and provider.zdr=true; endpoint availability and retention still depend on the provider.'
       : 'MockMate sends resume, JD, transcript and screen text on this route without the required data-collection policy.',
   })
   privacy.push({
@@ -436,7 +471,7 @@ const result = {
   deterministic: det,
   summary: summarize(det),
   economics: economics(det),
-  arms: armManifest(det),
+  arms: await armManifest(det),
   liveArmsBlocked: {
     reason: 'No provider credentials are present in this environment and the phase budget is zero. Scoring answers with a judge model would also require an explicit key budget approval.',
     requiredToComplete: [
@@ -457,6 +492,7 @@ console.table([
   { metric: 'held-out cases', value: result.fixtureCount },
   { metric: 'question-type accuracy (excl. known gaps)', value: `${s.questionTypeAccuracy} (${s.questionTypeScored})` },
   { metric: 'playbook routing', value: s.playbookRouting },
+  { metric: 'role-aware routing', value: s.roleRouting },
   { metric: 'tier routing', value: s.tierRouting },
   { metric: 'skip/logistical detection', value: s.skipDetection },
   { metric: 'code-contract detection', value: s.codeContractDetection },

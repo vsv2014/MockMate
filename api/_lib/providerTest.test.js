@@ -326,6 +326,47 @@ describe('OpenRouter free text routing', () => {
   })
 })
 
+describe('gateway data-collection policy reaches the wire', () => {
+  it('sends deny/zdr provider preferences on an OpenRouter JSON request', async () => {
+    process.env.OPENROUTER_API_KEY = 'unit-test-openrouter'
+    let body
+    vi.stubGlobal('fetch', vi.fn(async (_url, options) => {
+      body = JSON.parse(options.body)
+      return Response.json({ choices: [{ message: { content: '{"ok":true}' }, finish_reason: 'stop' }] })
+    }))
+    await completeJSON({ messages: [{ role: 'user', content: 'Q' }], provider: OPENROUTER_FREE_ROUTE })
+    expect(body.provider).toEqual({ data_collection: 'deny', zdr: true })
+  })
+
+  it('sends deny/zdr provider preferences on an OpenRouter streaming request', async () => {
+    process.env.OPENROUTER_API_KEY = 'unit-test-openrouter'
+    let body
+    vi.stubGlobal('fetch', vi.fn(async (_url, options) => {
+      body = JSON.parse(options.body)
+      return streamingAnswer(body.model)
+    }))
+    const tokens = []
+    await streamText({
+      messages: [{ role: 'user', content: 'Q' }], provider: OPENROUTER_FREE_ROUTE, onToken: token => tokens.push(token),
+    })
+    expect(tokens.length).toBeGreaterThan(0)
+    expect(body.provider).toEqual({ data_collection: 'deny', zdr: true })
+  })
+
+  it('never adds gateway preferences to a direct-provider request', async () => {
+    process.env.OPENAI_API_KEY = 'unit-test-openai'
+    let body
+    vi.stubGlobal('fetch', vi.fn(async (_url, options) => {
+      body = JSON.parse(options.body)
+      return Response.json({ choices: [{ message: { content: '{"ok":true}' }, finish_reason: 'stop' }] })
+    }))
+    await completeJSON({ messages: [{ role: 'user', content: 'Q' }], provider: 'openai' })
+    // OpenAI rejects unknown top-level parameters; sending `provider` here would
+    // break every direct request rather than protect it.
+    expect('provider' in body).toBe(false)
+  })
+})
+
 describe('managed text routing', () => {
   it.each([429, 503])('switches from a managed primary after HTTP %i without SDK retries', async status => {
     process.env.GROQ_API_KEY = 'unit-test-groq'
