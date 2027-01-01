@@ -18,7 +18,7 @@ Re-verify before each submission — marketplace rules change.
 | Platform | Artifact type | Install command (target) | Prereqs | Status | Verified URL | Blockers / next step |
 |---|---|---|---|---|---|---|
 | **skills.sh** (P0) | GitHub repo + `skills.sh.json` | `npx skills add vsv2014/MockMate --skill mockmate-design-rehearsal` | `skills/` on default branch; CLI telemetry (anonymous install counts) drives listing | prepared | https://skills.sh (repo page appears after first tracked installs) | `skills/` is merged on `main`; listing + leaderboard activate automatically on first tracked CLI installs — no submission form |
-| **ANG Skills** (P0) | GitHub repo index / publisher metadata (ingestion is controlled by ANG) | `npx skills add https://github.com/vsv2014/MockMate --skill mockmate-design-rehearsal -a claude-code` | `skills/` on default branch; ANG must ingest/refresh the entry and publisher metadata | blocked-external (repo artifacts ready; listing refresh requires authorization) | https://angskills.com/k/mockmate-vsv2014 | Observed 2027-01-01: "No ready command", no displayed power score, and a narrow Design Round Rehearsal description. PR #218 is merged on main as commit `c31beb4`; the registry and discovery index are present there. Deployment/live index verification and ANG consumption/refresh remain external and are not automatic. See "ANG listing refresh" below (external communication — requires authorization) |
+| **ANG Skills** (P0) | GitHub repo index / publisher metadata (ingestion is controlled by ANG) | `npx skills add https://github.com/vsv2014/MockMate --skill mockmate-design-rehearsal -a claude-code` | `skills/` on default branch; ANG must ingest/refresh the entry and publisher metadata | blocked-external (repo artifacts ready; listing refresh requires authorization) | https://angskills.com/k/mockmate-vsv2014 | Observed 2027-01-01: "No ready command", no displayed power score, and a narrow Design Round Rehearsal description. PR #218 is merged on main as commit `c31beb4`; the registry and discovery index are present there. The live discovery index was retrieved successfully on 2027-01-01 and returned nine entries; ZIP byte/digest verification remains incomplete because sandbox downloads failed. ANG consumption/refresh remains external and is not automatic. See "ANG listing refresh" below (external communication — requires authorization) |
 | **Agensi** (P0) | ZIP upload via Creator Dashboard | Agensi connector / MCP (marketplace-served) | Creator account + Creator Mode; zip with SKILL.md; passes 8-point security scan | prepared | not submitted | Submission requires authorization; copy ready in `marketing/agensi-submission.md`; free listing first (no payout setup needed) |
 | **Claude Code** (P0) | skills CLI → `.claude/skills/`; plugin marketplace manifests | `npx skills add vsv2014/MockMate --skill mockmate-design-rehearsal -a claude-code` or `claude plugin marketplace add vsv2014/MockMate` | manifests at `.claude-plugin/` (prepared) | prepared | n/a (not submitted to official Claude marketplace) | CLI route verified locally; `skills/` is on `main`. Official Claude plugin marketplace listing not attempted |
 | **ChatGPT / Codex** (P0) | skills CLI → `.agents/skills/`, `~/.codex/skills/` | `npx skills add vsv2014/MockMate --skill mockmate-design-rehearsal -a codex` | `skills/` on `main` | prepared | n/a | Verify live discovery on a real Codex install |
@@ -77,8 +77,10 @@ present on main:
   for all nine skills and the documented agent IDs.
 - `public/.well-known/agent-skills/index.json`: Agent Skills Discovery draft
   v0.2.0 index, with complete deterministic ZIP artifacts and SHA-256 digests.
-  The production URL must be deployed and live-verified; it has not been
-  live-verified in this branch.
+  The production index URL was retrieved successfully on 2027-01-01 and
+  returned all nine entries. ZIP byte/digest verification is still incomplete
+  because the sandbox could not download the archives; ANG consumption/refresh
+  remains external.
 - `npm run skills:discovery:check`: keeps those artifacts synchronized with the
   canonical `skills/*/SKILL.md` files in CI.
 
@@ -89,6 +91,10 @@ files automatically changes the listing. ANG's power score is described by its
 benchmark page as an estimate from entry data; no agent is run, so a repository
 change cannot guarantee a score, ranking, or recognition. No ANG submission or
 refresh has been performed by this change.
+
+A prepared, unsubmitted request is available at
+[marketing/ang-reindex-request.md](../marketing/ang-reindex-request.md). It is a
+local draft only and does not authorize or perform external communication.
 
 ## License and commercial notes
 
