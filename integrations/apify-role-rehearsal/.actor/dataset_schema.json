@@ -1,0 +1,104 @@
+{
+  "actorSpecification": 1,
+  "fields": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "contractVersion",
+      "purpose",
+      "source",
+      "role",
+      "scenarioId",
+      "scenarioVersion",
+      "rubricVersion",
+      "title",
+      "difficulty",
+      "prompt",
+      "nextStep",
+      "requirements"
+    ],
+    "properties": {
+      "contractVersion": {
+        "type": "string",
+        "description": "Practice-starter contract version."
+      },
+      "purpose": {
+        "type": "string",
+        "description": "Practice-only; never a hiring assessment."
+      },
+      "source": {
+        "type": "string",
+        "description": "Public scenario bank provenance."
+      },
+      "role": {
+        "type": "string",
+        "description": "Approved public role title."
+      },
+      "scenarioId": {
+        "type": "string",
+        "description": "Canonical scenario identifier."
+      },
+      "scenarioVersion": {
+        "type": "string",
+        "description": "Canonical scenario revision."
+      },
+      "rubricVersion": {
+        "type": "string",
+        "description": "Rubric version identifier, not assessor notes."
+      },
+      "title": {
+        "type": "string",
+        "description": "Candidate-facing scenario name."
+      },
+      "difficulty": {
+        "type": "string",
+        "description": "Scenario difficulty."
+      },
+      "prompt": {
+        "type": "string",
+        "description": "Candidate-facing practice prompt."
+      },
+      "nextStep": {
+        "type": "string",
+        "description": "Suggested next practice action."
+      },
+      "requirements": {
+        "type": "array",
+        "description": "Public candidate-facing requirements.",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "text"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  },
+  "views": {
+    "overview": {
+      "title": "Practice starter",
+      "transformation": {
+        "fields": [
+          "role",
+          "title",
+          "difficulty",
+          "prompt",
+          "nextStep"
+        ]
+      },
+      "display": {
+        "component": "table"
+      }
+    }
+  }
+}

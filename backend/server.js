@@ -19,6 +19,7 @@ import { assertHostedConfig, envFlag, isPublicBind, parseCorsOrigins } from './s
 import { publicCapabilityStatus, reasoningPolicy } from './src/arch.js'
 import { makeManagedSttGateway } from './src/managedSttGateway.js'
 import { createHealthRouter } from './src/health.js'
+import { registerSproutsJobsRoutes } from './src/routes/sproutsJobs.js'
 
 const MM_DATA_DIR = process.env.MOCKMATE_DATA_DIR
   || (process.platform === 'darwin' ? path.join(os.homedir(), 'Library', 'Application Support', 'mockmate')
@@ -141,6 +142,7 @@ app.use('/billing', billingRoutes)
 // (503) until COMPOSIO_API_KEY + COMPOSIO_GOOGLEDRIVE_AUTH_CONFIG_ID are set.
 app.use('/connectors/composio', rateLimit({ windowMs: 60_000, limit: 30, standardHeaders: true, legacyHeaders: false,
   message: { error: 'Too many connector requests. Please slow down for a moment.' } }), composioRoutes)
+if (hostedConfig?.hosted) registerSproutsJobsRoutes(app, { requireAuth })
 
 registerApiRoutes(app, {
   auth: [requireAuth, checkCap, enforceManagedModelPolicy],

@@ -4,6 +4,7 @@ import { T } from '../auth/tokens'
 import { extractPdfText, MAX_LOCAL_PDF_BYTES } from '../pdf'
 import { copyText } from './clipboard'
 import { activeAccountScope } from './accountScope'
+import { commitResumePatch } from './resumeImport'
 import { MAX_RESUME_JSON_BYTES, parseReactiveResumeJSON } from '../../shared/reactiveResumeImport.js'
 
 // Shared visual language for Jobs + Resume Studio (secondary product surfaces).
@@ -129,9 +130,12 @@ export function ResumeMaterials({ resume, onPatch }) {
   }
   function acceptJSON() {
     if (!jsonPreview || activeAccountScope() !== scope) return
-    if (onPatch({ resume: jsonPreview.text }) !== false) {
+    const result = commitResumePatch(scope, { resume: jsonPreview.text }, onPatch)
+    if (result.ok) {
       setJsonPreview(null); setJsonError(''); setPdfMsg('Résumé imported into your shared profile.')
-    } else setJsonError('Could not save the résumé. Your existing profile was kept.')
+    } else setJsonError(result.reason === 'account_changed'
+      ? 'Account changed during import. Review the résumé again in the active account.'
+      : 'Could not save the résumé. Your existing profile was kept.')
   }
   const pdfError = /No text|Could not|too large/i.test(pdfMsg)
   return (
@@ -142,7 +146,12 @@ export function ResumeMaterials({ resume, onPatch }) {
         style={{ ...S.input, resize: 'vertical', marginBottom: 8 }}
         value={resume || ''}
         placeholder="Paste your resume text…"
-        onChange={e => onPatch({ resume: e.target.value })}
+        onChange={e => {
+          const result = commitResumePatch(scope, { resume: e.target.value }, onPatch)
+          if (!result.ok) setJsonError(result.reason === 'account_changed'
+            ? 'Account changed. Reopen Resume Materials before editing.'
+            : 'Could not save the résumé edit. Your existing profile was kept.')
+        }}
       />
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
         <button type="button" onClick={() => fileRef.current?.click()} disabled={pdfBusy || jsonBusy || !!jsonPreview}
@@ -157,6 +166,10 @@ export function ResumeMaterials({ resume, onPatch }) {
           onChange={async e => {
             const file = e.target.files?.[0]; e.target.value = ''
             if (!file) return
+            if (activeAccountScope() !== scope) {
+              setPdfMsg('Account changed. Choose the PDF again in the active account.')
+              return
+            }
             if (Number(file.size || 0) > MAX_LOCAL_PDF_BYTES) {
               setPdfMsg(`PDF is too large. Choose a file under ${Math.round(MAX_LOCAL_PDF_BYTES / 1024 / 1024)} MB.`)
               return
@@ -164,9 +177,16 @@ export function ResumeMaterials({ resume, onPatch }) {
             setPdfBusy(true); setPdfMsg('Reading PDF…')
             try {
               const text = await extractPdfText(file, { maxBytes: MAX_LOCAL_PDF_BYTES })
-              if (activeAccountScope() !== scope) return
+              if (activeAccountScope() !== scope) {
+                setPdfMsg('Account changed during PDF reading. Choose the PDF again in the active account.')
+                return
+              }
               if (text && text.length > 20) {
-                setPdfMsg(onPatch({ resume: text }) === false ? 'Could not save the résumé — paste instead' : `Loaded ${text.length.toLocaleString()} characters`)
+                const result = commitResumePatch(scope, { resume: text }, onPatch)
+                setPdfMsg(result.ok ? `Loaded ${text.length.toLocaleString()} characters`
+                  : result.reason === 'account_changed'
+                    ? 'Account changed during import. Your profile was not edited.'
+                    : 'Could not save the résumé — paste instead')
               } else setPdfMsg('No text found (scanned image?) — paste instead')
             } catch { setPdfMsg('Could not read that PDF — paste the text instead') }
             finally { setPdfBusy(false) }

@@ -45,3 +45,62 @@ test('does not interpret executable markup or follow embedded URLs', () => {
   const {text}=parseReactiveResumeJSON(JSON.stringify(data));
   assert.match(text,/Hello world/); assert.doesNotMatch(text,/secret|onerror/);
 });
+test('excludes hidden candidate basics while preserving visible sections', () => {
+  const data=fixture();
+  data.basics.hidden=true;
+  const {text}=parseReactiveResumeJSON(JSON.stringify(data));
+  assert.doesNotMatch(text,/Fictional Candidate|Backend Engineer/);
+  assert.match(text,/Example Co/);
+
+  const onlyHidden={
+    basics:{name:'Hidden Candidate',hidden:true},
+    sections:{experience:{items:[{company:'Hidden Employer',hidden:true}]}},
+  };
+  assert.throws(()=>parseReactiveResumeJSON(JSON.stringify(onlyHidden)),/No usable visible career content/);
+});
+
+test('imports current typed career sections, including title-only certificates and publications, and legacy custom career entries', () => {
+  const data = {
+    basics: {},
+    sections: {
+      certifications: { items: [{ title: 'Current training credential' }] },
+      publications: { items: [{ title: 'Current publication title' }] },
+      custom: {
+        references: { name: 'References', items: [{ name: 'Private legacy reference' }] },
+        unrelated: { name: 'Unknown', items: [{ name: 'Private legacy unknown' }] },
+        letters: { name: 'Cover Letters', items: [{ name: 'Private legacy letter' }] },
+        learning: { name: 'Training', visible: true, items: [
+          { name: 'Legacy custom course', description: 'Completed coursework', date: '2024', visible: true },
+          { name: 'Hidden legacy entry', visible: false },
+        ] },
+      },
+    },
+    customSections: [
+      { type: 'summary', title: 'Specialization', items: [{ content: '<p>Supported data pipelines.</p>' }] },
+      { type: 'experience', title: 'Additional experience', items: [{ company: 'Example Lab', position: 'Engineer' }] },
+      { type: 'skills', title: 'Languages and tools', items: [{ name: 'TypeScript', level: 4 }] },
+      { type: 'summary', hidden: true, items: [{ content: 'Hidden modern summary' }] },
+      { type: 'summary', items: [{ content: 'Hidden modern item', hidden: true }] },
+      { type: 'references', items: [{ name: 'Private reference', phone: 'private' }] },
+      { type: 'cover-letter', items: [{ content: 'Private letter' }] },
+      { type: 'unknown', items: [{ content: 'Unrecognized payload' }] },
+    ],
+  };
+  const { text } = parseReactiveResumeJSON(JSON.stringify(data));
+  for (const item of ['Current training credential', 'Current publication title', 'Training', 'Legacy custom course', 'Specialization',
+    'Supported data pipelines.', 'Additional experience', 'Example Lab', 'TypeScript', 'Level 4/5']) assert.ok(text.includes(item), item);
+  for (const item of ['Hidden legacy entry', 'Hidden modern summary', 'Hidden modern item', 'Private reference', 'Private letter', 'Unrecognized payload', 'Private legacy reference','Private legacy unknown','Private legacy letter']) {
+    assert.ok(!text.includes(item), item);
+  }
+});
+
+test('allows a recognized custom-only career export but rejects a contact-only or malformed custom export', () => {
+  const custom = { basics: {}, sections: {}, customSections: [
+    { type: 'summary', items: [{ content: 'A synthetic summary of career experience.' }] },
+  ] };
+  assert.match(parseReactiveResumeJSON(JSON.stringify(custom)).text, /synthetic summary/);
+  assert.throws(() => parseReactiveResumeJSON(JSON.stringify({
+    basics: {}, sections: {}, customSections: [{ type: 'references', items: [{ name: 'Contact only' }] }],
+  })));
+  assert.throws(() => parseReactiveResumeJSON(JSON.stringify({ basics: {}, sections: {}, customSections: 'unexpected' })));
+});

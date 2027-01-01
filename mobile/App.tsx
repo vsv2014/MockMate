@@ -388,7 +388,7 @@ function PrepareScreen({ account, onAccount, onCreated }: { account: Account | n
       </Pressable>)}</View>
       <Pressable accessibilityRole="button" disabled={busy} onPress={saveDefault}><Text style={styles.saveDefault}>{savedDefault ? '✓ Saved as your default' : 'Save as my default'}</Text></Pressable>
     </View>
-    <DocumentSetup selectedIds={selectedDocumentIds} onSelectedIds={setSelectedDocumentIds} onError={setError} />
+    <DocumentSetup selectedIds={selectedDocumentIds} onSelectedIds={setSelectedDocumentIds} onError={setError} accountId={account?.user.id || ''} />
     <Pressable style={styles.advancedHeader} onPress={() => setAdvanced(v => !v)}><Text style={styles.cardTitle}>Advanced setup</Text><Text style={styles.muted}>{advanced ? '⌃' : '⌄'}</Text></Pressable>
     {advanced && <View style={styles.card}>
       <SettingRow title="Scenario" value={mode === 'coding' ? 'Coding interview' : mode === 'live' ? 'Live interview' : mode === 'solo' ? 'Solo practice' : 'General mock'} />
