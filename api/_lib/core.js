@@ -730,6 +730,20 @@ export function completionBudget(prov, maxTokens, thinkingTokenFloor = 0) {
     : { max_tokens: maxTokens }
 }
 
+// OpenRouter data policy (PRIV-FREE): every request routed through
+// openrouter.ai pins provider.data_collection='deny' + zdr so a
+// data-retaining (potentially training) endpoint is never eligible for
+// candidate content. Attached per attempt at dispatch time below, so
+// fallback cannot drop it; when no endpoint qualifies OpenRouter errors
+// and the existing failover surfaces that error (fail closed) — the
+// filter is never silently relaxed, and the free route's queue contains
+// only the free route, so a free request can never upgrade to paid.
+export function openRouterDataPolicy(baseURL) {
+  return /openrouter\.ai/i.test(String(baseURL || ''))
+    ? { provider: { data_collection: 'deny', zdr: true } }
+    : {}
+}
+
 // The API endpoint a provider id talks to — used to make failover jump to a DIFFERENT
 // service. Same-endpoint siblings (e.g. GPT-6 Sol and Luna both hit api.openai.com)
 // share an outage, so there's no point trying one right after the other fails.
@@ -1200,6 +1214,12 @@ function enqueueActiveModelRecovery(queue, currentIndex, provId, previousModel, 
 
 function createTextCompletion(llm, params, options, observation) {
   options?.signal?.throwIfAborted()
+  // PRIV-FREE: pin the OpenRouter data policy on every attempt (BYOK and
+  // managed alike — this is the single dispatch both modes share).
+  if (!params.provider && (openRouterDataPolicy(llm?.baseURL).provider
+    || baseOf(observation?.provider || '') === 'openrouter')) {
+    params = { ...params, provider: { data_collection: 'deny', zdr: true } }
+  }
   const policy = currentRequestTrace()?.managedText
   if (policy) {
     if (policy.remaining <= 0) {
@@ -1480,6 +1500,7 @@ export async function visionComplete({
     const llm = clientFor(prov)
     const params = {
       model: prov.model, ...completionBudget(prov, maxTokens),
+      ...openRouterDataPolicy(prov.baseURL),
       messages: [{ role: 'user', content: [
         { type: 'image_url', image_url: { url: dataUrl, detail } },
         { type: 'text', text: prompt },
@@ -1588,6 +1609,7 @@ export async function completeTextQuick({ prompt, maxTokens = 1200, signal, requ
       const llm = clientFor(prov)
       const resp = await llm.chat.completions.create({
         model: prov.model, ...completionBudget(prov, maxTokens),
+        ...openRouterDataPolicy(prov.baseURL),
         messages: [{ role: 'user', content: prompt }],
       }, { ...(signal ? { signal } : {}), timeout: 15000, maxRetries: 0 })
       signal?.throwIfAborted()
@@ -1738,6 +1760,7 @@ export async function streamText({ messages, maxTokens = 700, provider, primaryO
     try { onProviderEvent?.({ type: 'started', attemptId, attemptIndex, provider: provId, model }) } catch {}
     try {
       const params = { model, ...completionBudget(prov, maxTokens, thinkingTokenFloor), messages, stream: true }
+      Object.assign(params, openRouterDataPolicy(prov.baseURL)) // PRIV-FREE: deny data-retaining endpoints on every attempt
       const claudeThinking = claudeThinkingFor(prov)
       if (claudeThinking) params.thinking = claudeThinking
       if (supportsStreamUsage(prov)) params.stream_options = { include_usage: true }
@@ -1976,7 +1999,7 @@ export async function embed(input, { signal } = {}) {
     const provider = /googleapis/i.test(prov.baseURL) ? 'gemini' : 'openai'
     providerDiagnostic('embedding_started', { attemptId, provider, model: prov.model, inputCount: list.length })
     try {
-      const r = await llm.embeddings.create({ model: prov.model, input: list.map(t => String(t).slice(0, 8000)) }, { signal })
+      const r = await llm.embeddings.create({ model: prov.model, ...openRouterDataPolicy(prov.baseURL), input: list.map(t => String(t).slice(0, 8000)) }, { signal })
       const vectors = r.data.map(d => d.embedding)
       Object.defineProperties(vectors, {
         provider: { value: provider, enumerable: false },

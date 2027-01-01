@@ -91,6 +91,12 @@ Consequences for operations:
 - [x] Content-free diagnostics; loopback local API with Origin + Host guards.
 - [x] Proactive quota headers route around exhaustion before predictable 429s;
       headroom surfaces in Settings routing and the Live budget gauge.
+- [x] OpenRouter requests (free route and pinned models, BYOK and managed
+      alike) pin `provider.data_collection='deny'` + `zdr` per request, so
+      data-retaining endpoints are never eligible for candidate content; when
+      no endpoint qualifies the request fails closed rather than relaxing
+      (`openRouterDataPolicy` in `api/_lib/core.js`, pinned by
+      `api/_lib/openRouterPolicy.test.js`).
 - [ ] Before any public managed launch: provider-side spend limits/alerts on
       every managed key, abuse/rate policy per account, and a retention/ZDR
       statement covering gateway + caches + providers (see evidence above).
