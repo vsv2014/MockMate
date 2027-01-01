@@ -42,6 +42,30 @@ Omit `-a` to use the CLI's detected default. List every skill name with
 -p        # project-only install
 ```
 
+### Ready commands for skill directories
+
+Directories such as ANG Skills generate per-agent commands from the publisher's
+registry data. The canonical [registry manifest](registry.json) publishes the
+exact ready command for every skill and agent, generated from `SKILL.md`
+frontmatter (`npm run skills:discovery:check` keeps it fresh):
+
+```bash
+npx skills add https://github.com/vsv2014/MockMate --skill mockmate-design-rehearsal -a claude-code
+npx skills add https://github.com/vsv2014/MockMate --skill mockmate-design-rehearsal -a codex
+npx skills add https://github.com/vsv2014/MockMate --skill mockmate-design-rehearsal -a cursor
+```
+
+Substitute any of the nine skill names from the table above. The generator also
+produces an
+[Agent Skills Discovery draft v0.2.0 index](../public/.well-known/agent-skills/index.json)
+for `/.well-known/agent-skills/index.json`; after deployment it is served at
+`https://mock-mate-theta-nine.vercel.app/.well-known/agent-skills/index.json`.
+Its archive entries have SHA-256 digests of the complete skill packages (see
+[distribution registry](../docs/DISTRIBUTION_REGISTRY.md) for the external ANG
+listing refresh step). The publisher registry and discovery index are artifacts
+for directories to consume or refresh — committing them does not itself update
+ANG Skills or skills.sh.
+
 ### All nine skills at once
 
 ```bash
@@ -50,10 +74,14 @@ npx skills add vsv2014/MockMate
 
 ### Status note (GitHub route)
 
-The GitHub-sourced command is verified for CLI syntax, repository cloning,
-and skill discovery. It succeeds end-to-end once `skills/` is on the
-repository's default branch (track PR #194). Until then, install from a
-local checkout:
+`skills/` is on the default branch (`main`); the GitHub-sourced commands above
+are verified for CLI syntax, repository cloning, skill discovery, and an
+isolated starter-skill install/remove. The repository also contains an opt-in,
+development-only workflow at
+`.agents/skills/mockmate-gstack`; repo-wide CLI discovery can report it as a
+10th skill, but it is not part of the nine public interview skills or the
+publisher registry/discovery artifacts. Install from a local checkout for
+offline use:
 
 ```bash
 npx skills add /path/to/MockMate/skills/mockmate-design-rehearsal
@@ -94,7 +122,7 @@ Copy the skill directory into your agent's skills location —
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `[SKILLS_NO_VALID_SKILLS]` on `vsv2014/MockMate` | `skills/` not yet on the default branch | Use the local-checkout command above, or wait for PR #194 to merge |
+| `[SKILLS_NO_VALID_SKILLS]` on `vsv2014/MockMate` | Clone/discovery did not find a valid `SKILL.md` (cache/network failure or invalid frontmatter) | Retry with the full URL form (`npx skills add https://github.com/vsv2014/MockMate --list`), run `npm run skill:validate`, or use the local-checkout command above |
 | Zip source rejected by the CLI | The CLI installs from directories/GitHub/skills.sh URLs, not zips | Extract the release zip and add the directory, or use the GitHub route |
 | Skill installs but never activates | Agent does not read that skills location | Pass `-a <agent>` explicitly; check the compatibility matrix in docs/SKILLS_ECOSYSTEM.md |
 | `npx skills` asks to select an agent | No detected agent config | Add `-a claude-code` (or your agent) |
@@ -144,6 +172,11 @@ content; `npm run verify:public-boundary` enforces repository-level rules.
 
 **Verified manually (dated 2026-12-18):** install → list → remove with
 `--audit` on Claude Code, Codex, and Cursor from local checkouts.
+
+**Verified manually (dated 2027-01-01):** full GitHub URL discovery and an
+isolated starter-skill install/remove with telemetry disabled. The remote
+security audit was skipped because GitHub rate-limited confirmation; the local
+`--audit` result above is the passing audit evidence.
 
 **Not verified (stated honestly):**
 

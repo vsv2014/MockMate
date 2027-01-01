@@ -9,6 +9,8 @@ on:
     paths:
       - 'skills/**'
       - 'scripts/skill-package*'
+      - 'scripts/generate-skill-discovery*'
+      - 'public/.well-known/**'
       - 'skills.sh.json'
       - '.claude-plugin/**'
       - '.cursor-plugin/**'
@@ -36,8 +38,10 @@ jobs:
         run: npm run skill:validate
       - name: Website skills metadata is fresh (generated from frontmatter)
         run: node scripts/generate-skills-data.mjs --check
+      - name: Discovery index and publisher registry are fresh
+        run: npm run skills:discovery:check
       - name: Packaging pipeline unit tests (incl. network-pattern scan)
-        run: npx vitest run scripts/skill-package.test.js
+        run: npx vitest run scripts/skill-package.test.js scripts/generate-skill-discovery.test.js
       - name: Public boundary
         run: npm run verify:public-boundary
       - name: Package all skills and verify determinism
