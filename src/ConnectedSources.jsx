@@ -12,7 +12,7 @@ import {
 import {
   loadProfessionalState, updateProfessionalProfile, addEvidenceQuote,
   removeEvidence, removeEvidenceForImport, addProfessionalClaim,
-  removeProfessionalClaim, linkEvidenceToClaim, recordProfessionalOutcome, recordApprovedInterviewOutcome, removeProfessionalOutcome, linkOutcomeToClaim, unlinkOutcomeFromClaim, buildProfessionalGraph, buildProfessionalReviewQueue, evaluateProfessionalEvidence,
+  removeProfessionalClaim, linkEvidenceToClaim, recordProfessionalOutcome, canApproveSavedInterviewOutcome, recordApprovedInterviewOutcome, removeProfessionalOutcome, linkOutcomeToClaim, unlinkOutcomeFromClaim, buildProfessionalGraph, buildProfessionalReviewQueue, evaluateProfessionalEvidence,
 } from './lib/archProfessional'
 
 const panel = {
@@ -116,8 +116,10 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
   useEffect(() => {
     let current = true
     const scope = activeAccountScope()
+    setHistoryOutcomeId('')
+    setHistorySessions([])
     loadSessionsAsync().then(result => {
-      if (current && activeAccountScope() === scope) setHistorySessions((result.sessions || []).filter(row => row?.id))
+      if (current && activeAccountScope() === scope) setHistorySessions((result.sessions || []).filter(row => canApproveSavedInterviewOutcome(row, { summary: true })))
     }).catch(() => { if (current) setHistorySessions([]) })
     return () => { current = false }
   }, [auth?.user?.id, auth?.guest])
@@ -909,7 +911,7 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
         </div>}
         <div style={{ marginTop: 17 }}>
           <h4 style={{ fontSize: 15, margin: '0 0 7px' }}>Link a saved MockMate interview</h4>
-          <p style={small}>Only after your approval. Stores the existing session's label, summary and recorded score (or “Unscored”) with a link to its local history ID. No transcript or AI hint is copied into the evidence graph.</p>
+          <p style={small}>Only completed sessions, after your approval. Stores the session's label, summary and recorded score (or “Unscored”) with a link to its local history ID. No transcript or AI hint is copied. Import again to approve a changed evaluation; removing the History session does not remove this separate copy. Use Remove below to erase it.</p>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', margin: '9px 0' }}>
             <select aria-label="Saved interview outcome" style={{ ...input, width: 'auto', flex: '1 1 230px' }}
               value={historyOutcomeId} onChange={e => setHistoryOutcomeId(e.target.value)}>
@@ -918,15 +920,15 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
                 {session.label || session.role || 'Interview'} · {session.score == null ? 'unscored' : session.score + '/100'}
               </option>)}
             </select>
-            <button type="button" style={action} disabled={!historyOutcomeId} onClick={async () => {
+            <button type="button" style={action} disabled={!historySessions.some(session => session.id === historyOutcomeId)} onClick={async () => {
               try {
                 const result = await recordApprovedInterviewOutcome(historyOutcomeId)
                 refresh()
-                setMessage(result.existing ? 'This interview is already linked.' : 'Saved interview outcome linked to ARCH with its local provenance.')
+                setMessage(result.refreshed ? 'Approved changes saved to the existing ARCH outcome.' : result.existing ? 'This interview is already linked.' : 'Saved interview outcome linked to ARCH with its local provenance.')
               } catch (error) { setMessage('⚠ ' + readableError(error)) }
-            }}>Import selected outcome</button>
+            }}>Import or refresh selected outcome</button>
           </div>
-          {!historySessions.length && <p style={small}>No locally saved interview history found for this account.</p>}
+          {!historySessions.length && <p style={small}>No eligible completed interviews found in local history for this account.</p>}
           <Field name="Record an interview, project or career outcome (self-reported)">
             <textarea style={{ ...input, minHeight: 64 }} value={outcomeDraft} onChange={e => setOutcomeDraft(e.target.value)} />
           </Field>

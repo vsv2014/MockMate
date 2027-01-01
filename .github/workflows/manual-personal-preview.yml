@@ -4,9 +4,14 @@ name: Build Isolated Windows Test Preview
 # Never publishes GitHub Releases or updater metadata. Stable release gates are separate.
 on:
   push:
-    branches: ['release/test-v1.7.1']
+    branches: ['release/test-v1.7.1', 'release/test-v1.7.1-no-recording']
   workflow_dispatch:
     inputs:
+      recording_disabled:
+        type: boolean
+        required: true
+        default: false
+        description: "TEST ONLY: exclude new local recording, MP4 export and the ffmpeg-static package"
       allow_known_advisories:
         type: boolean
         required: true
@@ -29,6 +34,8 @@ jobs:
   isolated-personal-preview:
     runs-on: windows-latest
     timeout-minutes: 165
+    env:
+      RECORDING_DISABLED: ${{ inputs.recording_disabled == true || github.ref == 'refs/heads/release/test-v1.7.1-no-recording' }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v6
@@ -99,6 +106,23 @@ jobs:
           npm run build
           npm run verify:vite-output
 
+      # Full-source tests above run with the original locked FFmpeg package.
+      # A separate opt-in artifact must exclude it from the dependency graph,
+      # installed modules, and final payload. No public workflow gate is changed.
+      - name: Configure and verify recording-disabled test profile
+        if: env.RECORDING_DISABLED == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm uninstall ffmpeg-static --package-lock-only --ignore-scripts --no-audit --no-fund
+          node scripts/recording-disabled-preview.mjs configure
+          npm ci
+          node scripts/recording-disabled-preview.mjs verify-installed
+          npm audit --omit=dev --audit-level=low
+          npm run verify:platform
+          npm run build
+          npm run verify:vite-output
+
       - name: Bootstrap Electron
         run: npx electron --version
 
@@ -112,7 +136,12 @@ jobs:
           set -euo pipefail
           npx electron-builder --win --publish never
       - name: Verify FFmpeg inside packaged Windows app
+        if: env.RECORDING_DISABLED != 'true'
         run: node scripts/verify-recording-ffmpeg.mjs release/win-unpacked/resources/app.asar.unpacked/node_modules/ffmpeg-static/ffmpeg.exe
+
+      - name: Verify excluded external FFmpeg and recording-disabled marker inside package
+        if: env.RECORDING_DISABLED == 'true'
+        run: node scripts/recording-disabled-preview.mjs verify-packaged
 
       - name: Packaged runtime smoke
         shell: pwsh
@@ -149,6 +178,12 @@ jobs:
           Copy-Item $installer[0].FullName staged/
           $hash = (Get-FileHash $installer[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash *$($installer[0].Name)" | Set-Content staged/SHA256SUMS.txt -Encoding utf8
+          $recordingNotice = if ($env:RECORDING_DISABLED -eq 'true') {
+            if ($pkg.recordingCaptureDisabled -ne $true) { throw 'Recording-disabled preview marker missing' }
+            'New local recording and MP4 export are disabled. External ffmpeg-static was excluded and verified absent. Existing recordings are kept under their previous retention policies and can be removed. This artifact is test-only, not authorized for publication.'
+          } else {
+            'Includes provisional ffmpeg-static; do not redistribute this test installer. Public distribution remains blocked pending documented Windows and license gates. The local recorder has no media-upload path. App-managed media, manifests and retention preferences are encrypted at rest with OS-wrapped account keys; physical storage acceptance is pending. Local consent assertions are not verified participant consent. Exported MP4 files are not removed when the app-managed source is deleted.'
+          }
           @"
           MOCKMATE ISOLATED MANUAL TEST PREVIEW — NOT A PUBLIC RELEASE
           Source ref: $env:SOURCE_REF
@@ -156,8 +191,7 @@ jobs:
           GitHub Actions run: $env:RUN_ID
           Security advisory override: $env:AUDIT_OVERRIDE
           This unsigned installer is BYOK/local-only, is NOT security certified, and never auto-updates.
-          It includes the provisional ffmpeg-static package; do not redistribute this test installer. Public distribution remains blocked pending documented Windows and license gates.
-          The local recorder has no media-upload path. App-managed media, manifests and retention preferences are encrypted at rest with OS-wrapped account keys. Physical storage acceptance is pending; local consent assertions are not verified participant consent. Exported MP4 files are not removed when the app-managed source is deleted.
+          $recordingNotice
           It has a separate app/shortcut/userData identity from stable MockMate. Do not test with sensitive accounts while advisories are unresolved.
           Windows physical Live/audio/share-preview and other release checks are NOT certified by GitHub Actions.
           MockMate sends no recording notification to participants; platform or OS indicators may vary. Do not record unless everyone has been told and agreed.
@@ -168,7 +202,7 @@ jobs:
       - name: Upload manual installer + SHA256 + notice (no GitHub Release)
         uses: actions/upload-artifact@v4
         with:
-          name: mockmate-isolated-windows-test-${{ github.run_number }}
+          name: mockmate-isolated-windows-test-${{ github.run_number }}${{ env.RECORDING_DISABLED == 'true' && '-no-recording' || '' }}
           path: staged/*
           if-no-files-found: error
           retention-days: 14

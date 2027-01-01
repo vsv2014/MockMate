@@ -36,7 +36,12 @@ const isProd = app.isPackaged
 // Personal Preview uses a distinct install identity and never contacts the
 // signed production update feed. Injected only into CI's packaged preview.
 let isUnsignedPersonalPreview = false
-try { isUnsignedPersonalPreview = isProd && require('../package.json').personalPreviewBuild === true } catch {}
+let recordingCaptureDisabled = false
+try {
+  const packagedConfig = require('../package.json')
+  isUnsignedPersonalPreview = isProd && packagedConfig.personalPreviewBuild === true
+  recordingCaptureDisabled = packagedConfig.recordingCaptureDisabled === true
+} catch {}
 const DEV_URL = 'http://localhost:5174'
 const PROD_URL = 'http://localhost:3002'
 
@@ -1246,7 +1251,7 @@ function initializeDesktopRecorder() {
     }, RETENTION_SWEEP_INTERVAL_MS)
     recordingRetentionTimer.unref?.()
   }
-  recordingFfmpegPath = resolveBundledFfmpegPath()
+  recordingFfmpegPath = recordingCaptureDisabled ? null : resolveBundledFfmpegPath()
   recordingMp4ExportSupported = process.platform === 'win32'
     && Boolean(recordingFfmpegPath && probeFfmpegEncoders(recordingFfmpegPath))
   recordingController = new RecordingController({
@@ -1254,6 +1259,7 @@ function initializeDesktopRecorder() {
     store,
     getMainWindow: () => mainWindow,
     mp4ExportSupported: recordingMp4ExportSupported,
+    captureDisabled: recordingCaptureDisabled,
     enumerateSources: async () => {
       if (process.platform !== 'win32') return []
       return desktopCapturer.getSources({

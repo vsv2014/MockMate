@@ -1970,6 +1970,7 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
   const btn = (bg, color) => ({ fontSize: 'var(--live-support)', padding: '4px 8px', minHeight: 34, background: bg, color, border: 'none', borderRadius: 5, cursor: 'pointer', fontFamily: T.font })
 
   // Clean status pill (left of header): one dot + one word + the timer. Nothing else.
+  const recordingCaptureEnabled = import.meta.env?.VITE_LOCAL_RECORDING_CAPTURE_DISABLED !== 'true'
   const isLinuxLive = typeof window !== 'undefined' && window.electronAPI?.platform === 'linux'
   const statusColor = switchingAudio ? overlayTheme.warn : audio.active ? overlayTheme.success : audio.reconnecting ? overlayTheme.warn : overlayTheme.text2
   const statusLabel = switchingAudio ? 'Switching…' : audio.active ? 'Listening' : audio.reconnecting ? 'Reconnecting' : 'Paused'
@@ -1995,7 +1996,7 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
           {liveSourceId === 'microphone' ? 'Mic' : 'System audio'}
         </button>
       )}
-      {inElectronLive && (
+      {inElectronLive && recordingCaptureEnabled && (
         <button type="button"
           onClick={() => {
             if (localRecordingActive) void localRecordingControlRef.current?.stop?.()
@@ -2069,12 +2070,12 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
 
   return (
     <>
-    <LocalRecordingControls
+    {recordingCaptureEnabled && <LocalRecordingControls
       runId={sessionIdRef.current}
       controlRef={localRecordingControlRef}
       onRecordingState={setLocalRecordingState}
       minimized={minimized}
-    />
+    />}
     <OverlayPanel panelSize={panelSize} stealth={stealth} minimized={minimized} recordingIndicator={localRecordingActive} onStealth={onStealth} actions={liveActions} options={liveOptions} confirmClose
       onMinimize={onMinimize} onResize={onResize} onDrag={onDrag}
       opacity={opacity} onOpacity={onOpacity}

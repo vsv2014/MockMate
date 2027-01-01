@@ -1,5 +1,5 @@
 import { StatusBar } from 'expo-status-bar'
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
@@ -124,15 +124,66 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: () => Promise<void> 
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [verificationEmail, setVerificationEmail] = useState('')
+  const [notice, setNotice] = useState('')
+  const attempt = useRef<object | null>(null)
+  useEffect(() => () => { attempt.current = null }, [])
 
   const submit = async () => {
-    setBusy(true); setError('')
+    // React state alone is not a synchronous lock: repeated taps can arrive
+    // before the next render. A leaving screen must not publish stale credentials.
+    if (attempt.current || verificationEmail) return
+    const owner = {}
+    attempt.current = owner
+    const canCommit = () => attempt.current === owner
+    setBusy(true); setError(''); setNotice('')
     try {
-      if (signup) await api.signup(name.trim(), email.trim(), password)
-      else await api.login(email.trim(), password)
-      await onAuthenticated()
-    } catch (e) { setError(e instanceof Error ? e.message : 'Could not continue.') }
-    finally { setBusy(false) }
+      if (signup) {
+        const result = await api.signup(name.trim(), email.trim(), password, { canCommit })
+        if (!canCommit()) return
+        if (result.verificationRequired) {
+          setVerificationEmail(email.trim())
+          setPassword('')
+          return
+        }
+      } else {
+        await api.login(email.trim(), password, { canCommit })
+      }
+      if (canCommit()) await onAuthenticated()
+    } catch (e) {
+      if (canCommit()) {
+        if (!signup && e instanceof ApiError && e.code === 'email_unverified') {
+          setVerificationEmail(email.trim())
+          setPassword('')
+        } else {
+          setError(e instanceof Error ? e.message : 'Could not continue.')
+        }
+      }
+    } finally {
+      if (canCommit()) {
+        attempt.current = null
+        setBusy(false)
+      }
+    }
+  }
+
+  const resend = async () => {
+    if (attempt.current || !verificationEmail) return
+    const owner = {}
+    attempt.current = owner
+    const canCommit = () => attempt.current === owner
+    setBusy(true); setError(''); setNotice('')
+    try {
+      await api.resendVerification(verificationEmail)
+      if (canCommit()) setNotice('If this address still needs verification, a new message will be sent. Check your inbox and spam folder.')
+    } catch (e) {
+      if (canCommit()) setError(e instanceof Error ? e.message : 'Could not request another email. Try again.')
+    } finally {
+      if (canCommit()) {
+        attempt.current = null
+        setBusy(false)
+      }
+    }
   }
 
   return <SafeAreaView style={styles.safe}>
@@ -142,12 +193,28 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: () => Promise<void> 
       <Text style={styles.brand}>MockMate</Text>
       <Text style={styles.tagline}>Prepare with evidence. Improve every round.</Text>
       {!apiConfigured() && <Banner text="Set EXPO_PUBLIC_API_BASE to your hosted HTTPS backend before signing in." />}
-      {signup && <Field label="Name" value={name} onChangeText={setName} placeholder="Your name" />}
-      <Field label="Email" value={email} onChangeText={setEmail} placeholder="you@example.com" keyboardType="email-address" autoCapitalize="none" />
-      <Field label="Password" value={password} onChangeText={setPassword} placeholder="At least 8 characters" secureTextEntry />
-      {!!error && <Text style={styles.error}>{error}</Text>}
-      <PrimaryButton label={signup ? 'Create account' : 'Sign in'} onPress={submit} busy={busy} disabled={!email || !password || (signup && !name)} />
-      <Pressable onPress={() => { setSignup(v => !v); setError('') }}><Text style={styles.authSwitch}>{signup ? 'Already have an account? Sign in' : 'New to MockMate? Create account'}</Text></Pressable>
+      {verificationEmail ? <>
+        <Text accessibilityRole="header" style={styles.cardTitle}>Check your email</Text>
+        <Text style={styles.muted}>Verify your account using the email link for {verificationEmail}, then return here to sign in. No session starts until verification succeeds.</Text>
+        {!!notice && <Banner text={notice} />}
+        {!!error && <Text style={styles.error}>{error}</Text>}
+        <PrimaryButton label="I’ve verified — sign in" disabled={busy} onPress={() => {
+          if (attempt.current) return
+          setEmail(verificationEmail); setVerificationEmail(''); setSignup(false)
+          setError(''); setNotice(''); setPassword('')
+        }} />
+        <PrimaryButton label="Resend verification email" variant="secondary" busy={busy} onPress={resend} />
+      </> : <>
+        {signup && <Field label="Name" value={name} onChangeText={setName} placeholder="Your name" editable={!busy} />}
+        <Field label="Email" value={email} onChangeText={setEmail} placeholder="you@example.com" keyboardType="email-address" autoCapitalize="none" editable={!busy} />
+        <Field label="Password" value={password} onChangeText={setPassword} placeholder="At least 8 characters" secureTextEntry editable={!busy} />
+        {!!error && <Text style={styles.error}>{error}</Text>}
+        <PrimaryButton label={signup ? 'Create account' : 'Sign in'} onPress={submit} busy={busy} disabled={!email.trim() || !password || (signup && !name.trim())} />
+        <Pressable accessibilityRole="button" disabled={busy} onPress={() => {
+          if (attempt.current) return
+          setSignup(v => !v); setError(''); setNotice('')
+        }}><Text style={styles.authSwitch}>{signup ? 'Already have an account? Sign in' : 'New to MockMate? Create account'}</Text></Pressable>
+      </>}
     </KeyboardAvoidingView>
   </SafeAreaView>
 }

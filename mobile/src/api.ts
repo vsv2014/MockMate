@@ -274,15 +274,15 @@ function normalizeCompanionState<T extends { snapshot: LiveCompanionSnapshot | n
 
 export const api = {
   hasToken: async () => Boolean(await SecureStore.getItemAsync(TOKEN_KEY)),
-  login: async (email: string, password: string) => {
-    const isCurrent = authenticationGeneration.start()
+  login: async (email: string, password: string, { canCommit }: { canCommit?: () => boolean } = {}) => {
+    const isCurrent = authenticationGeneration.start(canCommit)
     const result = await request<{ token: string; user: User }>('/auth/login', {
       method: 'POST', body: JSON.stringify({ email, password }),
     })
     return saveAuth(result, isCurrent)
   },
-  signup: async (name: string, email: string, password: string): Promise<SignupResult> => {
-    const isCurrent = authenticationGeneration.start()
+  signup: async (name: string, email: string, password: string, { canCommit }: { canCommit?: () => boolean } = {}): Promise<SignupResult> => {
+    const isCurrent = authenticationGeneration.start(canCommit)
     const result = await request<{ token?: string; user: User; verificationRequired?: boolean }>('/auth/signup', {
       method: 'POST', body: JSON.stringify({ name, email, password }),
     })
@@ -293,6 +293,11 @@ export const api = {
     const user = await saveAuth({ token: result.token, user: result.user }, isCurrent)
     return { verificationRequired: false, user }
   },
+  // The hosted endpoint deliberately gives the same response for existing and
+  // unknown addresses. Show a conditional delivery notice, not proof of delivery.
+  resendVerification: (email: string) => request<{ ok: boolean }>('/auth/resend-verification', {
+    method: 'POST', body: JSON.stringify({ email }),
+  }),
   account: async () => {
     const credential = await readRequestCredential()
     const result = await request<Account>('/auth/me', { auth: true, credential })

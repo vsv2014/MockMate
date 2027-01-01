@@ -109,6 +109,7 @@
 
   <div class="au-overlay" id="au-overlay" role="dialog" aria-modal="true" aria-labelledby="au-title"><div class="au-card"><button class="au-close" id="au-close" type="button" aria-label="Close">×</button><div id="au-login"><h3 id="au-title" style="margin-bottom:18px">Sign in to MockMate</h3><input class="au-input" id="li-email" aria-label="Email" type="email" placeholder="Email" autocomplete="email" /><input class="au-input" id="li-pass" aria-label="Password" type="password" placeholder="Password" autocomplete="current-password" /><div class="au-error" id="li-error"></div><button class="au-btn" id="li-submit" type="button">Sign in</button><div class="au-switch">Don’t have an account? <button class="au-link" id="to-signup" type="button">Sign up</button></div></div><div id="au-signup" style="display:none"><h3 style="margin-bottom:18px">Create your account</h3><input class="au-input" id="su-name" aria-label="Full name" type="text" placeholder="Full name" autocomplete="name" /><input class="au-input" id="su-email" aria-label="Email" type="email" placeholder="Email" autocomplete="email" /><input class="au-input" id="su-pass" aria-label="Password" type="password" placeholder="Password (8+ characters)" autocomplete="new-password" /><div class="au-error" id="su-error"></div><button class="au-btn" id="su-submit" type="button">Create account</button><div class="au-switch">Already have an account? <button class="au-link" id="to-login" type="button">Sign in</button></div></div></div></div>
 
+  <script src="/assets/mockmate-web-auth-config.js"></script>
   <script src="auth-web.js"></script>
   <script>
     (function(){
@@ -116,10 +117,91 @@
       function syncTheme(){var d=document.documentElement.getAttribute('data-theme')==='dark';if(themeColor)themeColor.content=d?'#16130f':'#f4f0e9'}syncTheme();toggle.addEventListener('click',function(){var d=document.documentElement.getAttribute('data-theme')==='dark';if(d)document.documentElement.removeAttribute('data-theme');else document.documentElement.setAttribute('data-theme','dark');try{localStorage.setItem('mm-theme',d?'light':'dark')}catch(e){}syncTheme()});
       var reduce=window.matchMedia('(prefers-reduced-motion: reduce)').matches;if(reduce){document.querySelectorAll('.reveal').forEach(function(el){el.classList.add('in')})}else{var io=new IntersectionObserver(function(entries){entries.forEach(function(e){if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target)}})},{rootMargin:'0px 0px -8% 0px',threshold:.05});document.querySelectorAll('.reveal').forEach(function(el){io.observe(el)});document.querySelectorAll('.hero .reveal').forEach(function(el){requestAnimationFrame(function(){el.classList.add('in')})})}
       // Static release links remain consistent across operating systems. Only Windows has a public preview.
-      var $=function(id){return document.getElementById(id)},api=MMAuth.api,token=MMAuth.token,setToken=MMAuth.setToken,clearToken=MMAuth.clearToken,overlay=$('au-overlay');function show(view){$('au-login').style.display=view==='au-login'?'block':'none';$('au-signup').style.display=view==='au-signup'?'block':'none';overlay.style.display='flex'}function close(){overlay.style.display='none'}function clearErr(){$('li-error').textContent='';$('su-error').textContent='';$('su-error').style.color=''}function loggedOut(){$('nav-signin').style.display='';$('nav-user').style.display='none'}function loggedIn(me){var u=(me&&me.user)||{},plan=(me&&me.plan)||u.plan||'free';$('nav-signin').style.display='none';$('nav-user').style.display='';$('nav-avatar').textContent=MMAuth.initials(u.name,u.email);$('nav-name').textContent=(u.name||u.email||'').split(' ')[0];$('nav-plan').textContent=MMAuth.planLabel(plan)}MMAuth.setUnauthorizedHandler(loggedOut);$('nav-signin').addEventListener('click',function(){clearErr();show('au-login')});$('nav-user-btn').addEventListener('click',function(e){e.stopPropagation();$('nav-menu').style.display=$('nav-menu').style.display==='block'?'none':'block'});document.addEventListener('click',function(){$('nav-menu').style.display='none'});$('menu-account').addEventListener('click',function(){location.href='dashboard.html'});$('menu-signout').addEventListener('click',function(){clearToken();location.reload()});$('au-close').addEventListener('click',close);overlay.addEventListener('click',function(e){if(e.target===overlay)close()});document.addEventListener('keydown',function(e){if(e.key==='Escape')close()});$('to-signup').addEventListener('click',function(){clearErr();show('au-signup')});$('to-login').addEventListener('click',function(){clearErr();show('au-login')});
-      $('li-submit').addEventListener('click',async function(){clearErr();var email=$('li-email').value.trim(),password=$('li-pass').value;if(!email||!password){$('li-error').textContent='Enter your email and password';return}try{var r=await api('/auth/login',{method:'POST',body:{email:email,password:password}});setToken(r.token);close();loggedIn(await api('/auth/me',{auth:true}))}catch(e){$('li-error').textContent=e.network?'Can’t reach the server. Is it running?':'Incorrect email or password'}});
-      $('su-submit').addEventListener('click',async function(){clearErr();var name=$('su-name').value.trim(),email=$('su-email').value.trim(),password=$('su-pass').value;if(!name||!email||!password){$('su-error').textContent='Please fill in all fields';return}if(password.length<8){$('su-error').textContent='Password must be at least 8 characters';return}try{var r=await api('/auth/signup',{method:'POST',body:{name:name,email:email,password:password}});if(r&&r.verificationRequired){clearToken();$('su-error').style.color='var(--green)';$('su-error').textContent='Check your email to verify your account, then sign in.';return}if(!r||!r.token)throw new Error('Signup completed without a session token.');setToken(r.token);close();loggedIn(await api('/auth/me',{auth:true}))}catch(e){$('su-error').textContent=e.network?'Can’t reach the server. Is it running?':e.status===409?'Email already registered. Sign in instead.':(e.message||'Could not create account')}});
-      ['li-email','li-pass'].forEach(function(id){$(id).addEventListener('keydown',function(e){if(e.key==='Enter')$('li-submit').click()})});['su-name','su-email','su-pass'].forEach(function(id){$(id).addEventListener('keydown',function(e){if(e.key==='Enter')$('su-submit').click()})});(async function(){if(!token()){loggedOut();return}try{loggedIn(await api('/auth/me',{auth:true}))}catch(e){loggedOut()}})();
+      var $=function(id){return document.getElementById(id)},api=MMAuth.api,token=MMAuth.token,setToken=MMAuth.setToken,clearToken=MMAuth.clearToken,overlay=$('au-overlay');
+      var authRevision=0,busy=false;
+      function setBusy(value){
+        busy=value;
+        ['li-email','li-pass','li-submit','su-name','su-email','su-pass','su-submit'].forEach(function(id){$(id).disabled=busy||!MMAuth.available});
+        ['to-login','to-signup'].forEach(function(id){$(id).disabled=busy});
+      }
+      function show(view){
+        if(busy)return;
+        $('au-login').style.display=view==='au-login'?'block':'none';
+        $('au-signup').style.display=view==='au-signup'?'block':'none';
+        overlay.style.display='flex';
+        if(!MMAuth.available)$(view==='au-login'?'li-error':'su-error').textContent=MMAuth.unavailableMessage;
+      }
+      function close(){authRevision++;setBusy(false);overlay.style.display='none'}
+      function clearErr(){$('li-error').textContent='';$('su-error').textContent='';$('su-error').style.color=''}
+      function loggedOut(){$('nav-signin').style.display='';$('nav-user').style.display='none'}
+      function loggedIn(me){var u=me.user,plan=me.plan||u.plan||'free';$('nav-signin').style.display='none';$('nav-user').style.display='';$('nav-avatar').textContent=MMAuth.initials(u.name,u.email);$('nav-name').textContent=(u.name||u.email||'').split(' ')[0];$('nav-plan').textContent=MMAuth.planLabel(plan)}
+      async function completeAuth(response,revision){
+        if(revision!==authRevision)return;
+        var me=await MMAuth.verifySession(response&&response.token);
+        if(revision!==authRevision)return;
+        if(!setToken(response.token))throw new Error('This browser could not save your session. Check storage settings and try again.');
+        $('li-pass').value='';$('su-pass').value='';loggedIn(me);close();
+      }
+      MMAuth.setUnauthorizedHandler(loggedOut);
+      setBusy(false);
+      $('nav-signin').addEventListener('click',function(){clearErr();show('au-login')});
+      $('nav-user-btn').addEventListener('click',function(e){e.stopPropagation();$('nav-menu').style.display=$('nav-menu').style.display==='block'?'none':'block'});
+      document.addEventListener('click',function(){$('nav-menu').style.display='none'});
+      $('menu-account').addEventListener('click',function(){location.href='dashboard.html'});
+      $('menu-signout').addEventListener('click',function(){clearToken();location.reload()});
+      $('au-close').addEventListener('click',close);
+      overlay.addEventListener('click',function(e){if(e.target===overlay)close()});
+      document.addEventListener('keydown',function(e){if(e.key==='Escape')close()});
+      $('to-signup').addEventListener('click',function(){clearErr();show('au-signup')});
+      $('to-login').addEventListener('click',function(){clearErr();show('au-login')});
+      $('li-submit').addEventListener('click',async function(){
+        if(busy)return;clearErr();
+        if(!MMAuth.available){$('li-error').textContent=MMAuth.unavailableMessage;return}
+        var email=$('li-email').value.trim(),password=$('li-pass').value;
+        if(!email||!password){$('li-error').textContent='Enter your email and password';return}
+        var revision=++authRevision;setBusy(true);
+        try{
+          var response=await api('/auth/login',{method:'POST',body:{email:email,password:password}});
+          await completeAuth(response,revision);
+        }catch(e){
+          if(revision===authRevision)$('li-error').textContent=MMAuth.errorMessage(e,'Could not sign in.');
+        }finally{if(revision===authRevision)setBusy(false)}
+      });
+      $('su-submit').addEventListener('click',async function(){
+        if(busy)return;clearErr();
+        if(!MMAuth.available){$('su-error').textContent=MMAuth.unavailableMessage;return}
+        var name=$('su-name').value.trim(),email=$('su-email').value.trim(),password=$('su-pass').value;
+        if(!name||!email||!password){$('su-error').textContent='Please fill in all fields';return}
+        if(password.length<8){$('su-error').textContent='Password must be at least 8 characters';return}
+        var revision=++authRevision;setBusy(true);
+        try{
+          var response=await api('/auth/signup',{method:'POST',body:{name:name,email:email,password:password}});
+          if(revision!==authRevision)return;
+          if(response&&response.verificationRequired){
+            $('su-pass').value='';
+            $('su-error').style.color='var(--green)';
+            $('su-error').textContent='Check your email to verify your account, then sign in.';
+            if(response.emailDelivery&&!['email','console'].includes(response.emailDelivery)){
+              $('su-error').style.color='';
+              $('su-error').textContent='Account created, but the verification email could not be delivered. Contact the account service or use the app to request another email.';
+            }
+            return;
+          }
+          await completeAuth(response,revision);
+        }catch(e){
+          if(revision===authRevision)$('su-error').textContent=e.status===409?'Email already registered. Sign in instead.':MMAuth.errorMessage(e,'Could not create account.');
+        }finally{if(revision===authRevision)setBusy(false)}
+      });
+      ['li-email','li-pass'].forEach(function(id){$(id).addEventListener('keydown',function(e){if(e.key==='Enter')$('li-submit').click()})});
+      ['su-name','su-email','su-pass'].forEach(function(id){$(id).addEventListener('keydown',function(e){if(e.key==='Enter')$('su-submit').click()})});
+      (async function(){
+        if(!MMAuth.available||!token()){loggedOut();return}
+        var credential=token(),revision=authRevision;
+        try{
+          var me=await api('/auth/me',{auth:true});
+          if(revision===authRevision&&credential===token())loggedIn(me);
+        }catch(e){if(revision===authRevision&&credential===token())loggedOut()}
+      })();
     })();
   </script>
 </body>

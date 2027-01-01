@@ -172,6 +172,27 @@ For a signed desktop build with Hosted Managed AI, set the optional Actions vari
 
 Mobile beta/production uses HTTPS `EXPO_PUBLIC_API_BASE`.
 
+For the public static website, set **one** Vercel build environment variable
+`VITE_WEB_AUTH_API_BASE` or `MOCKMATE_WEB_AUTH_API_BASE` to the hosted Express
+HTTPS origin, for example `https://api.example.com` (not an API path, query,
+userinfo, or fragment). If both are set, their normalized origins must agree.
+The Vite build emits only that public origin in
+`assets/mockmate-web-auth-config.js`; never put secrets in either variable.
+Legacy explicit `window.MOCKMATE_API_BASE` or
+`<meta name="mockmate-api-base" content="https://api.example.com">`
+settings are also supported and validated. Loopback static pages continue to
+use their local account service at port 4000.
+
+The website's static Vercel domain is **not** an auth backend. Without an
+explicit valid hosted origin, web login/signup, email verification and password
+reset are unavailable and must not submit credentials to Vercel. Configure
+the backend's `CORS_ORIGIN` for the actual HTTPS website origin, configure
+verification/reset link URLs to the website's `verify.html`/`reset.html`,
+rebuild, check that the emitted asset contains only the intended origin, and
+exercise signup, verification, sign-in, dashboard, logout and reset with a
+disposable hosted account. Web session tokens are tab-local and origin-bound;
+users with old unbound tokens or a changed API origin must sign in again.
+
 ## Production evidence gate
 
 Do not call the hosted service production-proven until there is evidence for:
