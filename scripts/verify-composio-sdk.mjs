@@ -38,23 +38,30 @@ if (childMode) {
     readFile(new URL('../package-lock.json', import.meta.url), 'utf8').then(JSON.parse),
   ])
 
-  if (manifest.devDependencies?.['@composio/core'] !== SDK_VERSION) {
-    fail(`package.json must pin @composio/core exactly to ${SDK_VERSION}`)
+  // The SDK is a production dependency because the server-side Composio
+  // adapter (backend/src/composioDrive.js) imports it. The shared Composio
+  // API key itself stays server-side (backend env) — this check never needs
+  // one and the Electron child below runs with an empty key.
+  if (manifest.dependencies?.['@composio/core'] !== SDK_VERSION) {
+    fail(`package.json must pin @composio/core exactly to ${SDK_VERSION} in dependencies`)
+  }
+  if (manifest.devDependencies?.['@composio/core']) {
+    fail('@composio/core must not be duplicated in devDependencies')
   }
 
   const sdkLock = lock.packages?.[SDK_LOCK_PATH]
   const clientLock = lock.packages?.[CLIENT_LOCK_PATH]
-  if (sdkLock?.version !== SDK_VERSION || sdkLock.dev !== true) {
-    fail(`lockfile must keep @composio/core ${SDK_VERSION} development-only`)
+  if (sdkLock?.version !== SDK_VERSION || sdkLock.dev === true) {
+    fail(`lockfile must resolve @composio/core ${SDK_VERSION} as a production dependency`)
   }
   if (sdkLock.dependencies?.['@composio/client'] !== CLIENT_VERSION) {
     fail(`@composio/core must request @composio/client ${CLIENT_VERSION}`)
   }
-  if (clientLock?.version !== CLIENT_VERSION || clientLock.dev !== true) {
-    fail(`lockfile must keep @composio/client ${CLIENT_VERSION} development-only`)
+  if (clientLock?.version !== CLIENT_VERSION || clientLock.dev === true) {
+    fail(`lockfile must resolve @composio/client ${CLIENT_VERSION} as a production dependency`)
   }
-  if (lock.packages?.['']?.dependencies?.['@composio/core']) {
-    fail('@composio/core must not become a production dependency')
+  if (lock.packages?.['']?.dependencies?.['@composio/core'] !== SDK_VERSION) {
+    fail('lockfile root must list @composio/core as a production dependency')
   }
 
   const nodeResult = await importSdk('node')

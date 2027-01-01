@@ -13,6 +13,7 @@ const { createRecordingAuthorizer, validIdentity } = require('./recording-author
 const crypto = require('crypto')
 const jwt = require('jsonwebtoken')
 const { createConnectorGateway } = require('./connector-gateway.cjs')
+const { createComposioBackendAdapter } = require('./composio-adapter.cjs')
 const { fork } = require('child_process')
 const { createSessionStoreBridge } = require('./session-store-bridge.cjs')
 const { DiagnosticStore } = require('./diagnostics.cjs')
@@ -1694,11 +1695,21 @@ ipcMain.handle('auth-clear-token', async event => {
 // Secure connected-account gateway. Every connector action is bound to the
 // server-signed MockMate account identity, never a renderer-supplied user ID.
 let connectorGateway
+function readSessionToken() {
+  const tokenBytes = fs.readFileSync(AUTH_TOKEN_FILE())
+  return safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(tokenBytes) : tokenBytes.toString('utf8')
+}
 function getConnectorGateway() {
   if (!connectorGateway) connectorGateway = createConnectorGateway({
     userData: app.getPath('userData'), safeStorage,
     openExternal: url => shell.openExternal(url),
     currentOwner: () => connectorOwner(),
+    // Composio transport: talks only to the MockMate account server, which
+    // holds the shared Composio project key. The desktop never sees that key.
+    composioAdapter: createComposioBackendAdapter({
+      baseUrl: API_BASE,
+      getToken: () => readSessionToken(),
+    }),
   })
   return connectorGateway
 }
@@ -1749,11 +1760,12 @@ ipcMain.handle('connector-request', async (event, payload = {}) => {
       case 'status': data = gateway.state(owner); break
       case 'github-start': data = await gateway.startGithub(owner, clientId, { privateRepos }); break
       case 'google-start': data = await gateway.startGoogle(owner, provider, clientId, clientSecret); break
+      case 'composio-start': data = await gateway.startComposio(owner); break
       case 'flow-status': data = await gateway.pollFlow(owner, flowId); break
       case 'flow-cancel': data = gateway.cancelFlow(owner, flowId); break
       case 'verify-account': data = await gateway.verifyAccount(owner, provider, accountId); break
       case 'switch': data = gateway.setActive(owner, provider, accountId); break
-      case 'disconnect': data = gateway.removeAccount(owner, provider, accountId); break
+      case 'disconnect': data = await gateway.removeAccount(owner, provider, accountId); break
       case 'list-sources': data = await gateway.listSources(owner, provider, accountId, query, cursor); break
       case 'read-source': data = await gateway.readSource(owner, provider, accountId, sourceId); break
       case 'subscribe': data = gateway.subscribe(owner, { importId, provider, accountId, sourceId, sha256, autoSync: enabled === true }); break

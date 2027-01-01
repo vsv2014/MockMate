@@ -6,7 +6,8 @@ const http = require('http')
 const crypto = require('crypto')
 
 const MAX_BYTES = 250 * 1024
-const MODES = new Set(['github', 'googledrive', 'googlecalendar'])
+const MODES = new Set(['github', 'googledrive', 'googlecalendar', 'composio'])
+const COMPOSIO_SCOPES_LABEL = 'Google Drive via Composio (read-only): list and download individually selected documents only'
 const { newSyncRun, beginRun, finishRun, acknowledgeRun, publicSyncRuns } = require('./sync-run.cjs')
 const GOOGLE_SCOPES = {
   googledrive: 'openid email profile https://www.googleapis.com/auth/drive.readonly',
@@ -28,7 +29,7 @@ function sourceCheck(provider, sourceId) {
   const id = clean(sourceId, 600)
   if (provider === 'github' && !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+:[A-Za-z0-9_./-]+\.(md|markdown|txt)$/i.test(id)) fail('GitHub source must be owner/repo:path.md (no traversal)')
   if (provider === 'github' && (id.includes('..') || id.includes('//'))) fail('Unsafe GitHub path')
-  if (provider === 'googledrive' && !/^[A-Za-z0-9_-]{8,160}$/.test(id)) fail('Invalid Drive file ID')
+  if ((provider === 'googledrive' || provider === 'composio') && !/^[A-Za-z0-9_-]{8,160}$/.test(id)) fail('Invalid Drive file ID')
   if (provider === 'googlecalendar') {
     const p = id.split('::')
     if (p.length !== 2 || !p[0] || !p[1] || p.some(x => x.length > 180 || /[?#/\\]/.test(x))) fail('Invalid calendar event identifier')
@@ -76,7 +77,7 @@ function accountPublic(record) {
     scopes: record.scopes || '', connectedAt: record.connectedAt, lastVerifiedAt: record.lastVerifiedAt }
 }
 
-function createConnectorGateway({ userData, safeStorage, openExternal, currentOwner, fetchImpl = fetch, now = time } = {}) {
+function createConnectorGateway({ userData, safeStorage, openExternal, currentOwner, fetchImpl = fetch, now = time, composioAdapter = null } = {}) {
   if (!userData || !safeStorage) fail('Connector gateway requires secure desktop storage')
   const file = path.join(userData, 'connected-accounts.v1.bin')
   const flows = new Map()
@@ -125,8 +126,17 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
     writeVault(vault)
     return state(owner)
   }
-  function removeAccount(owner, provider, accountId) {
+  async function removeAccount(owner, provider, accountId) {
     providerCheck(provider)
+    if (provider === 'composio') {
+      // Best-effort server-side revoke first (owner-scoped by the account
+      // server JWT); local removal always proceeds so Disconnect never traps
+      // the user because the network is unavailable.
+      try {
+        const entry = ownedComposioAccount(owner, accountId)
+        await requireComposioAdapter().revokeConnection({ userId: owner, connectedAccountId: entry.subject })
+      } catch { /* local disconnect still applies */ }
+    }
     const vault = readVault(), row = accountState(vault, owner)
     if (!row.accounts.some(x => x.id === accountId && x.provider === provider)) fail('Connection not found')
     row.accounts = row.accounts.filter(x => x.id !== accountId)
@@ -140,6 +150,7 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
     return { ...state(owner), note: 'Local credentials removed; revoke upstream access in your provider account settings if desired.' }
   }
   async function bearer(owner, provider, accountId) {
+    if (provider === 'composio') fail('Composio connections do not hold local provider tokens')
     const vault = readVault(), row = accountState(vault, owner)
     const entry = row.accounts.find(x => x.provider === provider && x.id === accountId)
     if (!entry) fail('Connection not found for current MockMate user')
@@ -189,6 +200,22 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
   // renderer-supplied subject and never replace an account with a different one.
   async function verifyAccount(owner, provider, accountId) {
     providerCheck(provider)
+    if (provider === 'composio') {
+      const adapter = requireComposioAdapter()
+      const entry = ownedComposioAccount(owner, accountId)
+      const result = await adapter.verifyConnection({ userId: owner, connectedAccountId: entry.subject })
+      if (String(result?.status || '').toUpperCase() !== 'ACTIVE')
+        fail('Composio connection is not active; reconnect the account')
+      if (typeof currentOwner === 'function' && await currentOwner() !== owner)
+        fail('MockMate account changed during verification; retry after signing in')
+      const latest = readVault(), currentRow = accountState(latest, owner)
+      const saved = currentRow.accounts.find(x => x.id === accountId && x.provider === 'composio')
+      if (!saved || saved.subject !== entry.subject) fail('Connected account changed during verification')
+      if (result.label) saved.label = clean(result.label, 180)
+      saved.lastVerifiedAt = new Date(now()).toISOString()
+      writeVault(latest)
+      return { ok: true, account: accountPublic(saved) }
+    }
     const vault = readVault(), row = accountState(vault, owner)
     const entry = row.accounts.find(x => x.id === accountId && x.provider === provider)
     if (!entry) fail('Connected account not owned by current MockMate user')
@@ -229,6 +256,39 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
     }
     row.accounts = [...row.accounts.filter(x => x.id !== id), entry]
     row.active[provider] = id
+    writeVault(vault)
+    return accountPublic(entry)
+  }
+  // Composio connections hold NO provider OAuth tokens locally: Composio (via
+  // the MockMate account server) owns the upstream grant, keyed by the
+  // MockMate owner id. The vault only stores the Composio connected-account
+  // id as the subject, so existing per-owner isolation rules apply unchanged.
+  function requireComposioAdapter() {
+    if (!composioAdapter) fail('Composio connector is not configured on the MockMate account server')
+    return composioAdapter
+  }
+  function ownedComposioAccount(owner, accountId) {
+    const vault = readVault(), row = accountState(vault, owner)
+    const entry = row.accounts.find(x => x.provider === 'composio' && x.id === accountId)
+    if (!entry) fail('Connected account not owned by current MockMate user')
+    return entry
+  }
+  function saveComposioConnected(owner, { connectedAccountId, label } = {}) {
+    const subject = clean(connectedAccountId, 180)
+    if (!subject) fail('Composio did not return a connected account identifier')
+    const vault = readVault(), row = accountState(vault, owner)
+    const id = 'composio:' + subject
+    const current = row.accounts.find(x => x.id === id)
+    const entry = {
+      ...current, id, provider: 'composio', subject, label: clean(label, 180) || 'Google Drive via Composio',
+      scopes: COMPOSIO_SCOPES_LABEL,
+      connectedAt: current?.connectedAt || new Date(now()).toISOString(),
+      lastVerifiedAt: new Date(now()).toISOString(),
+      accessToken: null, refreshToken: null, credentialRevision: random(), expiresAt: null,
+      clientId: null, clientSecret: null,
+    }
+    row.accounts = [...row.accounts.filter(x => x.id !== id), entry]
+    row.active.composio = id
     writeVault(vault)
     return accountPublic(entry)
   }
@@ -291,10 +351,54 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
     return { flowId: id, verificationUri: 'https://github.com/login/device', userCode: clean(result.user_code, 24),
       expiresIn: Math.min(Number(result.expires_in || 900), 900), intervalMs: flows.get(id).interval }
   }
+  async function startComposio(owner) {
+    ensureEncryption()
+    const adapter = requireComposioAdapter()
+    const link = await adapter.link({ userId: owner })
+    const redirectUrl = clean(link?.redirectUrl, 2000)
+    const connectionId = clean(link?.connectionId, 200)
+    if (!redirectUrl || !connectionId) fail('Composio did not return an authorization link')
+    const id = newFlow(owner, 'composio', { status: 'pending', connectionId })
+    try {
+      await openExternal(redirectUrl)
+    } catch (error) {
+      flows.delete(id)
+      throw error
+    }
+    return { flowId: id, status: 'pending', message: 'Complete Google authorization in your system browser.' }
+  }
+  async function pollComposio(owner, id, flow) {
+    const adapter = requireComposioAdapter()
+    const result = await adapter.getConnection({ userId: owner, connectionId: flow.connectionId })
+    const status = String(result?.status || '').toUpperCase()
+    if (status === 'ACTIVE') {
+      if (typeof currentOwner === 'function' && await currentOwner() !== owner)
+        fail('MockMate account changed during external authorization; no credential was stored')
+      if (activeFlow(owner, id) !== flow) fail('Authorization flow not found for this account')
+      flow.account = saveComposioConnected(owner, {
+        connectedAccountId: result.connectedAccountId || flow.connectionId, label: result.label,
+      })
+      flow.status = 'success'
+      flows.delete(id)
+      return { status: 'connected', account: flow.account }
+    }
+    if (['FAILED', 'REVOKED', 'EXPIRED', 'DELETED'].includes(status)) {
+      flows.delete(id)
+      return { status: 'error', error: 'Composio authorization did not complete; connect again when ready.' }
+    }
+    return { status: 'pending' }
+  }
   async function pollFlow(owner, id) {
     const flow = activeFlow(owner, id)
     if (flow.status === 'success') { flows.delete(id); return { status: 'connected', account: flow.account } }
     if (flow.status === 'error') { flows.delete(id); return { status: 'error', error: flow.error } }
+    if (flow.provider === 'composio') {
+      if (flow.polling) return { status: 'pending' }
+      flow.polling = true
+      try { return await pollComposio(owner, id, flow) }
+      catch (error) { flows.delete(id); throw error }
+      finally { flow.polling = false }
+    }
     if (flow.provider !== 'github') return { status: 'pending' }
     // A renderer tick can arrive after the poll interval while the previous
     // token exchange, identity lookup or session check is still in flight.
@@ -457,6 +561,18 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
     if (cursor != null && (typeof cursor !== 'string' || cursor.length > 2048 ||
       !/^[\x21-\x7e]+$/.test(cursor))) fail('Invalid source browsing cursor')
     if (cursor && provider === 'github') fail('GitHub tree listing does not support page tokens')
+    if (provider === 'composio') {
+      const adapter = requireComposioAdapter()
+      const entry = ownedComposioAccount(owner, accountId)
+      const listed = await adapter.listSources({ userId: owner, connectedAccountId: entry.subject, query: q })
+      const valid = []
+      for (const item of Array.isArray(listed) ? listed : []) {
+        try {
+          valid.push({ sourceId: sourceCheck(provider, item?.sourceId), title: clean(item?.title, 180), revision: clean(item?.revision, 120) })
+        } catch { /* server returned an unusable source id; skip it */ }
+      }
+      return { sources: valid.filter(item => item.title).slice(0, 40), nextCursor: null, partial: false }
+    }
     let raw, sources = [], nextCursor = null, partial = false
     if (provider === 'github') {
       if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(q)) fail('Enter a selected GitHub owner/repository')
@@ -497,6 +613,22 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
   async function readSource(owner, provider, accountId, sourceId, { knownRevision = null, signal } = {}) {
     providerCheck(provider)
     const id = sourceCheck(provider, sourceId)
+    if (provider === 'composio') {
+      signal?.throwIfAborted()
+      const adapter = requireComposioAdapter()
+      const entry = ownedComposioAccount(owner, accountId)
+      const raw = await adapter.readSource({
+        userId: owner, connectedAccountId: entry.subject, sourceId: id, knownRevision,
+      })
+      signal?.throwIfAborted()
+      const rev = clean(raw?.revision, 120)
+      if (raw?.unchanged === true && knownRevision && rev === knownRevision)
+        return { provider, accountId, sourceId: id, title: clean(raw?.title, 180), revision: rev, unchanged: true }
+      const text = normalizedText(raw?.text)
+      return { provider, accountId, sourceId: id, title: clean(raw?.title, 180) || 'Google Drive document',
+        revision: rev, text, sha256: hash(text), sizeBytes: Buffer.byteLength(text, 'utf8'),
+        selectedByUser: true, mimeType: 'text/plain' }
+    }
     let title, revision, text
     if (provider === 'github') {
       const at = id.indexOf(':')
@@ -842,7 +974,7 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
     for (const flow of flows.values()) { try { flow.server?.close() } catch {} }
     flows.clear()
   }
-  return { state, setActive, removeAccount, verifyAccount, startGithub, startGoogle, pollFlow, cancelFlow, listSources, readSource,
+  return { state, setActive, removeAccount, verifyAccount, startGithub, startGoogle, startComposio, pollFlow, cancelFlow, listSources, readSource,
     subscribe, setSync, unsubscribe, syncNow, acknowledgeSync, reportApplyFailure, purgeOwner, setLivePaused, close,
     _forTests: { saveConnected, readVault, sourceCheck } }
 }

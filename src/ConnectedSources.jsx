@@ -188,14 +188,18 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
   async function startOAuth() {
     setConnectorBusy(true); setMessage('')
     try {
-      const response = oauthProvider === 'github'
-        ? await connectorRequest({ op: 'github-start', clientId: oauthClient, privateRepos })
-        : await connectorRequest({ op: 'google-start', provider: oauthProvider,
-          clientId: oauthClient, clientSecret: oauthSecret })
+      const response = oauthProvider === 'composio'
+        ? await connectorRequest({ op: 'composio-start' })
+        : oauthProvider === 'github'
+          ? await connectorRequest({ op: 'github-start', clientId: oauthClient, privateRepos })
+          : await connectorRequest({ op: 'google-start', provider: oauthProvider,
+            clientId: oauthClient, clientSecret: oauthSecret })
       setOauthFlow({ ...response, provider: oauthProvider })
       setMessage(oauthProvider === 'github'
         ? 'Enter the displayed one-time code on GitHub’s device authorization page.'
-        : 'Complete Google’s authorization screen in your system browser.')
+        : oauthProvider === 'composio'
+          ? 'Complete Google authorization in your system browser (via Composio). MockMate checks the connection status automatically.'
+          : 'Complete Google’s authorization screen in your system browser.')
       if (oauthProvider === 'github') {
         const opened = await window.electronAPI?.openExternal?.('https://github.com/login/device')
         if (!opened?.ok) setMessage('Open https://github.com/login/device manually and enter the code shown below.')
@@ -519,7 +523,7 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
               section?.focus({ preventScroll: true })
             }}>{title}</button>)}
         </nav>
-        <p style={{ ...small, margin: '10px 0 0' }}>GitHub / Google use native read-only OAuth flows. Composio SDK and Activepieces workflow automation are not connected to this desktop build.</p>
+        <p style={{ ...small, margin: '10px 0 0' }}>GitHub / Google use native read-only OAuth flows. Google Drive is also available via Composio with read-only tools; the shared Composio key stays on the MockMate account server. Activepieces workflow automation is not connected to this desktop build.</p>
       </div>
       {auth?.guest && <div role="status" style={{ ...panel, background: 'rgba(20,184,166,0.07)', borderColor: 'rgba(20,184,166,0.3)' }}>
         <strong style={{ color: T.text1 }}>Local profile active</strong>
@@ -536,9 +540,10 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
         <details style={{ ...panel, marginBottom: 12, background: T.surface2 }}>
           <summary style={{ cursor: 'pointer', fontWeight: 600, fontSize: 13 }}>Additional integrations: Composio and Activepieces</summary>
           <p style={{ ...small, marginTop: 10 }}>
-            Composio (external app connections) and Activepieces (workflow automation) are not enabled in this build.
-            No external connection or data access occurs by opening this section. GitHub and Google connections below
-            use MockMate's native gateway.
+            Composio is enabled for Google Drive only: the MockMate account server holds the shared Composio
+            project key and executes read-only Drive tools (list, metadata, export/download of individually
+            selected documents). No Composio key is stored in this app, and Composio tools are never invoked on
+            the Live answer path. Activepieces (workflow automation) is not enabled in this build.
           </p>
           <p style={{ ...small, marginBottom: 0 }}>
             Future integrations must require explicit account authorization, source-by-source import preview,
@@ -557,6 +562,7 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
               </select>}
               {choices.map(row => <div key={row.id} style={{ ...small, marginTop: 7, overflowWrap: 'anywhere' }}>
                 {row.label}
+                {id === 'composio' && <span style={{ display: 'block', color: '#5eead4' }}>Connected via Composio · read-only · server holds the Composio key</span>}
                 <span style={{ display: 'block' }}>Last checked: {row.lastVerifiedAt ? new Date(row.lastVerifiedAt).toLocaleString() : 'Not verified in this session'}</span>
                 <details style={{ margin: '5px 0' }}>
                   <summary style={{ cursor: 'pointer' }}>Review upstream permissions</summary>
@@ -576,13 +582,17 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
             <select style={input} value={oauthProvider} onChange={e => { setOauthProvider(e.target.value); setOauthFlow(null) }}>
               <option value="github">GitHub</option><option value="googledrive">Google Drive</option>
               <option value="googlecalendar">Google Calendar</option>
+              <option value="composio">Google Drive via Composio</option>
             </select>
           </Field>
-          <Field name={oauthProvider === 'github' ? 'GitHub OAuth App client ID' : 'Google Desktop OAuth client ID'}>
+          {oauthProvider === 'composio' ? <div role="status" style={{ ...small, alignSelf: 'end', paddingBottom: 10 }}>
+            No client ID or secret to enter: MockMate&apos;s account server holds the Composio key and a
+            read-only Google Drive connection. You only approve Google sign-in in your browser.
+          </div> : <Field name={oauthProvider === 'github' ? 'GitHub OAuth App client ID' : 'Google Desktop OAuth client ID'}>
             <input style={input} value={oauthClient} onChange={e => setOauthClient(e.target.value)} maxLength={256}
               placeholder={oauthProvider === 'github' ? 'Iv1…' : '…apps.googleusercontent.com'} />
-          </Field>
-          {oauthProvider !== 'github' && <Field name="Google Desktop client secret (if issued)">
+          </Field>}
+          {oauthProvider !== 'github' && oauthProvider !== 'composio' && <Field name="Google Desktop client secret (if issued)">
             <input style={input} type="password" autoComplete="off" value={oauthSecret} maxLength={300}
               onChange={e => setOauthSecret(e.target.value)} />
           </Field>}
@@ -591,18 +601,25 @@ export default function ConnectedSources({ auth, activeKit } = {}) {
           <input type="checkbox" checked={privateRepos} onChange={e => setPrivateRepos(e.target.checked)} />
           Request broad GitHub repo permission to read private repositories (off by default; use only if needed).
         </label>}
-        <p style={{ ...small, margin: '10px 0' }}>
+        {oauthProvider !== 'composio' && <p style={{ ...small, margin: '10px 0' }}>
           Register your own OAuth app client before connecting. GitHub requires Device Flow enabled.
           Google requires a Desktop client with consent and enabled Drive/Calendar APIs. Google read-only scopes
           can cover many files/events upstream; MockMate only imports the individual sources you approve.
-        </p>
-        <button style={action} disabled={auth?.guest || connectorBusy || !oauthClient.trim() || !!oauthFlow} onClick={startOAuth}>
-          {connectorBusy ? 'Connecting…' : 'Authorize external account'}
+        </p>}
+        {oauthProvider === 'composio' && <p style={{ ...small, margin: '10px 0' }}>
+          Composio connects your Google Drive through MockMate&apos;s account server using read-only tools.
+          The upstream Google grant may cover your Drive metadata; MockMate only lists files and imports the
+          individual documents you select and approve below.
+        </p>}
+        <button style={action} disabled={auth?.guest || connectorBusy || (oauthProvider !== 'composio' && !oauthClient.trim()) || !!oauthFlow} onClick={startOAuth}>
+          {connectorBusy ? 'Connecting…' : oauthProvider === 'composio' ? 'Connect Google Drive via Composio' : 'Authorize external account'}
         </button>
         {oauthFlow && <div role="status" style={{ ...small, marginTop: 10, padding: 10, border: `1px solid ${T.accentBorder}`, borderRadius: 9 }}>
           {oauthFlow.provider === 'github'
             ? <>Open <strong>github.com/login/device</strong> and enter code <strong style={{ color: T.text1, fontSize: 17 }}>{oauthFlow.userCode}</strong>.</>
-            : <>Complete Google authorization in your system browser.</>}
+            : oauthFlow.provider === 'composio'
+              ? <>Complete Google authorization in your system browser (via Composio), then return here. Status is checked automatically.</>
+              : <>Complete Google authorization in your system browser.</>}
           <div>Waiting for provider authorization. No token is sent to the UI.</div>
           <button type="button" style={{ ...quiet, marginTop: 7 }} disabled={connectorBusy} onClick={cancelOAuth}>Cancel authorization</button>
         </div>}
