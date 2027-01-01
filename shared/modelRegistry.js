@@ -68,9 +68,15 @@ const OPENAI_DEPRECATIONS = {
 }
 const OPENAI_DEPRECATION_SOURCE = 'https://developers.openai.com/api/docs/deprecations'
 // Each group carries the provider's own notice date, shutdown date and replacement.
+// The retired/deprecated flip follows the calendar (matching the lifecycle
+// policy tests' dynamic tripwires): once a published shutdown date passes the
+// entry reads 'retired' without waiting for the next curation pass. Both
+// states are excluded from routing either way; this keeps the label — and
+// anything keyed on it — honest as time moves.
+const todayISO = () => new Date().toISOString().slice(0, 10)
 const openaiEntries = (ids, { announcedAt, retirementAt, suggestedAlternative, note } = {}) =>
   Object.fromEntries(ids.map(id => [id, {
-    status: retirementAt && retirementAt <= '2026-12-22' ? 'retired' : 'deprecated',
+    status: retirementAt && retirementAt <= todayISO() ? 'retired' : 'deprecated',
     ...(announcedAt ? { announcedAt } : {}),
     ...(retirementAt ? { retirementAt } : {}),
     ...(suggestedAlternative ? { suggestedAlternative } : {}),
