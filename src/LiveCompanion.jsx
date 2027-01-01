@@ -1368,7 +1368,7 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
               tokens: Number.isFinite(u.quotaRemainingTokens) ? u.quotaRemainingTokens : null,
             })
           }
-          if (!budgetSaverRef.current && budgetSaverEngaged({ tokens: sessionTokensRef.current, answers: sessionAnswersRef.current, quotaRemainingTokens: u.quotaRemainingTokens ?? null })) {
+          if (!budgetSaverRef.current && budgetSaverEngaged({ tokens: sessionTokensRef.current, answers: sessionAnswersRef.current, quotaRemainingTokens: u.quotaRemainingTokens ?? null, quotaRemainingRequests: u.quotaRemainingRequests ?? null })) {
             budgetSaverRef.current = true
             setBudgetSaver(true)
           }

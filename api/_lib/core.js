@@ -355,6 +355,10 @@ export async function testProviderConnection(providerId, { optimize = false } = 
         const termination = observeStreamTermination({
           onResponse: response => noteRouteQuota(id, response.headers),
         })
+        // TTFT is measured from the STREAMING phase start only — including the
+        // blocking probe before it would inflate ttftMs by a round-trip and
+        // compress latency penalties across providers (review finding).
+        const streamStartedAt = Date.now()
         const stream = await createWithThinkingFallback(clientFor(provider, termination.fetch), streamParams, options)
         // Read to a provider completion signal before marking the route ready.
         let sawText = false
@@ -381,7 +385,7 @@ export async function testProviderConnection(providerId, { optimize = false } = 
         clearTextProviderBan(id)
         lastWorkingTextProvider = baseOf(id)
         const probeMs = Date.now() - attemptStartedAt
-        const probeTtftMs = firstTextAt ? firstTextAt - attemptStartedAt : null
+        const probeTtftMs = firstTextAt ? firstTextAt - streamStartedAt : null
         verifiedRoutes.set(family, { family, model: provider.model, checkedAt: Date.now(), probeMs, ttftMs: probeTtftMs })
         if (probeTtftMs !== null) noteRouteLatency(family, { ttftMs: probeTtftMs })
         return {

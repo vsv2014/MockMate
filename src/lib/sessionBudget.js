@@ -24,17 +24,21 @@ export const SESSION_ANSWER_BUDGET = 15
 // Real-headroom floor: when the provider itself reports remaining tokens in
 // the current window (x-ratelimit-remaining-tokens, captured server-side in
 // core.js and forwarded on usage events), engage the saver once that drops
-// below this floor — two or three typical answers' worth. Deliberately small:
-// token windows are usually per-minute and reset, so only a nearly-empty
-// window should stick the saver on for the rest of the session.
+// below this floor — when the provider ALSO reports requests, require its
+// request headroom to be nearly gone too (<= 1). Token windows are usually
+// per-minute and reset within the minute, so a token dip alone (two long
+// answers back-to-back) must not stick the saver on for the whole session;
+// both windows empty means the client is genuinely about to be throttled.
 export const SESSION_QUOTA_TOKEN_FLOOR = 2_000
 
 export function budgetSaverEngaged(
-  { tokens = 0, answers = 0, quotaRemainingTokens = null } = {},
+  { tokens = 0, answers = 0, quotaRemainingTokens = null, quotaRemainingRequests = null } = {},
   { tokenBudget = SESSION_TOKEN_BUDGET, answerBudget = SESSION_ANSWER_BUDGET, quotaTokenFloor = SESSION_QUOTA_TOKEN_FLOOR } = {},
 ) {
   const t = Number.isFinite(tokens) ? tokens : 0
   const a = Number.isFinite(answers) ? answers : 0
-  const q = Number.isFinite(quotaRemainingTokens) ? quotaRemainingTokens : null
-  return t >= tokenBudget || a >= answerBudget || (q !== null && q < quotaTokenFloor)
+  const qTok = Number.isFinite(quotaRemainingTokens) ? quotaRemainingTokens : null
+  const qReq = Number.isFinite(quotaRemainingRequests) ? quotaRemainingRequests : null
+  const quotaEngaged = qTok !== null && qTok < quotaTokenFloor && (qReq === null || qReq <= 1)
+  return t >= tokenBudget || a >= answerBudget || quotaEngaged
 }

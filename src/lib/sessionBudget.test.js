@@ -35,6 +35,14 @@ describe('free-tier session budget guard', () => {
     expect(budgetSaverEngaged({ tokens: 10, answers: 1, quotaRemainingTokens: 50_000 })).toBe(false)
   })
 
+  it('does not engage on a token dip alone when request headroom remains', () => {
+    // Per-minute token windows reset within the minute: two long answers can
+    // dip tokens under the floor while requests are plentiful — not a saver.
+    expect(budgetSaverEngaged({ tokens: 10, answers: 1, quotaRemainingTokens: 1000, quotaRemainingRequests: 5 })).toBe(false)
+    expect(budgetSaverEngaged({ tokens: 10, answers: 1, quotaRemainingTokens: 1000, quotaRemainingRequests: 1 })).toBe(true)
+    expect(budgetSaverEngaged({ tokens: 10, answers: 1, quotaRemainingTokens: 1000, quotaRemainingRequests: 0 })).toBe(true)
+  })
+
   it('ignores absent or non-finite headroom (providers that send no headers)', () => {
     expect(budgetSaverEngaged({ tokens: 10, answers: 1, quotaRemainingTokens: null })).toBe(false)
     expect(budgetSaverEngaged({ tokens: 10, answers: 1, quotaRemainingTokens: undefined })).toBe(false)
