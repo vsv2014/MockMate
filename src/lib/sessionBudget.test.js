@@ -27,4 +27,17 @@ describe('free-tier session budget guard', () => {
     expect(budgetSaverEngaged({ tokens: 10, answers: 1 }, { tokenBudget: 5, answerBudget: 99 })).toBe(true)
     expect(budgetSaverEngaged({ tokens: 10, answers: 1 }, { tokenBudget: 500, answerBudget: 99 })).toBe(false)
   })
+
+  it('engages when provider-reported token headroom is nearly gone', () => {
+    expect(budgetSaverEngaged({ tokens: 10, answers: 1, quotaRemainingTokens: 0 })).toBe(true)
+    expect(budgetSaverEngaged({ tokens: 10, answers: 1, quotaRemainingTokens: 1_999 })).toBe(true)
+    expect(budgetSaverEngaged({ tokens: 10, answers: 1, quotaRemainingTokens: 2_000 })).toBe(false)
+    expect(budgetSaverEngaged({ tokens: 10, answers: 1, quotaRemainingTokens: 50_000 })).toBe(false)
+  })
+
+  it('ignores absent or non-finite headroom (providers that send no headers)', () => {
+    expect(budgetSaverEngaged({ tokens: 10, answers: 1, quotaRemainingTokens: null })).toBe(false)
+    expect(budgetSaverEngaged({ tokens: 10, answers: 1, quotaRemainingTokens: undefined })).toBe(false)
+    expect(budgetSaverEngaged({ tokens: 10, answers: 1, quotaRemainingTokens: NaN })).toBe(false)
+  })
 })

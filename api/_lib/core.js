@@ -112,6 +112,12 @@ function noteRouteQuota(id, headers) {
 function routeQuotaFor(id) {
   return routeQuota.get(familyLatencyKey(id)) || null
 }
+// Headroom fields piggybacked onto usage events so the Live client gauge can
+// show REAL provider headroom (when reported) next to its heuristic budgets.
+function quotaUsageFields(id) {
+  const q = routeQuotaFor(id)
+  return q ? { quotaRemainingRequests: q.remainingRequests, quotaRemainingTokens: q.remainingTokens } : {}
+}
 function routeQuotaExhausted(id, now = Date.now()) {
   const entry = routeQuota.get(familyLatencyKey(id))
   if (!entry) return false
@@ -1760,11 +1766,11 @@ export async function streamText({ messages, maxTokens = 700, provider, primaryO
       signal?.throwIfAborted()
       const completed = finishReason === 'stop' || termination.done
       if (finishReason === 'length') {
-        if (usage && onUsage) onUsage({ model,input:usage.prompt_tokens || 0,output:usage.completion_tokens || 0 })
+        if (usage && onUsage) onUsage({ model, input: usage.prompt_tokens || 0, output: usage.completion_tokens || 0, ...quotaUsageFields(provId) })
         throw Object.assign(new Error('The model reached its output limit. Partial answer retained; retry for a complete answer.'),{ code:'output_truncated',status:502 })
       }
       if (finishReason === 'content_filter') {
-        if (usage && onUsage) onUsage({ model, input: usage.prompt_tokens || 0, output: usage.completion_tokens || 0 })
+        if (usage && onUsage) onUsage({ model, input: usage.prompt_tokens || 0, output: usage.completion_tokens || 0, ...quotaUsageFields(provId) })
         throw Object.assign(new Error('The provider content filter stopped this answer.'), { code: 'output_filtered', status: 422 })
       }
       if (!completed) deadline.signal.throwIfAborted()
@@ -1774,12 +1780,12 @@ export async function streamText({ messages, maxTokens = 700, provider, primaryO
         throw error
       }
       if (!completed) {
-        if (usage && onUsage) onUsage({ model, input: usage.prompt_tokens || 0, output: usage.completion_tokens || 0 })
+        if (usage && onUsage) onUsage({ model, input: usage.prompt_tokens || 0, output: usage.completion_tokens || 0, ...quotaUsageFields(provId) })
         throw Object.assign(new Error('Provider closed the stream before the answer completed.'), { status: 502 })
       }
       lastWorkingTextProvider = baseOf(provId)
       if (firstTokenAt) noteRouteLatency(provId, { ttftMs: firstTokenAt - providerStartedAt })
-      if (usage && onUsage) onUsage({ model, input: usage.prompt_tokens || 0, output: usage.completion_tokens || 0 })
+      if (usage && onUsage) onUsage({ model, input: usage.prompt_tokens || 0, output: usage.completion_tokens || 0, ...quotaUsageFields(provId) })
       providerDiagnostic('attempt_succeeded', { attemptId, operation: 'stream', provider: provId, model, durationMs: Date.now() - providerStartedAt, ttftMs: firstTokenAt ? firstTokenAt - providerStartedAt : null, attemptIndex, status: 200, inputTokens: usage?.prompt_tokens ?? null, outputTokens: usage?.completion_tokens ?? null })
       try { onProviderEvent?.({ type: 'succeeded', attemptId, attemptIndex, provider: provId, model, durationMs: Date.now() - providerStartedAt }) } catch {}
       return

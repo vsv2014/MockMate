@@ -57,6 +57,14 @@ try { hostedConfig = assertHostedConfig() }
 catch (error) { console.error(`[backend] FATAL: ${error.message}`); process.exit(1) }
 if (hostedConfig?.hosted) process.env.MOCKMATE_HOSTED = '1'
 process.env.MOCKMATE_MANAGED = '1'
+// Operator guardrail (docs/MANAGED_VS_BYOK.md): managed mode spends THIS
+// deployment's provider keys on end-user traffic. Keys must be paid-tier
+// product keys on your own provider contracts — never pooled free-tier or
+// consumer-plan keys (provider terms ban key transfer and limit
+// circumvention, and one suspension stops every user). Prompts transit this
+// server; keep request-content logging off (diagnostics are content-free by
+// design) or treat those logs as the sensitive data they are.
+console.warn('[backend] Managed mode: provider keys below are spent on end-user requests. Use paid-tier product keys on your own contracts only — never pooled free/consumer keys. See docs/MANAGED_VS_BYOK.md.')
 
 const app = express()
 

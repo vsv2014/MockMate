@@ -64,7 +64,7 @@ One chat key is enough. A key works only with the provider that issued it, and y
 | `DEEPGRAM_API_KEY` | Deepgram | Live voice transcription. Separate from chat keys; Managed plans include voice minutes |
 | `LLM_API_KEY` + `LLM_BASE_URL` + `LLM_MODEL` | Any custom OpenAI-compatible endpoint | Your endpoint and model (development/server configuration) |
 
-Cheapest end-to-end setup: one free Gemini key plus a Deepgram key covers Solo, Live, and screen-solve. Per-model env overrides (`OPENAI_MODEL`, `ANTHROPIC_SONNET_MODEL`, …) exist for server/development environments and are listed with comments in [`.env.example`](.env.example); desktop users use the model picker instead.
+Cheapest end-to-end setup: one free Gemini key plus a Deepgram key covers Solo, Live, and screen-solve. **BYOK is the default model** — your key, your provider bill, your contracts. The hosted managed tier exists for zero-setup convenience and is prepaid/metered; it must never be fed pooled free-tier keys (provider terms ban key transfer and limit circumvention). Rationale and guardrails: [Managed SaaS vs BYOK](docs/MANAGED_VS_BYOK.md). Per-model env overrides (`OPENAI_MODEL`, `ANTHROPIC_SONNET_MODEL`, …) exist for server/development environments and are listed with comments in [`.env.example`](.env.example); desktop users use the model picker instead.
 
 ### How Automatic chooses — and why answers can feel slow
 

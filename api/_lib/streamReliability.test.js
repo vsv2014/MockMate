@@ -710,6 +710,24 @@ describe('proactive quota-header routing', () => {
     expect(core.pickFastProvider()).toBe('groq')
     expect(core.describeAutomaticRouting().fast?.quotaRemainingRequests).toBe(0)
   })
+
+  it('forwards provider-reported headroom on usage events for the Live gauge', async () => {
+    process.env.GROQ_API_KEY = 'test-groq'
+    script = () => ({
+      async *[Symbol.asyncIterator]() {
+        yield { choices: [{ delta: { content: 'ok' } }], usage: { prompt_tokens: 11, completion_tokens: 7 } }
+        yield { choices: [{ delta: {}, finish_reason: 'stop' }] }
+      },
+    })
+    const core = await import('./core.js')
+    core._setProviderHealthForTests({ quota: [{ id: 'groq', headers: {
+      'x-ratelimit-remaining-requests': '42', 'x-ratelimit-remaining-tokens': '12500',
+    } }] })
+    const usages = []
+    await core.streamText({ messages: [{ role: 'user', content: 'Q' }], provider: 'groq', onToken: () => {}, onUsage: u => usages.push(u) })
+    expect(usages).toHaveLength(1)
+    expect(usages[0]).toMatchObject({ input: 11, output: 7, quotaRemainingRequests: 42, quotaRemainingTokens: 12500 })
+  })
 })
 
 // Session-budget survival: when every configured provider exhausts its

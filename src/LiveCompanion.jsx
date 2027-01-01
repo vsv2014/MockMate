@@ -201,6 +201,9 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
   // limit. See src/lib/sessionBudget.js. Pinned models are never switched.
   const [budgetSaver, setBudgetSaver] = useState(false)
   const budgetSaverRef = useRef(false)
+  // Last provider-reported quota headroom from usage events (when the
+  // provider sends x-ratelimit-remaining-* headers); null = unknown.
+  const [quotaHeadroom, setQuotaHeadroom] = useState(null)
   const sessionAnswersRef = useRef(0)
   const sessionTokensRef = useRef(0)
   const [coachMode, setCoachMode] = useState(false)   // 💬 Answer (full answer) ↔ 🎓 Coach (structure only)
@@ -544,6 +547,7 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
     sessionAnswersRef.current = 0
     sessionTokensRef.current = 0
     setBudgetSaver(false)
+    setQuotaHeadroom(null)
     return () => {
       if (sessionActiveRef.current && checkpointRowsRef.current.length) {
         saveLiveCheckpoint({ sessionId: sessionIdRef.current, transcript: checkpointRowsRef.current })
@@ -1358,7 +1362,13 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
           setUsage(s => ({ tokens: s.tokens + (u.input || 0) + (u.output || 0), cost: s.cost + estimateCost(u.model, u.input || 0, u.output || 0) }))
           sessionAnswersRef.current += 1
           sessionTokensRef.current += (u.input || 0) + (u.output || 0)
-          if (!budgetSaverRef.current && budgetSaverEngaged({ tokens: sessionTokensRef.current, answers: sessionAnswersRef.current })) {
+          if (Number.isFinite(u.quotaRemainingRequests) || Number.isFinite(u.quotaRemainingTokens)) {
+            setQuotaHeadroom({
+              requests: Number.isFinite(u.quotaRemainingRequests) ? u.quotaRemainingRequests : null,
+              tokens: Number.isFinite(u.quotaRemainingTokens) ? u.quotaRemainingTokens : null,
+            })
+          }
+          if (!budgetSaverRef.current && budgetSaverEngaged({ tokens: sessionTokensRef.current, answers: sessionAnswersRef.current, quotaRemainingTokens: u.quotaRemainingTokens ?? null })) {
             budgetSaverRef.current = true
             setBudgetSaver(true)
           }
@@ -2038,7 +2048,7 @@ function LiveOverlay({ runId, onCaptured, initialStorageWarning = '', profile, s
       <label style={{ display: 'grid', gap: 4 }}>Extra context for AI interview hints
         <textarea value={extraContext} onChange={e => setExtraContext(e.target.value)} rows={2} />
       </label>
-      {usage.tokens > 0 && <span>{usage.tokens.toLocaleString()} tokens · est. ${usage.cost.toFixed(3)}{budgetSaver ? ' · budget saver on (fast tier + concise — long-session guard)' : ''}</span>}
+      {usage.tokens > 0 && <span>{usage.tokens.toLocaleString()} tokens · est. ${usage.cost.toFixed(3)}{budgetSaver ? ' · budget saver on (fast tier + concise — long-session guard)' : ''}{quotaHeadroom?.requests != null ? ` · ~${quotaHeadroom.requests} provider req left` : ''}{quotaHeadroom?.tokens != null ? ` · ~${quotaHeadroom.tokens.toLocaleString()} provider tok left` : ''}</span>}
     </div>
   )
 

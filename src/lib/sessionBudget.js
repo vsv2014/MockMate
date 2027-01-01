@@ -21,12 +21,20 @@
 // answer length is trimmed.
 export const SESSION_TOKEN_BUDGET = 60_000
 export const SESSION_ANSWER_BUDGET = 15
+// Real-headroom floor: when the provider itself reports remaining tokens in
+// the current window (x-ratelimit-remaining-tokens, captured server-side in
+// core.js and forwarded on usage events), engage the saver once that drops
+// below this floor — two or three typical answers' worth. Deliberately small:
+// token windows are usually per-minute and reset, so only a nearly-empty
+// window should stick the saver on for the rest of the session.
+export const SESSION_QUOTA_TOKEN_FLOOR = 2_000
 
 export function budgetSaverEngaged(
-  { tokens = 0, answers = 0 } = {},
-  { tokenBudget = SESSION_TOKEN_BUDGET, answerBudget = SESSION_ANSWER_BUDGET } = {},
+  { tokens = 0, answers = 0, quotaRemainingTokens = null } = {},
+  { tokenBudget = SESSION_TOKEN_BUDGET, answerBudget = SESSION_ANSWER_BUDGET, quotaTokenFloor = SESSION_QUOTA_TOKEN_FLOOR } = {},
 ) {
   const t = Number.isFinite(tokens) ? tokens : 0
   const a = Number.isFinite(answers) ? answers : 0
-  return t >= tokenBudget || a >= answerBudget
+  const q = Number.isFinite(quotaRemainingTokens) ? quotaRemainingTokens : null
+  return t >= tokenBudget || a >= answerBudget || (q !== null && q < quotaTokenFloor)
 }
