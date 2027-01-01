@@ -3,6 +3,7 @@
 import { activeAccountScope, getScopedItem, setScopedItem } from './accountScope.js'
 import { listApprovedImports } from './connectedSources.js'
 import { getSessionAsync } from '../history.js'
+import { validateSession as validateRehearsal, rehearsalReport } from '../../shared/rehearsal/engine.js'
 
 export const ARCH_PROFESSIONAL_KEY = 'mm-arch-professional-v1'
 export const ARCH_PROFESSIONAL_SCHEMA = 2
@@ -204,6 +205,18 @@ export function recordProfessionalOutcome({ description, result = '', eventAt = 
   if (!next) throw new Error('Unable to save outcome')
   return row
 }
+
+const isRehearsalOutcome = row => String(row?.id || '').startsWith('rehearsal_') || !!row?.report?.rehearsal
+// SQLite history list rows omit the full report; the validated verdict helps
+// filter choices. Approval itself must always reload and validate the full row.
+export function canApproveSavedInterviewOutcome(row, { summary = false } = {}) {
+  if (!row?.id || (row.captureStatus && row.captureStatus !== 'captured') || row.evaluationStatus === 'pending') return false
+  if (!isRehearsalOutcome(row)) return true
+  if (summary && !Object.hasOwn(row, 'report'))
+    return row.verdict === 'Design rehearsal complete' && Number.isFinite(row.score) && row.score >= 0 && row.score <= 100
+  try { return validateRehearsal(row.report?.rehearsal).phase === 'complete' }
+  catch { return false }
+}
 // User-approved link to a REAL local history entry. Never ingest all transcripts,
 // silently attach generated hints, or turn a missing score into a fabricated grade.
 export async function recordApprovedInterviewOutcome(sessionId) {
@@ -213,17 +226,30 @@ export async function recordApprovedInterviewOutcome(sessionId) {
   const source = await getSessionAsync(id)
   if (scope !== activeAccountScope()) throw new Error('Account changed during session review')
   if (!source || source.id !== id) throw new Error('Saved interview is unavailable in this account')
+  if (!canApproveSavedInterviewOutcome(source)) throw new Error('Complete the interview or design rehearsal before importing its outcome')
   const current = loadProfessionalState()
   const prior = current.outcomes.find(row => row.sourceSessionId === id)
-  if (prior) return { outcome: prior, existing: true }
   const label = str(source.label || source.role || 'Interview', 140)
-  const summary = str(source.report?.summary, 650)
+  const assessment = isRehearsalOutcome(source) ? rehearsalReport(source.report.rehearsal) : source.report
+  const summary = str(assessment?.summary, 650)
   const descriptor = summary ? label + ': ' + summary : label + ' — completed interview session'
-  const score = typeof source.score === 'number' && Number.isFinite(source.score)
-    ? Math.max(0, Math.min(100, source.score)) : null
+  const rawScore = isRehearsalOutcome(source) ? assessment.overallScore : source.score
+  const score = typeof rawScore === 'number' && Number.isFinite(rawScore)
+    ? Math.max(0, Math.min(100, rawScore)) : null
+  const description = str(descriptor, 900)
+  const result = score !== null ? 'Saved evaluation: ' + score + '/100' : 'Unscored'
+  if (prior) {
+    if (prior.description === description && prior.result === result) return { outcome: prior, existing: true }
+    // Reapproval is an explicit user action, never an automatic history sync.
+    // Preserve the existing outcome identity, original date and claim links.
+    const outcome = { ...prior, description, result }
+    const next = persist({ ...current, outcomes: current.outcomes.map(row => row.id === prior.id ? outcome : row),
+      history: addEvent(current, 'session_outcome_refreshed', id) })
+    if (!next) throw new Error('Could not refresh reviewed interview outcome')
+    return { outcome, existing: false, refreshed: true }
+  }
   const outcome = {
-    id: makeId('outcome'), description: str(descriptor, 900),
-    result: score !== null ? 'Saved evaluation: ' + score + '/100' : 'Unscored',
+    id: makeId('outcome'), description, result,
     eventAt: new Date(Number.isFinite(source.ts) ? source.ts : Date.now()).toISOString(),
     claimIds: [], createdAt: new Date().toISOString(),
     sourceSessionId: id, provenance: 'approved_saved_session',

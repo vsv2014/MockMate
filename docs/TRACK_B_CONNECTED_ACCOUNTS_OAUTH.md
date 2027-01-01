@@ -33,6 +33,48 @@ GitHub, Google Drive and Google Calendar connectors are in the desktop source. P
 
 Google Drive support currently covers Google Docs exported as plain text and native text/plain files, not arbitrary scanned PDFs, Sheets or binary media. Google Calendar source selection currently browses the primary calendar. GitHub source selection targets Markdown/text files in a chosen repository. These supported types must be broadened only with explicit handling and tests.
 
+## Setup: Google Drive via Composio (server-mediated)
+
+Composio is a first-class connector provider (`composio`) in the same gateway, vault, preview/approval
+ledger and sync machinery — but its trust boundary differs from the native flows:
+
+- The shared Composio project key (`COMPOSIO_API_KEY`) and the Google Drive auth-config id
+  (`COMPOSIO_GOOGLEDRIVE_AUTH_CONFIG_ID`) live **only in the MockMate backend environment**
+  (`.env.example` / `backend/.env.example`). They are never sent to the renderer and never shipped in the
+  installer. Optional: `COMPOSIO_GOOGLEDRIVE_TOOLKIT_VERSION` pins the Drive toolkit version; without it the
+  adapter uses `dangerouslySkipVersionCheck` against latest.
+- The Electron gateway (`electron/composio-adapter.cjs`) calls the account server's
+  `/connectors/composio/*` routes with the signed-in user's JWT. The server derives the Composio `userId`
+  from that JWT (request-supplied user ids are ignored) and executes only allowlisted read-only tools:
+  `GOOGLEDRIVE_FIND_FILE`, `GOOGLEDRIVE_GET_FILE_METADATA`, `GOOGLEDRIVE_EXPORT_GOOGLE_WORKSPACE_FILE`
+  (Docs → text/plain), `GOOGLEDRIVE_DOWNLOAD_FILE` (text files, staged URL, 250 KiB cap) and
+  `GOOGLEDRIVE_GET_ABOUT` (identity label on verify). No other tool slug can execute through this adapter.
+- **Connect** in Sources & ARCH → Connect provider → "Google Drive via Composio" opens Composio's hosted
+  authorization page in the system browser. Polling records the connection in the same encrypted vault as
+  `composio:<connectedAccountId>` with no local provider token (Composio owns the upstream grant). The
+  accounts grid shows "Connected via Composio · read-only · server holds the Composio key" plus last-checked
+  time; **Check access** re-verifies server-side and **Disconnect** best-effort revokes server-side before
+  removing the local entry.
+- The auth-config scopes are configured in the Composio dashboard, not by MockMate. Keep them read-only
+  (Drive metadata/content reads needed by the tools above); the consent screen may still describe broader
+  upstream access — MockMate only lists/imports individually approved documents, exactly like native Drive.
+- Flow after connecting is identical to native Drive: browse, select a JD/project-notes document, deterministic
+  preview (zero LLM/embedding calls), explicit approval, deduped reimport, optional per-source sync paused
+  during Live. Saved packs load in Solo/Live from the local document store with zero connector calls.
+- Without server env configuration the routes fail closed with 503 and the desktop shows "not configured";
+  native GitHub/Google flows are unaffected.
+
+Offline evidence: `backend/src/composioDrive.test.js` (fake SDK client: link/list/export/download/verify/
+revoke, owner mismatch, error sanitization), `backend/src/routes/connectors.composio.test.js` (JWT-derived
+userId, 503 fail-closed, validation), `electron/composio-adapter.test.js` (desktop transport sends no key or
+userId), `electron/connector-composio.test.js` (gateway connect/list/read/verify/sync/disconnect, owner
+isolation, Live pause), and `tests/connector-composio-flow.test.js` (JD + project-notes pack: connect →
+deterministic preview → approval → deduped reimport → Solo grounding → Live-offline load with connector
+network blocked and zero adapter calls). `npm run verify:composio-sdk` pins `@composio/core` 0.36.0 /
+`@composio/client` 2.7.0 and imports the SDK under Node and Electron-node (CI). Real-account acceptance with a
+dedicated Composio project + Google account remains required before claiming live compatibility — mocked
+fixtures are not live-provider evidence.
+
 ## ARCH professional graph v2
 
 Account-scoped, versioned graph built from professional goals, approved source revisions, verbatim evidence quotations, user-entered claims and user-recorded interview/project outcomes. Relations include `quoted_from`, `supported_by`, `claims`, `targets`, `observes` and `conflicts_with`. Conflicting claims are shown rather than silently reconciled; quotations absent from their current source are flagged as stale. It does not infer verified employment or skill achievements from untrusted prompts; it does not silently modify the résumé or Live answers.

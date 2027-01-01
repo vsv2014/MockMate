@@ -60,18 +60,20 @@ async function groundedSearch(question, budgetMs, signal) {
 // Answer verbosity — the "Concise / Balanced / Detailed" control. Concise = faster first word +
 // fewer tokens + easier to glance at mid-call (Live); Detailed = fuller depth. Returns a prompt
 // directive to append to the system message and a maxTokens cap relative to the caller's base.
-function styleFor(style, baseTokens, nonImplementation) {
+function styleFor(style, baseTokens, nonImplementation, strongTier = false) {
   if (style === 'concise') return {
     directive: '\n\nLENGTH: Be CONCISE — lead with the direct answer in the first sentence, then at most two short supporting sentences for simple questions. '
       + (nonImplementation ? 'Keep the requested explanation or pseudocode complete. ' : 'For coding or design, shorten the explanation but include the complete requested code or architecture and essential trade-offs. ')
       + 'No preamble, no filler.',
-    // Strong tier (base ≥900: coding / system-design) keeps room so a code block or design
-    // walkthrough isn't hard-truncated; only the fast/simple tier gets the tight cap.
-    maxTokens: Math.min(baseTokens, baseTokens >= 900 ? 1800 : 380),
+    // Strong tier (coding / system-design) keeps room so a code block or design
+    // walkthrough isn't hard-truncated; only the fast/simple tier gets the
+    // tight cap. Keyed off the tier, not the base size — the balanced base
+    // raise (700 → 1200) must not silently disable this clamp.
+    maxTokens: Math.min(baseTokens, strongTier ? 1800 : 600),
   }
   if (style === 'detailed') return {
     directive: '\n\nLENGTH: Be thorough — a complete, well-structured answer with specifics and concrete examples.',
-    maxTokens: Math.max(baseTokens, 1100),
+    maxTokens: Math.max(baseTokens, 1800),
   }
   return { directive: '', maxTokens: baseTokens }   // balanced (default) — unchanged behavior
 }
@@ -80,7 +82,12 @@ function styleFor(style, baseTokens, nonImplementation) {
 // turn a code block into its first 300 characters or clip the current question.
 export function buildHintUserContext({ question, packed = '', conversationHistory = [], searchBlock = '', followParent = '', screenNote = '' }) {
   const selected = []
-  let remaining = HISTORY_CONTEXT_CHAR_BUDGET
+  // Long-session input diet: retained history is re-sent EVERY turn, and
+  // free tiers cap tokens/minute — a 24k-char history alone (~6k tokens) can
+  // starve a 1-hour session. Shrink the budget as the conversation grows so
+  // per-turn input stays bounded; newest turns (kept first below) survive.
+  const turnCount = Array.isArray(conversationHistory) ? conversationHistory.length : 0
+  let remaining = turnCount > 24 ? 10_000 : turnCount > 12 ? 16_000 : HISTORY_CONTEXT_CHAR_BUDGET
   for (const turn of (Array.isArray(conversationHistory) ? conversationHistory : []).slice(-HISTORY_CONTEXT_ENTRY_LIMIT).reverse()) {
     if (!turn || !['interviewer', 'candidate', 'assistant', 'user'].includes(turn.role)) continue
     const text = String(turn.text || '')
@@ -97,7 +104,63 @@ export function buildHintUserContext({ question, packed = '', conversationHistor
 }
 
 export function hintAnswerStyle(style, tier, mode, nonImplementation = false) {
-  return styleFor(style, (tier === 'strong' || mode === 'coach') ? 2400 : 700, nonImplementation)
+  // Non-strong playbooks (intro/behavioral/technical/…) previously capped at
+  // 700 tokens, which truncated structured explanations mid-answer. 1200
+  // keeps a complete STAR/theory answer inside the cap; concise style still
+  // applies its own tighter ceiling via styleFor.
+  const strongTier = tier === 'strong' || mode === 'coach'
+  return styleFor(style, strongTier ? 2400 : 1200, nonImplementation, strongTier)
+}
+
+// ── Session-budget frugal retry ─────────────────────────────────────────────
+// Free tiers cap tokens per MINUTE, so a 1-hour Live session can exhaust
+// every configured provider mid-session ("API limit exceeded") even though a
+// smaller/faster request would fit the remaining window. When the provider
+// queue exhausts on rate/quota errors BEFORE any answer text was emitted,
+// retry exactly once on the fast tier with a tight cap (and no thinking
+// floor) instead of failing the session. Pinned models are never switched
+// silently — callers gate this on !userPicked.
+export const FRUGAL_MAX_TOKENS = 600
+const FRUGAL_SYSTEM_NOTE = '\n\nSESSION BUDGET LIMIT: the previous provider is rate-limited. Answer CONCISELY — direct answer first, then at most two short supporting sentences; keep any requested code complete but explanation minimal.'
+
+export function isFrugalRetryable(error) {
+  return ['quota', 'rate', 'provider_mixed', 'provider_cooling'].includes(error?.kind) || error?.status === 429
+}
+
+export function frugalRetryDelayMs(error) {
+  const retryAfter = Number(error?.retryAfterMs)
+  return Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter, 4000) : 1500
+}
+
+export function abortableDelay(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(signal.reason || Object.assign(new Error('Aborted'), { name: 'AbortError' })); return }
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(signal.reason || Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+    }
+    const timer = setTimeout(() => {
+      try { signal?.removeEventListener?.('abort', onAbort) } catch {}
+      resolve()
+    }, ms)
+    try { signal?.addEventListener?.('abort', onAbort, { once: true }) } catch {}
+  })
+}
+
+// Automatic provider for Live answers when the user has not pinned a model.
+//   quality  → best route the keys can serve (maximum tiers)
+//   fast     → fast tier (lowest latency, by explicit choice)
+//   balanced → STRONG tier leads. Playbook tiers were an escalation hint for
+//              latency, but under balanced most questions classified 'fast'
+//              and were answered by flash/free-tier models even when a paid
+//              strong key was configured — the single biggest answer-quality
+//              leak. Balanced answers are still token-bounded by the style
+//              caps above, and the full provider queue remains failover
+//              behind the chosen lead (callers pass primaryOnly=false).
+export function automaticHintProvider(strategy, { ignoreCooldown = false } = {}) {
+  if (strategy === 'quality') return pickBestProvider()
+  if (strategy === 'fast') return pickFastProvider({ ignoreCooldown })
+  return pickStrongProvider() || pickFastProvider({ ignoreCooldown })
 }
 
 // Heuristic headroom, not a guarantee of visible output. Applied to the actual
@@ -525,14 +588,9 @@ export async function streamHint({ question, profile = {}, conversationHistory =
   // Claude Opus actually gets you Opus, not gpt-4o-mini. Only when they leave it on
   // Auto do we escalate (fast model for simple Qs, strong for coding/system-design).
   const tier = pb.tier
-  const escalateFast = pickFastProvider()
-  const escalateStrong = pickStrongProvider()
   const userPicked = provider && provider !== 'auto'
   const strategy = ['fast', 'balanced', 'quality'].includes(profile.modelStrategy) ? profile.modelStrategy : 'balanced'
-  const automatic = strategy === 'quality' ? pickBestProvider()
-    : strategy === 'fast' ? escalateFast
-      : (tier === 'strong' ? escalateStrong : escalateFast)
-  const chosen = userPicked ? provider : (automatic || provider)
+  const chosen = userPicked ? provider : (automaticHintProvider(strategy) || provider)
 
   // Apply the verbosity control on top of the tier's base budget.
   const { directive, maxTokens: rawMaxTokens } = hintAnswerStyle(style, tier, mode, promptOptions.nonImplementation)
@@ -540,7 +598,14 @@ export async function streamHint({ question, profile = {}, conversationHistory =
   const quality = interviewAnswerPolicy({ question,classification,style,mode,baseBudget:rawMaxTokens })
   const maxTokens = quality.maxTokens
   const thinkingTokenFloor = THINKING_FLOOR[style] || THINKING_FLOOR.balanced
-  const system = baseSystem + directive + classificationBlock(classification)
+  // Cache-stable layout (prompt-caching research: reuse needs an exact
+  // prefix match, so volatile per-question text must sit AFTER the cached
+  // block — inside it, every turn rewrites the Anthropic cache and breaks
+  // OpenAI prefix reuse; on Groq free tier cached tokens also don't count
+  // toward rate limits). Stable = playbook + style directive; volatile =
+  // classification, requirements, code/diagram contracts for THIS question.
+  const stableSystem = baseSystem + directive
+  const volatileSystem = classificationBlock(classification)
     + answerRequirementBlock(question, profile, classification) + quality.directive
 
   let visibleAnswer = ''
@@ -562,11 +627,7 @@ export async function streamHint({ question, profile = {}, conversationHistory =
     answerPolicy: quality.version, requiresCode: quality.requiresCode,
     ...(ragSources.length ? { ragSources } : {}),
   }
-  await streamText({
-    provider: chosen, primaryOnly: Boolean(userPicked) && primaryOnly === true, maxTokens, thinkingTokenFloor, onProviderEvent,
-    onUsage, signal,
-    messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
-    onToken: tok => {
+  const onHintToken = tok => {
       // After META is parsed, stream tokens as-is (client strips any trailing JSON leak).
       if (skipped) return
       if (metaSent === 'done') { emitProse(tok); return }
@@ -593,8 +654,27 @@ export async function streamHint({ question, profile = {}, conversationHistory =
       onMeta?.({ ...(searchSources.length ? { searchSources } : {}), _routing: routingExtra })
       metaSent = 'done'
       emitProse(buf)
-    }
+  }
+  const runHintStream = (streamProvider, streamMaxTokens, streamFloor, streamStable, streamVolatile, streamPrimaryOnly, streamFrugal = false) => streamText({
+    provider: streamProvider, primaryOnly: streamPrimaryOnly, maxTokens: streamMaxTokens, thinkingTokenFloor: streamFloor, onProviderEvent,
+    onUsage, signal, frugalOnce: streamFrugal,
+    messages: [
+      { role: 'system', content: streamStable },
+      { role: 'system', content: streamVolatile },
+      { role: 'user', content: user },
+    ],
+    onToken: onHintToken,
   })
+  try {
+    await runHintStream(chosen, maxTokens, thinkingTokenFloor, stableSystem, volatileSystem, Boolean(userPicked) && primaryOnly === true)
+  } catch (error) {
+    // Rate/quota exhaustion before any answer text: one frugal retry on the
+    // fast tier (smaller requests fit remaining per-minute windows) instead
+    // of failing a long session. Never for pinned models or partial answers.
+    if (signal?.aborted || skipped || visibleAnswer.trim() || userPicked || !isFrugalRetryable(error)) throw error
+    await abortableDelay(frugalRetryDelayMs(error), signal)
+    await runHintStream(automaticHintProvider('fast', { ignoreCooldown: true }) || chosen, Math.min(maxTokens, FRUGAL_MAX_TOKENS), 0, stableSystem, volatileSystem + FRUGAL_SYSTEM_NOTE, false, true)
+  }
   if (skipped) {
     if (!autoSkip) throw emptyHintOutput()
     return { skipped: true, classification, screenRelevance: relevance }
@@ -642,13 +722,8 @@ async function generateHintImpl({ question, profile = {}, conversationHistory = 
     ? `\n\n${screenBlock}\n(Use the screen evidence above for the CURRENT question. Do not invent pixels. Follow CONTEXT PRECEDENCE in the candidate pack.)`
     : ''
   const userPicked = provider && provider !== 'auto'
-  const escalateFast = pickFastProvider()
-  const escalateStrong = pickStrongProvider()
   const strategy = ['fast', 'balanced', 'quality'].includes(profile.modelStrategy) ? profile.modelStrategy : 'balanced'
-  const automatic = strategy === 'quality' ? pickBestProvider()
-    : strategy === 'fast' ? escalateFast
-      : (pb.tier === 'strong' ? escalateStrong : escalateFast)
-  const chosen = userPicked ? provider : (automatic || provider)
+  const chosen = userPicked ? provider : (automaticHintProvider(strategy) || provider)
   const { directive, maxTokens: rawMaxTokens } = hintAnswerStyle(style, pb.tier, mode, promptOptions.nonImplementation)
   const quality = interviewAnswerPolicy({ question,classification,style,mode,baseBudget:rawMaxTokens })
   const maxTokens = quality.maxTokens
@@ -666,13 +741,35 @@ ${autoSkip ? '{ "skip": true } if this is NOT an interview question, OR ' : ''}{
   "fullAnswer": "<the spoken answer or coaching guide; escape newlines inside this string>"
 }`
 
-  const hint = await completeJSON({
-    maxTokens, thinkingTokenFloor, provider: chosen, primaryOnly: Boolean(userPicked) && primaryOnly === true, signal,
-    messages: [
-      { role: 'system', content: baseSystem + directive + classificationBlock(classification) + answerRequirementBlock(question, profile, classification) + quality.directive + schemaNote },
-      { role: 'user', content: buildHintUserContext({ question, packed, conversationHistory, searchBlock, followParent, screenNote }) },
-    ],
-  })
+  // Same cache-stable split as the streaming path: transport contract
+  // (schemaNote) is stable per session, contracts/requirements are volatile.
+  const hintMessages = [
+    { role: 'system', content: baseSystem + directive + schemaNote },
+    { role: 'system', content: classificationBlock(classification) + answerRequirementBlock(question, profile, classification) + quality.directive },
+    { role: 'user', content: buildHintUserContext({ question, packed, conversationHistory, searchBlock, followParent, screenNote }) },
+  ]
+  let hint
+  try {
+    hint = await completeJSON({
+      maxTokens, thinkingTokenFloor, provider: chosen, primaryOnly: Boolean(userPicked) && primaryOnly === true, signal,
+      messages: hintMessages,
+    })
+  } catch (error) {
+    // Same frugal last resort as the streaming path: rate/quota exhaustion
+    // retries once, smaller and on the fast tier, instead of failing the
+    // session. Never for pinned models (explicit choice is honored).
+    if (signal?.aborted || userPicked || !isFrugalRetryable(error)) throw error
+    await abortableDelay(frugalRetryDelayMs(error), signal)
+    hint = await completeJSON({
+      maxTokens: Math.min(maxTokens, FRUGAL_MAX_TOKENS), thinkingTokenFloor: 0,
+      provider: automaticHintProvider('fast', { ignoreCooldown: true }) || chosen, frugalOnce: true, signal,
+      messages: [
+        hintMessages[0],
+        { role: 'system', content: hintMessages[1].content + FRUGAL_SYSTEM_NOTE },
+        hintMessages[2],
+      ],
+    })
+  }
   signal?.throwIfAborted()
 
   if (hint?.skip) {

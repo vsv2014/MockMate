@@ -15,11 +15,10 @@ describe('static site backend address', () => {
   })
 
   it('never assumes the static host serves sign-in', () => {
-    expect(apiBase('https://site.example', {}, source.replace(/var HOSTED_API = '[^']*';/, "var HOSTED_API = '';"))).toBe('')
+    expect(apiBase('https://site.example')).toBe('')
   })
 
   it('uses the configured hosted backend without a trailing slash', () => {
-    const configured = source.replace(/var HOSTED_API = '[^']*';/, "var HOSTED_API = 'https://api.example/';")
-    expect(apiBase('https://site.example', {}, configured)).toBe('https://api.example')
+    expect(apiBase('https://site.example', { MOCKMATE_WEB_AUTH_API_BASE: 'https://api.example/' })).toBe('https://api.example')
   })
 })

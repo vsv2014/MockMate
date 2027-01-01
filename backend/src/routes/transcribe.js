@@ -5,6 +5,7 @@ import { effectivePlan, limitFor } from '../plans.js'
 import { store, currentPeriod } from '../store.js'
 import { executeTranscription } from '../arch.js'
 import { SPEECH_MODELS } from '../../../shared/modelRegistry.js'
+import { dispatchMeteredUsage, reserveMeteredUsage, settleMeteredUsage } from '../usageLeaseExecutor.js'
 
 const router = Router()
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024, files: 1 } })
@@ -109,9 +110,47 @@ export function audioDurationSeconds(file) {
   return duration
 }
 
+const UPLOAD_LEASE_TTL_MS = 60_000
+const UPLOAD_DISPATCH_TTL_MS = 120_000
+const UPLOAD_HEARTBEAT_MS = 30_000
+
+async function reserveUploadReservation(backend, req, period, limit, seconds, providerAttempted = false) {
+  const reservation = await reserveMeteredUsage(backend, {
+    userId: req.userId, period, kind: 'stt', limit, units: seconds,
+    ttlMs: UPLOAD_LEASE_TTL_MS, now: Date.now(), providerAttempted,
+  }, input => backend.reserveSttUsage(input.userId, input.period, input.limit, input.units))
+  if (!reservation || (reservation.durable && reservation.state !== 'reserved')) return null
+  return { userId: req.userId, seconds, period, reservation, topUps: [] }
+}
+
+async function settleLease(lease, refundUnits, reason = 'upload_closed') {
+  if (!lease?.reservation) return null
+  const backend = store()
+  return settleMeteredUsage(backend, lease.reservation, {
+    refundUnits, reason,
+    legacyRelease: refund => backend.releaseSttUsage(lease.userId, lease.period, refund),
+  })
+}
+
+async function releaseLease(req, lease, seconds = null, reason = 'upload_closed') {
+  if (!lease?.period) return
+  const targets = seconds == null ? [lease, ...(lease.topUps || [])] : [lease]
+  let firstError = null
+  for (const target of targets) {
+    const refund = seconds == null ? target.seconds : Math.max(0, Math.floor(Number(seconds) || 0))
+    try { await settleLease(target, refund, reason) }
+    catch (error) {
+      console.error('[transcribe] usage release failed:', error?.message)
+      firstError ||= error
+    }
+  }
+  if (firstError) throw firstError
+}
+
 async function reserveUploadLease(req) {
   if (!process.env.MONGO_URI) return { seconds: 0, period: null }
-  const user = await store().findUserById(req.userId)
+  const backend = store()
+  const user = await backend.findUserById(req.userId)
   if (!user) throw routeError('Your session expired. Please sign in again.', 401, 'unauthorized')
   const period = currentPeriod()
   const limit = limitFor(effectivePlan(user)).sttSeconds
@@ -119,21 +158,27 @@ async function reserveUploadLease(req) {
   // Small safety margin absorbs container-vs-provider rounding differences. The
   // unused portion is released after a successful transcription.
   const seconds = mediaSeconds + DURATION_SAFETY_SECONDS
-  const reserved = await store().reserveSttUsage(req.userId, period, limit, seconds)
-  if (!reserved) {
+  const lease = await reserveUploadReservation(backend, req, period, limit, seconds)
+  if (!lease) {
     throw routeError('You don’t have enough voice-transcription allowance remaining for this recording. Shorten it, wait for your next billing period, or upgrade.', 402, 'stt_quota_exhausted')
   }
-  return { seconds, period }
-}
-
-async function releaseLease(req, lease, seconds = lease?.seconds || 0) {
-  const delta = Math.max(0, Math.floor(Number(seconds) || 0))
-  if (!lease?.period || !delta) return
-  try { await store().releaseSttUsage(req.userId, lease.period, delta) }
-  catch (error) {
-    console.error('[transcribe] usage release failed:', error?.message)
-    throw error
+  lease.mediaSeconds = mediaSeconds
+  if (lease.reservation.durable) {
+    try {
+      await dispatchMeteredUsage(backend, lease.reservation, {
+        expiresAt: Date.now() + UPLOAD_DISPATCH_TTL_MS,
+        ttlMs: UPLOAD_LEASE_TTL_MS,
+        heartbeatIntervalMs: UPLOAD_HEARTBEAT_MS,
+        onHeartbeatError: error => console.error('[transcribe] usage lease heartbeat failed:', error?.message || error),
+      })
+    } catch (error) {
+      // No provider call has started. Try to refund the undispatched lease;
+      // reconciliation remains responsible if this cleanup write also fails.
+      await releaseLease(req, lease, lease.seconds, 'upload_dispatch_failed').catch(() => {})
+      throw routeError('Voice-transcription metering is temporarily unavailable.', 503, 'metering_unavailable')
+    }
   }
+  return lease
 }
 
 async function transcribeWithDeepgram(file, language, signal) {
@@ -173,6 +218,7 @@ router.post('/', requireAuth, upload.single('audio'), async (req, res) => {
   res.once('close', () => { if (!res.writableEnded) requestAbort.abort(new Error('client_disconnected')) })
   let lease = null
   let settled = false
+  let providerCompleted = false
 
   try {
     lease = await reserveUploadLease(req)
@@ -208,34 +254,55 @@ router.post('/', requireAuth, upload.single('audio'), async (req, res) => {
     }
 
     if (lease?.seconds) {
-      const actual = Math.max(1, Math.ceil(Number(duration) || 0))
+      providerCompleted = true
+      // Provider metadata can be absent or rounded down. Never refund the
+      // server-probed media duration merely because that metadata is missing.
+      const actual = Math.max(lease.mediaSeconds || 1, Math.ceil(Number(duration) || 0))
       if (actual > lease.seconds) {
         // This should only happen if provider metadata materially disagrees with
         // the container duration. Reserve the difference before returning the
-        // paid result; fail closed if there is no room. (If the user vanished
-        // mid-request, limit falls to 0 → 402, and the original reservation stays
-        // charged: never exceed the cap.)
+        // paid result; fail closed if there is no room. The top-up is marked as
+        // provider-attempted because the provider has already spent this time.
         const extra = actual - lease.seconds
         const user = await store().findUserById(req.userId)
         const limit = user ? limitFor(effectivePlan(user)).sttSeconds : 0
-        const toppedUp = user && await store().reserveSttUsage(req.userId, lease.period, limit, extra)
-        if (!toppedUp) {
-          settled = true // keep the original reservation charged; never exceed the cap
+        const topUp = user && await reserveUploadReservation(store(), req, lease.period, limit, extra, true)
+        if (topUp) lease.topUps.push(topUp)
+        if (!topUp) {
+          // Keep the original reservation charged; never exceed the cap or
+          // refund possible provider spend while returning the quota error.
+          await releaseLease(req, lease, 0, 'upload_topup_rejected').catch(() => {})
+          settled = true
           return res.status(402).json({ error: 'This recording exceeds your remaining voice-transcription allowance.', code: 'stt_quota_exhausted' })
         }
-        lease.seconds += extra
+        // No heartbeat is needed after the provider result. Settle the top-up
+        // as consumed immediately; providerAttempted also makes a crash before
+        // this write conservative during watchdog reconciliation.
+        await settleLease(topUp, 0, 'upload_topup_consumed').catch(error => {
+          console.error('[transcribe] top-up settlement failed:', error?.message)
+        })
       }
-      // Mark settled before refunding only the rounding margin: if the margin
-      // refund fails transiently, do NOT fall into catch and refund the entire
-      // consumed lease or fail a completed transcription with HTTP 503.
+      // Mark settled before refunding only the unused portion: if the refund
+      // fails transiently, do NOT fall into catch and refund consumed work.
       settled = true
-      const unused = Math.max(0, lease.seconds - actual)
-      if (unused) await releaseLease(req, lease, unused).catch(() => {})
+      const initialConsumed = Math.min(actual, lease.seconds)
+      const initialUnused = Math.max(0, lease.seconds - initialConsumed)
+      await releaseLease(req, lease, initialUnused, 'upload_consumed').catch(() => {})
     }
     settled = true
     res.json({ transcript, duration, degraded: outcome.degraded, provider: outcome.provider })
   } catch (error) {
-    if (!settled && lease?.seconds) await releaseLease(req, lease).catch(() => {})
+    if (!settled && lease?.seconds) {
+      if (providerCompleted) {
+        // A provider result may already have consumed paid audio. Never turn a
+        // later metering/top-up error into a full refund of that work.
+        for (const target of [lease, ...(lease.topUps || [])]) {
+          await settleLease(target, 0, 'upload_provider_completed').catch(() => {})
+        }
+      } else {
+        await releaseLease(req, lease).catch(() => {})
+      }
+    }
     if (requestAbort.signal.aborted || error?.name === 'AbortError') return
     console.error('[transcribe] failed:', error?.message || error)
     const status = Number(error?.status) || 503

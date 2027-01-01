@@ -34,6 +34,18 @@ export function isActiveModelRecord(record) {
   if (['deprecated', 'retired', 'sunset', 'sunsetted', 'disabled', 'inactive'].includes(lifecycle)) return false
   if (record.deprecated === true || record.is_deprecated === true || record.retired === true || record.is_retired === true) return false
   if (record.deprecated_at && lifecycle !== 'active') return false
+  // Expiration-aware discovery (OpenRouter publishes `expiration_date` on
+  // /api/v1/models records — the date after which the route may be removed,
+  // applying equally to `:free` and `:batch` variants). A past date means
+  // the route is gone even if the provider still lists the record. OpenRouter
+  // uses a year-2098 date as its "no retirement planned" sentinel, so far-
+  // future dates are ignored rather than treated as real deadlines. Invalid
+  // or missing values are ignored (missing metadata never implies expiry).
+  const expiration = String(record.expiration_date || record.expires_at || record.expiry_date || '').slice(0, 10)
+  if (/^\d{4}-\d{2}-\d{2}$/.test(expiration)) {
+    const year = Number(expiration.slice(0, 4))
+    if (year < 2098 && expiration <= new Date().toISOString().slice(0, 10)) return false
+  }
   return true
 }
 

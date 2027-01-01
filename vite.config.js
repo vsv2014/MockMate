@@ -1,8 +1,9 @@
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { configDefaults } from 'vitest/config'
 import { readFileSync } from 'fs'
+import { WEB_AUTH_ENV_KEYS, webAuthConfigPlugin } from './scripts/web-auth-config.mjs'
 
 // App version injected at build time so the renderer (What's New modal) can show it without an
 // IPC round-trip — works in the browser dev server and the packaged app alike.
@@ -25,9 +26,9 @@ const journeyPreviewEntry = {
   },
 }
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   define: { __APP_VERSION__: JSON.stringify(pkg.version) },
-  plugins: [react(), tailwindcss(), journeyPreviewEntry],
+  plugins: [react(), tailwindcss(), journeyPreviewEntry, webAuthConfigPlugin(loadEnv(mode, process.cwd(), WEB_AUTH_ENV_KEYS))],
   build: {
     chunkSizeWarningLimit: 550,
     rolldownOptions: {
@@ -73,4 +74,4 @@ export default defineConfig({
       '/api': 'http://localhost:3002'
     }
   }
-})
+}))

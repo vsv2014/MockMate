@@ -4,6 +4,14 @@ import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
 import { hostedPreferences } from '../../shared/preferences/index.js'
+import {
+  findUsageLease, makeUsageLease, normalizeRefundUnits, normalizeUsageLeaseIdentity,
+  normalizeUsageLeaseReservation, sameLeaseReservation, usageLeaseField, usageLeaseResult,
+} from './usageLeaseUtils.js'
+import {
+  normalizeSttStreamAcquisition, normalizeSttStreamHeartbeat, normalizeSttStreamIdentity,
+  normalizeSttStreamReconcileOptions, sttStreamSlotFromDocument,
+} from './sttStreamUtils.js'
 
 const useMongo = () => Boolean(String(process.env.MONGO_URI || '').trim())
 
@@ -29,10 +37,16 @@ function duplicateUserError() {
   return error
 }
 
+function sttStreamConflictError() {
+  const error = new Error('STT stream ID was already used for a different owner')
+  error.code = 'STT_STREAM_CONFLICT'
+  return error
+}
+
 function makeFileBackend() {
   const dir = process.env.MOCKMATE_DATA_DIR || path.join(process.cwd(), '.data')
   const file = path.join(dir, 'auth-db.json')
-  let db = { users: [], usage: [], sttTickets: [] }
+  let db = { users: [], usage: [], sttTickets: [], sttStreamSlots: [] }
   let mutationChain = Promise.resolve()
   let activeMutation = null
 
@@ -44,11 +58,15 @@ function makeFileBackend() {
       const backup = path.join(dir, `auth-db.corrupt.${Date.now()}.json`)
       try { fs.copyFileSync(file, backup) } catch {}
       console.error(`[store] load failed; preserved corrupt DB at ${backup}:`, error.message)
-      db = { users: [], usage: [], sttTickets: [] }
+      db = { users: [], usage: [], sttTickets: [], sttStreamSlots: [] }
     }
     if (!db.users) db.users = []
     if (!db.usage) db.usage = []
     if (!db.sttTickets) db.sttTickets = []
+    if (!db.sttStreamSlots) db.sttStreamSlots = []
+    // Usage rows predate durable leases. Add the additive array in memory; the
+    // next durable mutation persists it without rewriting unrelated user data.
+    for (const row of db.usage) if (!Array.isArray(row.leases)) row.leases = []
   }
 
   function persist() {
@@ -151,12 +169,17 @@ function makeFileBackend() {
     },
     async deleteUser(id) {
       const usersBefore = db.users; const usageBefore = db.usage; const ticketsBefore = db.sttTickets
+      const streamSlotsBefore = db.sttStreamSlots
       const nextUsers = db.users.filter(u => String(u.id) !== String(id))
       if (nextUsers.length === db.users.length) return false
       db.users = nextUsers
       db.usage = db.usage.filter(r => String(r.userId) !== String(id))
       db.sttTickets = db.sttTickets.filter(r => String(r.userId) !== String(id))
-      try { await persist(); return true } catch (error) { db.users = usersBefore; db.usage = usageBefore; db.sttTickets = ticketsBefore; throw error }
+      db.sttStreamSlots = db.sttStreamSlots.filter(r => String(r.userId) !== String(id))
+      try { await persist(); return true } catch (error) {
+        db.users = usersBefore; db.usage = usageBefore; db.sttTickets = ticketsBefore; db.sttStreamSlots = streamSlotsBefore
+        throw error
+      }
     },
     async getUsage(userId, period) { return db.usage.find(r => String(r.userId) === String(userId) && r.period === period) || { userId: String(userId), period, llmCalls: 0, sttSeconds: 0 } },
     async addUsage(userId, period, { llmCalls = 0, sttSeconds = 0 }) {
@@ -202,6 +225,249 @@ function makeFileBackend() {
       await persist()
       return true
     },
+    // Durable usage leases live in the same Usage document as the counters.
+    // Reservation, dispatch, refund request and settlement therefore commit
+    // atomically in file mode; Mongo uses the equivalent single-document update.
+    async reserveUsageLease(input) {
+      const spec = normalizeUsageLeaseReservation(input)
+      let row = db.usage.find(item => String(item.userId) === spec.userId && item.period === spec.period)
+      const existing = findUsageLease(row, spec.leaseId)
+      if (existing) {
+        if (!sameLeaseReservation(existing, spec)) {
+          const error = new Error('Usage lease ID was already used for a different reservation')
+          error.code = 'USAGE_LEASE_CONFLICT'
+          throw error
+        }
+        return existing
+      }
+      const current = Number(row?.[spec.field] || 0)
+      if (Number.isFinite(spec.limit) && current + spec.units > spec.limit) return null
+      if (!row) {
+        row = { userId: spec.userId, period: spec.period, llmCalls: 0, sttSeconds: 0, leases: [] }
+        db.usage.push(row)
+      }
+      if (!Array.isArray(row.leases)) row.leases = []
+      const lease = makeUsageLease(spec)
+      row.leases.push(lease)
+      row[spec.field] = current + spec.units
+      await persist()
+      return lease
+    },
+    async markUsageLeaseDispatched(input) {
+      const identity = normalizeUsageLeaseIdentity(input)
+      const row = db.usage.find(item => String(item.userId) === identity.userId && item.period === identity.period)
+      const lease = findUsageLease(row, identity.leaseId)
+      if (!lease || lease.ownerId !== identity.ownerId || lease.state !== 'reserved'
+          || Number(lease.expiresAt) <= identity.now) return null
+      const expiresAt = input.expiresAt === undefined
+        ? lease.expiresAt
+        : Number(input.expiresAt)
+      if (!Number.isSafeInteger(expiresAt) || expiresAt <= identity.now) {
+        throw new Error('Invalid dispatched lease expiry')
+      }
+      lease.state = 'dispatched'
+      lease.dispatchedAt = identity.now
+      lease.expiresAt = expiresAt
+      lease.updatedAt = identity.now
+      await persist()
+      return lease
+    },
+    async heartbeatUsageLease(input) {
+      const identity = normalizeUsageLeaseIdentity(input)
+      const ttlMs = Number(input.ttlMs ?? 300_000)
+      if (!Number.isSafeInteger(ttlMs) || ttlMs < 1) throw new Error('Invalid usage lease heartbeat TTL')
+      const row = db.usage.find(item => String(item.userId) === identity.userId && item.period === identity.period)
+      const lease = findUsageLease(row, identity.leaseId)
+      if (!lease || lease.ownerId !== identity.ownerId || lease.state !== 'dispatched'
+          || Number(lease.expiresAt) <= identity.now) return null
+      const expiresAt = identity.now + ttlMs
+      if (expiresAt <= Number(lease.expiresAt)) return lease
+      lease.expiresAt = expiresAt
+      lease.updatedAt = identity.now
+      await persist()
+      return lease
+    },
+    async requestUsageLeaseSettlement(input) {
+      const identity = normalizeUsageLeaseIdentity(input)
+      const row = db.usage.find(item => String(item.userId) === identity.userId && item.period === identity.period)
+      const lease = findUsageLease(row, identity.leaseId)
+      if (!lease || lease.ownerId !== identity.ownerId) return null
+      const refund = normalizeRefundUnits(input.refundUnits, lease.reservedUnits)
+      if (lease.providerAttempted && refund !== 0) {
+        const error = new Error('Provider-attempted leases cannot be refunded')
+        error.code = 'USAGE_LEASE_ACCOUNTING_CONFLICT'
+        throw error
+      }
+      if (lease.state === 'settled') {
+        if (Number(lease.refundedUnits ?? lease.refundUnits ?? 0) !== refund) {
+          const error = new Error('Usage lease was already settled with a different refund')
+          error.code = 'USAGE_LEASE_CONFLICT'
+          throw error
+        }
+        return lease
+      }
+      if (lease.state === 'closing') {
+        if (Number(lease.refundUnits) !== refund) {
+          const error = new Error('Usage lease settlement was already requested with a different refund')
+          error.code = 'USAGE_LEASE_CONFLICT'
+          throw error
+        }
+        return lease
+      }
+      if (!['reserved', 'dispatched'].includes(lease.state)) return null
+      lease.state = 'closing'
+      lease.refundUnits = refund
+      lease.settlementRequestedAt = identity.now
+      lease.updatedAt = identity.now
+      lease.reason = String(input.reason || 'executor_closed').slice(0, 80)
+      await persist()
+      return lease
+    },
+    async settleUsageLease(input) {
+      const identity = normalizeUsageLeaseIdentity(input)
+      const row = db.usage.find(item => String(item.userId) === identity.userId && item.period === identity.period)
+      const lease = findUsageLease(row, identity.leaseId)
+      if (!lease || lease.ownerId !== identity.ownerId) return null
+      if (lease.state === 'settled') return usageLeaseResult('already_settled', lease)
+      if (lease.state !== 'closing') return null
+      const field = usageLeaseField(lease.kind)
+      const refund = normalizeRefundUnits(lease.refundUnits, lease.reservedUnits)
+      const balance = Number(row[field] || 0)
+      if (balance < refund) {
+        const error = new Error('Usage lease refund exceeds the durable counter balance')
+        error.code = 'USAGE_LEASE_ACCOUNTING_CONFLICT'
+        throw error
+      }
+      row[field] = balance - refund
+      lease.state = 'settled'
+      lease.refundedUnits = refund
+      lease.consumedUnits = Number(lease.reservedUnits) - refund
+      lease.settledAt = identity.now
+      lease.updatedAt = identity.now
+      await persist()
+      return usageLeaseResult('settled', lease)
+    },
+    async reconcileUsageLeases(options = {}) {
+      const at = Number(options.now ?? Date.now())
+      if (!Number.isSafeInteger(at) || at < 0) throw new Error('Invalid reconciliation time')
+      const retryAfterMs = Number(options.retryAfterMs ?? 0)
+      const maxCandidates = Number(options.maxCandidates ?? 100)
+      if (!Number.isSafeInteger(retryAfterMs) || retryAfterMs < 0
+          || !Number.isSafeInteger(maxCandidates) || maxCandidates < 1) throw new Error('Invalid reconciliation options')
+      const candidates = []
+      for (const row of db.usage) {
+        if (options.userId && String(row.userId) !== String(options.userId)) continue
+        if (options.period && row.period !== options.period) continue
+        for (const lease of row.leases || []) {
+          const expired = ['reserved', 'dispatched'].includes(lease.state)
+            && Number(lease.expiresAt) <= at
+          const closingDue = lease.state === 'closing'
+            && Number(lease.settlementRequestedAt) <= at - retryAfterMs
+          if (expired || closingDue) candidates.push({ row, lease, expired })
+        }
+      }
+      candidates.sort((a, b) => Number(a.lease.expiresAt || a.lease.settlementRequestedAt)
+        - Number(b.lease.expiresAt || b.lease.settlementRequestedAt))
+      const selected = candidates.slice(0, maxCandidates)
+      const result = { candidates: selected.length, requested: 0, settled: 0, alreadySettled: 0, skipped: 0, errors: 0 }
+      for (const candidate of selected) {
+        const { row, lease, expired } = candidate
+        try {
+          let current = lease
+          if (expired) {
+            current = await backend.requestUsageLeaseSettlement({
+              userId: String(row.userId), period: row.period,
+              leaseId: lease.leaseId, ownerId: lease.ownerId,
+              refundUnits: lease.state === 'reserved' && !lease.providerAttempted ? lease.reservedUnits : 0,
+              now: at, reason: lease.state === 'reserved'
+                ? (lease.providerAttempted ? 'expired_provider_attempted' : 'expired_undispatched')
+                : 'expired_dispatched',
+            })
+            if (!current) { result.skipped += 1; continue }
+            result.requested += 1
+          }
+          const settled = await backend.settleUsageLease({
+            userId: String(row.userId), period: row.period,
+            leaseId: lease.leaseId, ownerId: lease.ownerId, now: at,
+          })
+          if (settled?.status === 'settled') result.settled += 1
+          else if (settled?.status === 'already_settled') result.alreadySettled += 1
+          else result.skipped += 1
+        } catch {
+          result.errors += 1
+          console.error('[store] usage lease reconciliation failed')
+        }
+      }
+      return result
+    },
+    async acquireSttStream(input) {
+      const spec = normalizeSttStreamAcquisition(input)
+      const claims = db.sttStreamSlots
+      const isLive = row => Number.isFinite(Number(row.expiresAt)) && Number(row.expiresAt) > spec.now
+      const existing = claims.find(row => row.streamId === spec.streamId && isLive(row))
+      if (existing) {
+        if (String(existing.userId) !== spec.userId || existing.ownerId !== spec.ownerId) {
+          const error = new Error('STT stream ID was already used for a different owner')
+          error.code = 'STT_STREAM_CONFLICT'
+          throw error
+        }
+        return existing
+      }
+      // Expired claims do not consume capacity, but reconciliation owns their
+      // bounded cleanup. Only an expired claim with the same stream ID is
+      // replaced when a new claim is committed.
+      const retained = claims.filter(row => row.streamId !== spec.streamId || isLive(row))
+      const activeClaims = retained.filter(isLive)
+      const userClaims = activeClaims.filter(row => String(row.userId) === spec.userId).length
+      if (userClaims >= spec.maxStreams || activeClaims.length >= spec.globalMaxStreams) return null
+      const claim = {
+        userId: spec.userId, streamId: spec.streamId, ownerId: spec.ownerId,
+        expiresAt: spec.expiresAt, acquiredAt: spec.now, updatedAt: spec.now,
+      }
+      db.sttStreamSlots = [...retained, claim]
+      await persist()
+      return claim
+    },
+    async heartbeatSttStream(input) {
+      const spec = normalizeSttStreamHeartbeat(input)
+      const row = db.sttStreamSlots.find(item => String(item.userId) === spec.userId
+        && item.streamId === spec.streamId && item.ownerId === spec.ownerId)
+      if (!row) return null
+      const expiresAt = Number(row.expiresAt)
+      if (!Number.isFinite(expiresAt) || expiresAt <= spec.now) return null
+      if (spec.expiresAt <= expiresAt) return row
+      row.expiresAt = spec.expiresAt
+      row.updatedAt = spec.now
+      await persist()
+      return row
+    },
+    async releaseSttStream(input) {
+      const spec = normalizeSttStreamIdentity(input)
+      const index = db.sttStreamSlots.findIndex(item => String(item.userId) === spec.userId
+        && item.streamId === spec.streamId && item.ownerId === spec.ownerId)
+      if (index < 0) return false
+      db.sttStreamSlots.splice(index, 1)
+      await persist()
+      return true
+    },
+    async reconcileSttStreams(options = {}) {
+      const spec = normalizeSttStreamReconcileOptions(options)
+      const isExpired = row => {
+        const expiresAt = Number(row.expiresAt)
+        return !Number.isFinite(expiresAt) || expiresAt <= spec.now
+      }
+      const candidates = db.sttStreamSlots
+        .filter(isExpired)
+        .sort((a, b) => (Number.isFinite(Number(a.expiresAt)) ? Number(a.expiresAt) : 0)
+          - (Number.isFinite(Number(b.expiresAt)) ? Number(b.expiresAt) : 0))
+        .slice(0, spec.maxCandidates)
+      // Remove exactly the selected rows. Repeated identities in a damaged or
+      // legacy registry must not make one bounded cleanup remove extra rows.
+      const selected = new Set(candidates)
+      db.sttStreamSlots = db.sttStreamSlots.filter(row => !selected.has(row))
+      if (candidates.length) await persist()
+      return { candidates: candidates.length, released: candidates.length }
+    },
     async issueSttTicket(tokenHash, userId, expiresAt) {
       const before = [...db.sttTickets]
       const now = Date.now()
@@ -222,12 +488,29 @@ function makeFileBackend() {
   for (const method of [
     'createUser', 'updateUser', 'consumeVerifyToken', 'resetPassword', 'deleteUser',
     'addUsage', 'reserveLlmUsage', 'releaseLlmUsage', 'reserveSttUsage', 'releaseSttUsage',
+    'reserveUsageLease', 'markUsageLeaseDispatched', 'heartbeatUsageLease',
+    'requestUsageLeaseSettlement', 'settleUsageLease',
+    'acquireSttStream', 'heartbeatSttStream', 'releaseSttStream', 'reconcileSttStreams',
     'issueSttTicket', 'consumeSttTicket',
   ]) {
     const operation = backend[method]
     backend[method] = (...args) => mutate(() => operation.apply(backend, args))
   }
   return backend
+}
+
+function mongoLeaseArrayFilter(match) {
+  return Object.fromEntries(Object.entries(match).map(([key, value]) => [`lease.${key}`, value]))
+}
+
+function mongoLeaseSet(changes) {
+  return Object.fromEntries(Object.entries(changes).map(([key, value]) => [`leases.$[lease].${key}`, value]))
+}
+
+function mongoLeaseFromDocument(document, leaseId) {
+  if (!document) return null
+  const value = typeof document.toObject === 'function' ? document.toObject() : document
+  return findUsageLease(value, leaseId)
 }
 
 async function makeMongoBackend() {
@@ -243,11 +526,50 @@ async function makeMongoBackend() {
     resetTokenHash: { type: String, default: null, index: true }, resetTokenExp: { type: Number, default: null },
     tokenVersion: { type: Number, default: 0 }, lastLogin: { type: Date },
   }, { timestamps: true })
+  const usageLeaseSchema = new mongoose.Schema({
+    leaseId: { type: String, required: true },
+    ownerId: { type: String, required: true },
+    kind: { type: String, enum: ['stt', 'llm'], required: true },
+    state: { type: String, enum: ['reserved', 'dispatched', 'closing', 'settled'], required: true },
+    reservedUnits: { type: Number, required: true },
+    refundedUnits: { type: Number, default: 0 },
+    consumedUnits: { type: Number, default: 0 },
+    expiresAt: { type: Number, required: true },
+    createdAt: { type: Number, required: true },
+    updatedAt: { type: Number, required: true },
+    dispatchedAt: { type: Number, default: null },
+    settlementRequestedAt: { type: Number, default: null },
+    refundUnits: { type: Number, default: 0 },
+    settledAt: { type: Number, default: null },
+    reason: { type: String, default: null },
+    providerAttempted: { type: Boolean, default: false },
+  }, { _id: false })
   const usageSchema = new mongoose.Schema({
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true }, period: { type: String, required: true },
     llmCalls: { type: Number, default: 0 }, sttSeconds: { type: Number, default: 0 },
+    leases: { type: [usageLeaseSchema], default: [] },
   }, { timestamps: true })
   usageSchema.index({ userId: 1, period: 1 }, { unique: true })
+  // A lease ID is globally unique even when a caller retries a reservation.
+  // The partial predicate excludes pre-lease rows and empty lease arrays, so
+  // multiple Usage documents without leases cannot collide on a null key.
+  usageSchema.index({ 'leases.leaseId': 1 }, {
+    unique: true,
+    partialFilterExpression: { 'leases.leaseId': { $type: 'string' } },
+    name: 'usage_lease_id_unique',
+  })
+  const sttStreamClaimSchema = new mongoose.Schema({
+    userId: { type: String, required: true },
+    streamId: { type: String, required: true },
+    ownerId: { type: String, required: true },
+    expiresAt: { type: Number, required: true },
+    acquiredAt: { type: Number, required: true },
+    updatedAt: { type: Number, required: true },
+  }, { _id: false })
+  const sttStreamRegistrySchema = new mongoose.Schema({
+    _id: { type: String, default: 'global' },
+    claims: { type: [sttStreamClaimSchema], default: [] },
+  }, { collection: 'stt_stream_registry', timestamps: true })
   const sttTicketSchema = new mongoose.Schema({
     tokenHash: { type: String, required: true, unique: true, index: true },
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
@@ -257,8 +579,42 @@ async function makeMongoBackend() {
   const User = mongoose.models.User || mongoose.model('User', userSchema)
   const Usage = mongoose.models.Usage || mongoose.model('Usage', usageSchema)
   const SttTicket = mongoose.models.SttTicket || mongoose.model('SttTicket', sttTicketSchema)
+  const SttStreamRegistry = mongoose.models.SttStreamRegistry
+    || mongoose.model('SttStreamRegistry', sttStreamRegistrySchema)
   const lean = u => (u ? { ...u.toObject(), id: String(u._id) } : null)
-  return {
+  const streamRegistryId = 'global'
+  const streamRegistryCollection = SttStreamRegistry.collection
+  // Mongo's clock is authoritative for distributed stream leases. Convert
+  // numeric and legacy Date values to epoch milliseconds inside the update,
+  // rather than trusting a process's potentially skewed wall clock.
+  const mongoStreamMillis = value => ({ $convert: {
+    input: value, to: 'long', onError: 0, onNull: 0,
+  } })
+  const mongoStreamNow = mongoStreamMillis('$$NOW')
+  const mongoStreamClaimMillis = (variable, field = 'expiresAt') => mongoStreamMillis(`$$${variable}.${field}`)
+  const mongoStreamClaims = { $ifNull: ['$claims', []] }
+  const readMongoStreamNow = async () => {
+    const hello = await mongoose.connection.db.command({ hello: 1 })
+    const localTime = hello?.localTime
+    const value = localTime instanceof Date ? localTime.getTime()
+      : typeof localTime === 'number' ? localTime : new Date(localTime).getTime()
+    if (!Number.isSafeInteger(value) || value < 1) throw new Error('Mongo server clock unavailable')
+    return value
+  }
+  const ensureStreamRegistry = async () => {
+    try {
+      await SttStreamRegistry.updateOne({ _id: streamRegistryId }, { $setOnInsert: { claims: [] } }, { upsert: true })
+    } catch (error) {
+      // Another process may create the singleton registry at the same time.
+      if (error?.code !== 11000) throw error
+    }
+  }
+  const readStreamRegistry = async () => {
+    const document = await SttStreamRegistry.findById(streamRegistryId).lean()
+    return document || { _id: streamRegistryId, claims: [] }
+  }
+  const streamClaim = (registry, streamId) => registry?.claims?.find(row => row.streamId === streamId) || null
+  const backend = {
     async init() { mongoose.set('strictQuery', true); await mongoose.connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 8000 }); console.log('[store] mongo connected:', mongoose.connection.name) },
     isReady() { return mongoose.connection.readyState === 1 },
     async close() { if (mongoose.connection.readyState !== 0) await mongoose.disconnect() },
@@ -318,6 +674,11 @@ async function makeMongoBackend() {
         User.deleteOne({ _id: id }, { session }),
         Usage.deleteMany({ userId: id }, { session }),
         SttTicket.deleteMany({ userId: id }, { session }),
+        SttStreamRegistry.updateOne(
+          { _id: streamRegistryId },
+          { $pull: { claims: { userId: String(id) } } },
+          { session },
+        ),
       ])
       return result.deletedCount === 1
     },
@@ -362,6 +723,436 @@ async function makeMongoBackend() {
       }
       return true
     },
+    async reserveUsageLease(input) {
+      const spec = normalizeUsageLeaseReservation(input)
+      try {
+        await Usage.updateOne({ userId: spec.userId, period: spec.period }, {
+          $setOnInsert: { llmCalls: 0, sttSeconds: 0, leases: [] },
+        }, { upsert: true })
+      } catch (error) { if (error?.code !== 11000) throw error }
+
+      const existingDocument = await Usage.findOne({
+        userId: spec.userId, period: spec.period, 'leases.leaseId': spec.leaseId,
+      }).lean()
+      const existing = mongoLeaseFromDocument(existingDocument, spec.leaseId)
+      if (existing) {
+        if (!sameLeaseReservation(existing, spec)) {
+          const error = new Error('Usage lease ID was already used for a different reservation')
+          error.code = 'USAGE_LEASE_CONFLICT'
+          throw error
+        }
+        return existing
+      }
+
+      const filter = {
+        userId: spec.userId, period: spec.period, 'leases.leaseId': { $ne: spec.leaseId },
+      }
+      if (Number.isFinite(spec.limit)) filter[spec.field] = { $lte: spec.limit - spec.units }
+      const lease = makeUsageLease(spec)
+      try {
+        const updated = await Usage.findOneAndUpdate(filter, {
+          $inc: { [spec.field]: spec.units },
+          $push: { leases: lease },
+          $set: { updatedAt: new Date() },
+        }, { returnDocument: 'after' })
+        const saved = mongoLeaseFromDocument(updated, spec.leaseId)
+        if (saved) return saved
+      } catch (error) {
+        if (error?.code !== 11000) throw error
+      }
+
+      // A lost response or a concurrent retry can win the unique lease index.
+      // Return the original reservation only when its ownership and units match.
+      const after = await Usage.findOne({
+        userId: spec.userId, period: spec.period, 'leases.leaseId': spec.leaseId,
+      }).lean()
+      const retry = mongoLeaseFromDocument(after, spec.leaseId)
+      if (retry) {
+        if (!sameLeaseReservation(retry, spec)) {
+          const error = new Error('Usage lease ID was already used for a different reservation')
+          error.code = 'USAGE_LEASE_CONFLICT'
+          throw error
+        }
+        return retry
+      }
+      return null
+    },
+    async markUsageLeaseDispatched(input) {
+      const identity = normalizeUsageLeaseIdentity(input)
+      const hasExpiry = input.expiresAt !== undefined
+      const expiresAt = hasExpiry ? Number(input.expiresAt) : null
+      if (hasExpiry && (!Number.isSafeInteger(expiresAt) || expiresAt <= identity.now)) {
+        throw new Error('Invalid dispatched lease expiry')
+      }
+      const match = {
+        leaseId: identity.leaseId, ownerId: identity.ownerId,
+        state: 'reserved', expiresAt: { $gt: identity.now },
+      }
+      const updated = await Usage.findOneAndUpdate({
+        userId: identity.userId, period: identity.period,
+        leases: { $elemMatch: match },
+      }, { $set: mongoLeaseSet({
+        state: 'dispatched', dispatchedAt: identity.now, updatedAt: identity.now,
+        ...(hasExpiry ? { expiresAt } : {}),
+      }) }, {
+        arrayFilters: [mongoLeaseArrayFilter(match)], returnDocument: 'after',
+      })
+      return mongoLeaseFromDocument(updated, identity.leaseId)
+    },
+    async heartbeatUsageLease(input) {
+      const identity = normalizeUsageLeaseIdentity(input)
+      const ttlMs = Number(input.ttlMs ?? 300_000)
+      if (!Number.isSafeInteger(ttlMs) || ttlMs < 1) throw new Error('Invalid usage lease heartbeat TTL')
+      const expiresAt = identity.now + ttlMs
+      const match = {
+        leaseId: identity.leaseId, ownerId: identity.ownerId,
+        state: 'dispatched', expiresAt: { $gt: identity.now, $lt: expiresAt },
+      }
+      const updated = await Usage.findOneAndUpdate({
+        userId: identity.userId, period: identity.period,
+        leases: { $elemMatch: match },
+      }, { $set: mongoLeaseSet({
+        expiresAt, updatedAt: identity.now,
+      }) }, {
+        arrayFilters: [mongoLeaseArrayFilter(match)], returnDocument: 'after',
+      })
+      const saved = mongoLeaseFromDocument(updated, identity.leaseId)
+      if (saved) return saved
+      // A heartbeat that cannot extend the deadline is a no-op, but it still
+      // returns the lease only while that same owned lease remains live.
+      const currentDocument = await Usage.findOne({
+        userId: identity.userId, period: identity.period,
+        leases: { $elemMatch: {
+          leaseId: identity.leaseId, ownerId: identity.ownerId,
+          state: 'dispatched', expiresAt: { $gt: identity.now },
+        } },
+      }).lean()
+      return mongoLeaseFromDocument(currentDocument, identity.leaseId)
+    },
+    async requestUsageLeaseSettlement(input) {
+      const identity = normalizeUsageLeaseIdentity(input)
+      const existingDocument = await Usage.findOne({
+        userId: identity.userId, period: identity.period, 'leases.leaseId': identity.leaseId,
+      }).lean()
+      const existing = mongoLeaseFromDocument(existingDocument, identity.leaseId)
+      if (!existing || existing.ownerId !== identity.ownerId) return null
+      const refund = normalizeRefundUnits(input.refundUnits, existing.reservedUnits)
+      if (existing.providerAttempted && refund !== 0) {
+        const error = new Error('Provider-attempted leases cannot be refunded')
+        error.code = 'USAGE_LEASE_ACCOUNTING_CONFLICT'
+        throw error
+      }
+      if (existing.state === 'settled') {
+        if (Number(existing.refundedUnits ?? existing.refundUnits ?? 0) !== refund) {
+          const error = new Error('Usage lease was already settled with a different refund')
+          error.code = 'USAGE_LEASE_CONFLICT'
+          throw error
+        }
+        return existing
+      }
+      if (existing.state === 'closing') {
+        if (Number(existing.refundUnits) !== refund) {
+          const error = new Error('Usage lease settlement was already requested with a different refund')
+          error.code = 'USAGE_LEASE_CONFLICT'
+          throw error
+        }
+        return existing
+      }
+      if (!['reserved', 'dispatched'].includes(existing.state)) return null
+      const match = {
+        leaseId: identity.leaseId, ownerId: identity.ownerId,
+        state: { $in: ['reserved', 'dispatched'] },
+      }
+      const updated = await Usage.findOneAndUpdate({
+        userId: identity.userId, period: identity.period,
+        leases: { $elemMatch: match },
+      }, { $set: mongoLeaseSet({
+        state: 'closing', refundUnits: refund, settlementRequestedAt: identity.now,
+        updatedAt: identity.now, reason: String(input.reason || 'executor_closed').slice(0, 80),
+      }) }, {
+        arrayFilters: [mongoLeaseArrayFilter(match)], returnDocument: 'after',
+      })
+      const saved = mongoLeaseFromDocument(updated, identity.leaseId)
+      if (saved) return saved
+      const after = await Usage.findOne({
+        userId: identity.userId, period: identity.period, 'leases.leaseId': identity.leaseId,
+      }).lean()
+      const current = mongoLeaseFromDocument(after, identity.leaseId)
+      if (current?.ownerId === identity.ownerId && current.state === 'settled') {
+        if (Number(current.refundedUnits ?? current.refundUnits ?? 0) !== refund) {
+          const error = new Error('Usage lease was already settled with a different refund')
+          error.code = 'USAGE_LEASE_CONFLICT'
+          throw error
+        }
+        return current
+      }
+      if (current?.ownerId === identity.ownerId && current.state === 'closing') {
+        if (Number(current.refundUnits) !== refund) {
+          const error = new Error('Usage lease settlement was already requested with a different refund')
+          error.code = 'USAGE_LEASE_CONFLICT'
+          throw error
+        }
+        return current
+      }
+      return null
+    },
+    async settleUsageLease(input) {
+      const identity = normalizeUsageLeaseIdentity(input)
+      const existingDocument = await Usage.findOne({
+        userId: identity.userId, period: identity.period, 'leases.leaseId': identity.leaseId,
+      }).lean()
+      const existing = mongoLeaseFromDocument(existingDocument, identity.leaseId)
+      if (!existing || existing.ownerId !== identity.ownerId) return null
+      if (existing.state === 'settled') return usageLeaseResult('already_settled', existing)
+      if (existing.state !== 'closing') return null
+      const field = usageLeaseField(existing.kind)
+      const refund = normalizeRefundUnits(existing.refundUnits, existing.reservedUnits)
+      const match = {
+        leaseId: identity.leaseId, ownerId: identity.ownerId,
+        state: 'closing', refundUnits: refund,
+      }
+      const updated = await Usage.findOneAndUpdate({
+        userId: identity.userId, period: identity.period,
+        [field]: { $gte: refund },
+        leases: { $elemMatch: match },
+      }, {
+        $set: mongoLeaseSet({
+          state: 'settled', refundedUnits: refund,
+          consumedUnits: Number(existing.reservedUnits) - refund,
+          settledAt: identity.now, updatedAt: identity.now,
+        }),
+        $inc: { [field]: -refund },
+      }, {
+        arrayFilters: [mongoLeaseArrayFilter(match)], returnDocument: 'after',
+      })
+      const saved = mongoLeaseFromDocument(updated, identity.leaseId)
+      if (saved) return usageLeaseResult('settled', saved)
+      const after = await Usage.findOne({
+        userId: identity.userId, period: identity.period, 'leases.leaseId': identity.leaseId,
+      }).lean()
+      const current = mongoLeaseFromDocument(after, identity.leaseId)
+      if (current?.state === 'settled' && current.ownerId === identity.ownerId) {
+        return usageLeaseResult('already_settled', current)
+      }
+      if (current?.state === 'closing' && Number(after?.[field] || 0) < refund) {
+        const error = new Error('Usage lease refund exceeds the durable counter balance')
+        error.code = 'USAGE_LEASE_ACCOUNTING_CONFLICT'
+        throw error
+      }
+      return null
+    },
+    async reconcileUsageLeases(options = {}) {
+      const at = Number(options.now ?? Date.now())
+      if (!Number.isSafeInteger(at) || at < 0) throw new Error('Invalid reconciliation time')
+      const retryAfterMs = Number(options.retryAfterMs ?? 0)
+      const maxCandidates = Number(options.maxCandidates ?? 100)
+      if (!Number.isSafeInteger(retryAfterMs) || retryAfterMs < 0
+          || !Number.isSafeInteger(maxCandidates) || maxCandidates < 1) throw new Error('Invalid reconciliation options')
+      const match = {}
+      if (options.userId) {
+        // Aggregate pipelines do not apply Mongoose's ObjectId casting.
+        match.userId = mongoose.isValidObjectId(options.userId)
+          ? new mongoose.Types.ObjectId(options.userId)
+          : options.userId
+      }
+      if (options.period) match.period = options.period
+      const rows = await Usage.aggregate([
+        { $match: match },
+        { $unwind: '$leases' },
+        { $match: { $or: [
+          {
+            'leases.state': { $in: ['reserved', 'dispatched'] },
+            'leases.expiresAt': { $lte: at },
+          },
+          {
+            'leases.state': 'closing',
+            'leases.settlementRequestedAt': { $lte: at - retryAfterMs },
+          },
+        ] } },
+        { $sort: {
+          'leases.expiresAt': 1, 'leases.settlementRequestedAt': 1,
+          _id: 1, 'leases.leaseId': 1,
+        } },
+        { $limit: maxCandidates },
+      ]).exec()
+      // Cap lease candidates, not Usage documents: several leases can share a
+      // row, and limiting rows first would starve the remaining leases.
+      const result = { candidates: rows.length, requested: 0, settled: 0, alreadySettled: 0, skipped: 0, errors: 0 }
+      for (const row of rows) {
+        const lease = row.leases
+        const expired = ['reserved', 'dispatched'].includes(lease.state)
+          && Number(lease.expiresAt) <= at
+        try {
+          let current = lease
+          if (expired) {
+            current = await backend.requestUsageLeaseSettlement({
+              userId: String(row.userId), period: row.period,
+              leaseId: lease.leaseId, ownerId: lease.ownerId,
+              refundUnits: lease.state === 'reserved' && !lease.providerAttempted ? lease.reservedUnits : 0,
+              now: at, reason: lease.state === 'reserved'
+                ? (lease.providerAttempted ? 'expired_provider_attempted' : 'expired_undispatched')
+                : 'expired_dispatched',
+            })
+            if (!current) { result.skipped += 1; continue }
+            result.requested += 1
+          }
+          const settled = await backend.settleUsageLease({
+            userId: String(row.userId), period: row.period,
+            leaseId: lease.leaseId, ownerId: lease.ownerId, now: at,
+          })
+          if (settled?.status === 'settled') result.settled += 1
+          else if (settled?.status === 'already_settled') result.alreadySettled += 1
+          else result.skipped += 1
+        } catch {
+          result.errors += 1
+          console.error('[store] usage lease reconciliation failed')
+        }
+      }
+      return result
+    },
+    async acquireSttStream(input) {
+      const spec = normalizeSttStreamAcquisition(input)
+      await ensureStreamRegistry()
+      const now = mongoStreamNow
+      const claimExpiry = mongoStreamClaimMillis('claim')
+      // Remove only an expired claim with this stream ID. Other expired rows
+      // remain for the bounded reconciler and never count toward capacity.
+      const withoutExpiredSame = { $filter: {
+        input: mongoStreamClaims, as: 'claim',
+        cond: { $not: [{ $and: [
+          { $eq: ['$$claim.streamId', spec.streamId] },
+          { $lte: [claimExpiry, now] },
+        ] }] },
+      } }
+      const activeClaims = { $filter: {
+        input: withoutExpiredSame, as: 'claim', cond: { $gt: [claimExpiry, now] },
+      } }
+      const activeForUser = { $filter: {
+        input: activeClaims, as: 'claim', cond: { $eq: ['$$claim.userId', spec.userId] },
+      } }
+      const activeForStream = { $filter: {
+        input: activeClaims, as: 'claim', cond: { $eq: ['$$claim.streamId', spec.streamId] },
+      } }
+      const canAcquire = { $and: [
+        { $eq: [{ $size: activeForStream }, 0] },
+        { $lt: [{ $size: activeForUser }, spec.maxStreams] },
+        { $lt: [{ $size: activeClaims }, spec.globalMaxStreams] },
+      ] }
+      const claim = {
+        userId: spec.userId, streamId: spec.streamId, ownerId: spec.ownerId,
+        expiresAt: { $add: [now, spec.ttlMs] }, acquiredAt: now, updatedAt: now,
+      }
+      // The singleton document update is the registry mutex. Both caps and
+      // expiry are evaluated by Mongo at commit time, so a paused or skewed
+      // caller cannot use a stale timestamp to overshoot or revive a claim.
+      const updated = await streamRegistryCollection.findOneAndUpdate(
+        { _id: streamRegistryId },
+        [{ $set: { claims: { $cond: [
+          canAcquire, { $concatArrays: [withoutExpiredSame, [claim]] }, withoutExpiredSame,
+        ] } } }],
+        { returnDocument: 'after' },
+      )
+      const current = streamClaim(updated, spec.streamId)
+      if (!current) return null
+      if (String(current.userId) !== spec.userId || current.ownerId !== spec.ownerId) {
+        throw sttStreamConflictError()
+      }
+      return sttStreamSlotFromDocument(current)
+    },
+    async heartbeatSttStream(input) {
+      const spec = normalizeSttStreamHeartbeat(input)
+      await ensureStreamRegistry()
+      const now = mongoStreamNow
+      const claimExpiry = mongoStreamClaimMillis('claim')
+      const newExpiry = { $add: [now, spec.ttlMs] }
+      const identity = { $and: [
+        { $eq: ['$$claim.userId', spec.userId] },
+        { $eq: ['$$claim.streamId', spec.streamId] },
+        { $eq: ['$$claim.ownerId', spec.ownerId] },
+      ] }
+      const shouldExtend = { $and: [
+        { $gt: [claimExpiry, now] }, { $lt: [claimExpiry, newExpiry] },
+      ] }
+      // Mark the matching row with the database timestamp even when its
+      // expiry is not extended. The returned row is live exactly when its
+      // expiry is later than that marker; an expired stale heartbeat cannot
+      // revive a claim, even if its network request arrived late.
+      const updated = await streamRegistryCollection.findOneAndUpdate(
+        { _id: streamRegistryId },
+        [{ $set: { claims: { $map: {
+          input: mongoStreamClaims, as: 'claim',
+          in: { $cond: [
+            identity,
+            { $mergeObjects: ['$$claim', {
+              updatedAt: now,
+              expiresAt: { $cond: [shouldExtend, newExpiry, '$$claim.expiresAt'] },
+            }] },
+            '$$claim',
+          ] },
+        } } } }],
+        { returnDocument: 'after' },
+      )
+      const current = updated?.claims?.find(row => String(row.userId) === spec.userId
+        && row.streamId === spec.streamId && row.ownerId === spec.ownerId)
+      if (!current) return null
+      const slot = sttStreamSlotFromDocument(current)
+      const updatedAt = Number(slot.updatedAt)
+      if (!Number.isFinite(Number(slot.expiresAt)) || !Number.isFinite(updatedAt)
+          || Number(slot.expiresAt) <= updatedAt) return null
+      return slot
+    },
+    async releaseSttStream(input) {
+      const spec = normalizeSttStreamIdentity(input)
+      const identity = {
+        userId: spec.userId, streamId: spec.streamId, ownerId: spec.ownerId,
+      }
+      const result = await SttStreamRegistry.updateOne({
+        _id: streamRegistryId,
+        claims: { $elemMatch: identity },
+      }, { $pull: { claims: identity } })
+      return result.modifiedCount === 1
+    },
+    async reconcileSttStreams(options = {}) {
+      const spec = normalizeSttStreamReconcileOptions(options)
+      await ensureStreamRegistry()
+      // Selection uses the Mongo primary's clock. Each conditional update uses
+      // $$NOW again at commit time, so a delayed reconciler cannot remove a
+      // claim that was heartbeated or reassigned after this candidate read.
+      const at = await readMongoStreamNow()
+      const registry = await readStreamRegistry()
+      const candidates = (registry.claims || [])
+        .map(row => sttStreamSlotFromDocument(row))
+        .filter(row => !Number.isFinite(Number(row.expiresAt)) || Number(row.expiresAt) <= at)
+        .sort((a, b) => (Number.isFinite(Number(a.expiresAt)) ? Number(a.expiresAt) : 0)
+          - (Number.isFinite(Number(b.expiresAt)) ? Number(b.expiresAt) : 0))
+        .slice(0, spec.maxCandidates)
+      let released = 0
+      for (const candidate of candidates) {
+        const identity = {
+          userId: String(candidate.userId), streamId: candidate.streamId, ownerId: candidate.ownerId,
+        }
+        const claimExpiry = mongoStreamClaimMillis('claim')
+        const candidateExpiry = Number(candidate.expiresAt)
+        const expiryMatches = Number.isFinite(candidateExpiry)
+          ? { $eq: [claimExpiry, candidateExpiry] }
+          : { $lte: [claimExpiry, mongoStreamNow] }
+        const shouldRemove = { $and: [
+          { $eq: ['$$claim.userId', identity.userId] },
+          { $eq: ['$$claim.streamId', identity.streamId] },
+          { $eq: ['$$claim.ownerId', identity.ownerId] },
+          expiryMatches,
+          { $lte: [claimExpiry, mongoStreamNow] },
+        ] }
+        const result = await streamRegistryCollection.updateOne(
+          { _id: streamRegistryId },
+          [{ $set: { claims: { $filter: {
+            input: mongoStreamClaims, as: 'claim', cond: { $not: [shouldRemove] },
+          } } } }],
+        )
+        if (result.modifiedCount === 1) released += 1
+      }
+      return { candidates: candidates.length, released }
+    },
     async issueSttTicket(tokenHash, userId, expiresAt) {
       await SttTicket.create({ tokenHash, userId, expiresAt: new Date(Number(expiresAt)) })
       return true
@@ -372,6 +1163,7 @@ async function makeMongoBackend() {
       return { tokenHash: record.tokenHash, userId: String(record.userId), expiresAt: record.expiresAt.getTime() }
     },
   }
+  return backend
 }
 
 let backend = null

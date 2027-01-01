@@ -47,7 +47,9 @@
     "skill:validate": "node scripts/skill-package.mjs validate",
     "skill:package": "node scripts/skill-package.mjs package",
     "skills:data": "node scripts/generate-skills-data.mjs",
-    "provenance:sbom": "node scripts/generate-provenance.mjs"
+    "provenance:sbom": "node scripts/generate-provenance.mjs",
+    "check:composio": "node scripts/check-composio-config.mjs",
+    "verify:execution-ledger": "node scripts/verify-execution-ledger.mjs"
   },
   "build": {
     "appId": "com.mockmate.app",
@@ -171,6 +173,8 @@
     }
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
+    "@composio/core": "0.36.0",
     "@livekit/components-react": "^2.9.26",
     "@livekit/components-styles": "^1.2.0",
     "@sentry/electron": "^8.5.0",
@@ -200,7 +204,6 @@
   },
   "devDependencies": {
     "@babel/parser": "7.29.20",
-    "@composio/core": "0.35.0",
     "@tailwindcss/vite": "^4.3.5",
     "@vitejs/plugin-react": "6.3.1",
     "concurrently": "10.1.0",

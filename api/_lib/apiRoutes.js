@@ -58,6 +58,7 @@ export function registerApiRoutes(app, opts = {}) {
   // Vercel handlers stay unaffected by default.
   const sttGuard = opts.sttGuard ? [].concat(opts.sttGuard) : []
   const issueManagedSttTicket = typeof opts.issueManagedSttTicket === 'function' ? opts.issueManagedSttTicket : null
+  const onSttConsume = typeof opts.onSttConsume === 'function' ? opts.onSttConsume : null
   const onSttRelease = typeof opts.onSttRelease === 'function' ? opts.onSttRelease : null
   const report = typeof opts.report === 'function' ? opts.report : () => {}
   const onLlm = typeof opts.onLlm === 'function' ? opts.onLlm : null
@@ -118,14 +119,22 @@ export function registerApiRoutes(app, opts = {}) {
       catch (error) { return res.status(error.status || 503).json({ error: 'Managed transcription is temporarily unavailable.' }) }
     }
     const remoteHosted = isHostedDeploy()
-    if (remoteHosted || Boolean(process.env.VERCEL)) return res.status(503).json({
-      error: 'Managed transcription gateway is not configured. Streaming access is disabled.',
-      code: 'managed_stt_gateway_required',
-    })
+    if (remoteHosted || Boolean(process.env.VERCEL)) {
+      if (onSttRelease) await runMeter(onSttRelease, req, '/api/deepgram-token', 'stt-release')
+      return res.status(503).json({
+        error: 'Managed transcription gateway is not configured. Streaming access is disabled.',
+        code: 'managed_stt_gateway_required',
+      })
+    }
     try {
       const ip = req.ip || req.socket?.remoteAddress || ''
       const allowApiKeyFallback = isLoopbackAddress(ip) || !ip
-      res.json(await deepgramToken({ allowApiKeyFallback }))
+      const grant = await deepgramToken({ allowApiKeyFallback })
+      // A direct grant is the local/BYOK compatibility path. Once it is issued,
+      // settle the reservation as consumed (zero refund); a failed mint releases
+      // it through onSttRelease. The managed gateway uses per-socket leases instead.
+      if (onSttConsume) await runMeter(onSttConsume, req, '/api/deepgram-token', 'stt-consume')
+      res.json(grant)
     } catch (e) {
       await runMeter(onSttRelease, req, '/api/deepgram-token', 'stt-release')
       report(e); setRetryAfterHeader(res, e); res.status(e.status || 500).json(errorPayload(e))

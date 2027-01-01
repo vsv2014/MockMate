@@ -88,7 +88,7 @@ export default function Career({
   }, [initialJd, initialRole, initialCompany, initialTab, limitedJd, onSeedConsumed])
 
   const hasResume = !!(profile.resume && profile.resume.trim())
-  const patch = p => { const next = { ...profile, ...p }; setProfile(next); saveProfile(next) }
+  const patch = p => { const next = { ...profile, ...p }; if (!saveProfile(next)) return false; setProfile(next); return true }
   const setTabReset = t => { setTab(t); setResult(null); setError(''); setApplyMsg('') }
 
   async function run(path, body) {

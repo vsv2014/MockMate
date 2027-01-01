@@ -13,6 +13,8 @@ const { createRecordingAuthorizer, validIdentity } = require('./recording-author
 const crypto = require('crypto')
 const jwt = require('jsonwebtoken')
 const { createConnectorGateway } = require('./connector-gateway.cjs')
+const { createComposioBackendAdapter } = require('./composio-adapter.cjs')
+const { createConnectorOwnerResolver } = require('./connector-owner.cjs')
 const { fork } = require('child_process')
 const { createSessionStoreBridge } = require('./session-store-bridge.cjs')
 const { DiagnosticStore } = require('./diagnostics.cjs')
@@ -34,7 +36,12 @@ const isProd = app.isPackaged
 // Personal Preview uses a distinct install identity and never contacts the
 // signed production update feed. Injected only into CI's packaged preview.
 let isUnsignedPersonalPreview = false
-try { isUnsignedPersonalPreview = isProd && require('../package.json').personalPreviewBuild === true } catch {}
+let recordingCaptureDisabled = false
+try {
+  const packagedConfig = require('../package.json')
+  isUnsignedPersonalPreview = isProd && packagedConfig.personalPreviewBuild === true
+  recordingCaptureDisabled = packagedConfig.recordingCaptureDisabled === true
+} catch {}
 const DEV_URL = 'http://localhost:5174'
 const PROD_URL = 'http://localhost:3002'
 
@@ -1244,7 +1251,7 @@ function initializeDesktopRecorder() {
     }, RETENTION_SWEEP_INTERVAL_MS)
     recordingRetentionTimer.unref?.()
   }
-  recordingFfmpegPath = resolveBundledFfmpegPath()
+  recordingFfmpegPath = recordingCaptureDisabled ? null : resolveBundledFfmpegPath()
   recordingMp4ExportSupported = process.platform === 'win32'
     && Boolean(recordingFfmpegPath && probeFfmpegEncoders(recordingFfmpegPath))
   recordingController = new RecordingController({
@@ -1252,6 +1259,7 @@ function initializeDesktopRecorder() {
     store,
     getMainWindow: () => mainWindow,
     mp4ExportSupported: recordingMp4ExportSupported,
+    captureDisabled: recordingCaptureDisabled,
     enumerateSources: async () => {
       if (process.platform !== 'win32') return []
       return desktopCapturer.getSources({
@@ -1694,44 +1702,52 @@ ipcMain.handle('auth-clear-token', async event => {
 // Secure connected-account gateway. Every connector action is bound to the
 // server-signed MockMate account identity, never a renderer-supplied user ID.
 let connectorGateway
+function readSessionToken() {
+  const tokenBytes = fs.readFileSync(AUTH_TOKEN_FILE())
+  return safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(tokenBytes) : tokenBytes.toString('utf8')
+}
 function getConnectorGateway() {
   if (!connectorGateway) connectorGateway = createConnectorGateway({
     userData: app.getPath('userData'), safeStorage,
     openExternal: url => shell.openExternal(url),
     currentOwner: () => connectorOwner(),
+    // Composio transport: talks only to the MockMate account server, which
+    // holds the shared Composio project key. The desktop never sees that key.
+    composioAdapter: createComposioBackendAdapter({
+      baseUrl: API_BASE,
+      getToken: () => readSessionToken(),
+    }),
   })
   return connectorGateway
 }
-async function connectorOwner() {
-  const tokenBytes = fs.readFileSync(AUTH_TOKEN_FILE())
-  const token = safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(tokenBytes) : tokenBytes.toString('utf8')
-  // Host-managed JWTs are NOT local-account tokens. Fail closed rather than
-  // accepting the unverified 'sub' claim. A trusted hosted connector service
-  // will require a separate backend-mediated authorization implementation.
-  const decoded = jwt.verify(token, getJwtSecret(), { algorithms: ['HS256'] })
-  if (!/^[a-zA-Z0-9._-]{1,160}$/.test(String(decoded.sub || ''))) throw new Error('Invalid signed account identity')
-  // Re-check current session against account service. Signature-only checks
-  // would permit a token revoked by password reset (tokenVersion mismatch).
-  const status = await fetch((API_BASE.endsWith('/') ? API_BASE.slice(0, -1) : API_BASE) + '/auth/me', {
-    headers: { Authorization: 'Bearer ' + token },
-    signal: AbortSignal.timeout(5000),
-    redirect: 'error',
-  })
-  if (!status.ok) throw new Error('MockMate account session is not active; sign in again')
-  const identity = await status.json()
-  if (String(identity?.user?.id || identity?.user?._id || '') !== String(decoded.sub))
-    throw new Error('Signed account identity mismatch')
-  // The token used above is only a snapshot. Sign-out or account switching
-  // can replace/remove it while either HTTP headers or the body are pending.
-  // Re-read after the final await; never authorize using the stale snapshot.
-  let currentTokenBytes
-  try { currentTokenBytes = fs.readFileSync(AUTH_TOKEN_FILE()) } catch {
-    throw new Error('MockMate account session changed; sign in again')
-  }
-  if (!tokenBytes.equals(currentTokenBytes))
-    throw new Error('MockMate account session changed; retry the connector action')
-  return String(decoded.sub)
-}
+// Connector identity: local-fork tokens verify locally and are re-checked
+// against the account service (revocation); hosted-managed tokens are signed
+// by the hosted backend, so identity comes from that server's /auth/me
+// response (which it only returns after validating the token itself). The
+// unverified `sub` claim is never trusted. See electron/connector-owner.cjs.
+const connectorOwner = createConnectorOwnerResolver({
+  readSnapshot: () => {
+    const bytes = fs.readFileSync(AUTH_TOKEN_FILE())
+    return {
+      bytes,
+      token: safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(bytes) : bytes.toString('utf8'),
+    }
+  },
+  verifyLocal: token => {
+    const decoded = jwt.verify(token, getJwtSecret(), { algorithms: ['HS256'] })
+    if (!/^[a-zA-Z0-9._-]{1,160}$/.test(String(decoded.sub || ''))) throw new Error('Invalid signed account identity')
+    return String(decoded.sub)
+  },
+  fetchIdentity: async token => {
+    const status = await fetch((API_BASE.endsWith('/') ? API_BASE.slice(0, -1) : API_BASE) + '/auth/me', {
+      headers: { Authorization: 'Bearer ' + token },
+      signal: AbortSignal.timeout(5000),
+      redirect: 'error',
+    })
+    if (!status.ok) return null
+    return status.json()
+  },
+})
 function connectorSender(event) {
   return isTrustedAppSender(event)
 }
@@ -1749,11 +1765,12 @@ ipcMain.handle('connector-request', async (event, payload = {}) => {
       case 'status': data = gateway.state(owner); break
       case 'github-start': data = await gateway.startGithub(owner, clientId, { privateRepos }); break
       case 'google-start': data = await gateway.startGoogle(owner, provider, clientId, clientSecret); break
+      case 'composio-start': data = await gateway.startComposio(owner); break
       case 'flow-status': data = await gateway.pollFlow(owner, flowId); break
       case 'flow-cancel': data = gateway.cancelFlow(owner, flowId); break
       case 'verify-account': data = await gateway.verifyAccount(owner, provider, accountId); break
       case 'switch': data = gateway.setActive(owner, provider, accountId); break
-      case 'disconnect': data = gateway.removeAccount(owner, provider, accountId); break
+      case 'disconnect': data = await gateway.removeAccount(owner, provider, accountId); break
       case 'list-sources': data = await gateway.listSources(owner, provider, accountId, query, cursor); break
       case 'read-source': data = await gateway.readSource(owner, provider, accountId, sourceId); break
       case 'subscribe': data = gateway.subscribe(owner, { importId, provider, accountId, sourceId, sha256, autoSync: enabled === true }); break

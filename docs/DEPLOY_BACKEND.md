@@ -34,10 +34,10 @@ At minimum, configure:
 - `HOST=0.0.0.0`
 - `MOCKMATE_HOSTED=1`
 - explicit production `CORS_ORIGIN` (include `http://localhost:3002` and `http://127.0.0.1:3002` for installed Electron desktop clients, plus the web app HTTPS origin)
-- the provider credentials used by Managed AI
+- the provider credentials used by Managed AI (the `*_API_KEY` set and per-model overrides are listed in [`.env.example`](../.env.example); how keys map to providers and models is summarized in [README → AI keys: where they go](../README.md#ai-keys-where-they-go))
 - `DEEPGRAM_API_KEY` for managed voice
 
-Never package Mongo credentials or platform provider keys in the desktop application.
+These server-side keys power Managed AI for your users only. Never package Mongo credentials or platform provider keys in the desktop application, and never point end users at this file for their own BYOK keys — theirs belong in the app's Settings → API keys. Managed keys must be paid-tier product keys on your own contracts with prepaid caps — never pooled free/consumer keys (terms ban key transfer + limit circumvention; see [Managed SaaS vs BYOK](MANAGED_VS_BYOK.md)).
 
 ### Email verification / recovery
 
@@ -92,9 +92,18 @@ The backend is authoritative for plan enforcement:
 - Allow the Electron origin (`http://localhost:3002`) explicitly in
   `CORS_ORIGIN` for the installed desktop renderer, and verify the browser
   WebSocket Origin is accepted. Never set a wildcard production origin.
-- Server crash recovery and exact provider-reported usage reconciliation
-  remain launch gates for managed billing; a bounded live connection does not
-  itself settle an outstanding reservation after a process crash.
+- Streaming STT now has a durable usage-lease contract for reservation,
+  ownership-checked dispatch, refund intents, idempotent settlement and crash
+  reconciliation. See [Durable usage leases](USAGE_LEASES.md). The backend runs
+  a startup reconciliation pass and a watchdog (`USAGE_LEASE_RECONCILE_MS`,
+  default 60000 ms; `0` disables only the periodic pass). Only expired
+  undispatched reservations and recorded refund intents are auto-refunded;
+  expired dispatched leases are conservatively settled with no refund, because
+  provider usage is uncertain. No automatic dispatched-work refund is made.
+- Exact provider-reported usage reconciliation, hosted real-Mongo multi-instance
+  acceptance, settled-lease retention, and migration of uploaded transcription
+  and managed LLM paths remain launch gates for managed billing. A bounded live
+  connection or a passing unit test does not close those gates.
 - Uploaded transcription server-probes duration and reserves before provider spend, then settles usage.
 - Mongo release operations clamp counters at zero.
 - Stripe checkout/webhook/portal/reconciliation code is available when Stripe is configured; the signed webhook and authoritative reconciliation path determine entitlement state.
@@ -171,6 +180,27 @@ Complete signup/login (and email verification when enabled), then verify:
 For a signed desktop build with Hosted Managed AI, set the optional Actions variable `MOCKMATE_API_BASE` to the public HTTPS Express endpoint. Release CI writes it into the desktop package and exposes it to the renderer as `VITE_API_BASE`. Leaving it unset keeps the signed build local/BYOK. Unsigned personal previews are BYOK-only. [Release process](RELEASE.md)
 
 Mobile beta/production uses HTTPS `EXPO_PUBLIC_API_BASE`.
+
+For the public static website, set **one** Vercel build environment variable
+`VITE_WEB_AUTH_API_BASE` or `MOCKMATE_WEB_AUTH_API_BASE` to the hosted Express
+HTTPS origin, for example `https://api.example.com` (not an API path, query,
+userinfo, or fragment). If both are set, their normalized origins must agree.
+The Vite build emits only that public origin in
+`assets/mockmate-web-auth-config.js`; never put secrets in either variable.
+Legacy explicit `window.MOCKMATE_API_BASE` or
+`<meta name="mockmate-api-base" content="https://api.example.com">`
+settings are also supported and validated. Loopback static pages continue to
+use their local account service at port 4000.
+
+The website's static Vercel domain is **not** an auth backend. Without an
+explicit valid hosted origin, web login/signup, email verification and password
+reset are unavailable and must not submit credentials to Vercel. Configure
+the backend's `CORS_ORIGIN` for the actual HTTPS website origin, configure
+verification/reset link URLs to the website's `verify.html`/`reset.html`,
+rebuild, check that the emitted asset contains only the intended origin, and
+exercise signup, verification, sign-in, dashboard, logout and reset with a
+disposable hosted account. Web session tokens are tab-local and origin-bound;
+users with old unbound tokens or a changed API origin must sign in again.
 
 ## Production evidence gate
 

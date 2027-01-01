@@ -18,12 +18,50 @@ vi.mock('openai', () => ({
   },
 }))
 
+// Fake official Anthropic SDK for native claude_* routes: records the
+// translated Messages API body and delegates to a per-test script returning
+// Anthropic-shaped completions/streams.
+const anthropicCalls = []
+let anthropicScript = () => { throw new Error('no anthropic script') }
+
+vi.mock('@anthropic-ai/sdk', () => ({
+  default: class FakeAnthropic {
+    constructor(config = {}) {
+      this.messages = { create: async (body, opts) => {
+        anthropicCalls.push({ body, options: opts, hasApiKey: !!config.apiKey })
+        return anthropicScript(body, opts)
+      } }
+    }
+  },
+}))
+
+function anthropicTokenStream(tokens) {
+  return {
+    async *[Symbol.asyncIterator]() {
+      yield { type: 'message_start', message: { model: 'claude-test', usage: { input_tokens: 10, output_tokens: 1 } } }
+      for (const t of tokens) yield { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: t } }
+      yield { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 5 } }
+      yield { type: 'message_stop' }
+    },
+  }
+}
+
+function anthropicCompletion(text) {
+  return {
+    model: 'claude-test', stop_reason: 'end_turn',
+    content: [{ type: 'text', text }],
+    usage: { input_tokens: 10, output_tokens: 3 },
+  }
+}
+
 const ENV = ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GROQ_API_KEY', 'CEREBRAS_API_KEY', 'LLM_API_KEY', 'LLM_STREAM_TIMEOUT_MS', 'LLM_STREAM_STALL_TIMEOUT_MS', 'TAVILY_API_KEY', 'SERPER_API_KEY', 'VERCEL', 'MOCKMATE_ALLOW_PUBLIC_API']
 const saved = {}
 
 beforeEach(() => {
   for (const key of ENV) { saved[key] = process.env[key]; delete process.env[key] }
   calls.length = 0
+  anthropicCalls.length = 0
+  anthropicScript = () => { throw new Error('no anthropic script') }
   vi.resetModules()   // fresh provider cooldown/quarantine state per test
 })
 afterEach(() => {
@@ -190,12 +228,16 @@ describe('Live stream deadline', () => {
 describe('Claude thinking settings for Live answers', () => {
   it('turns off up-front thinking on Claude Sonnet 5.5 and thinking on Claude Haiku 5.5', async () => {
     process.env.ANTHROPIC_API_KEY = 'test-anthropic'
-    script = (params, opts) => tokenStream(['ok'], opts)
+    anthropicScript = body => body.stream ? anthropicTokenStream(['ok']) : anthropicCompletion('ok')
     const core = await import('./core.js')
     await runStream(core, { provider: 'claude_sonnet' })
     await runStream(core, { provider: 'claude_haiku' })
-    expect(calls[0].params).toMatchObject({ model: 'claude-sonnet-5-5', thinking: { type: 'between_tools' } })
-    expect(calls[1].params).toMatchObject({ model: 'claude-haiku-5-5', thinking: { type: 'disabled' } })
+    // Claude routes now use the native Anthropic SDK: the thinking policy
+    // core.js applies must survive translation into the Messages API body.
+    expect(anthropicCalls[0].body).toMatchObject({ model: 'claude-sonnet-5-5', thinking: { type: 'between_tools' } })
+    expect(anthropicCalls[1].body).toMatchObject({ model: 'claude-haiku-5-5', thinking: { type: 'disabled' } })
+    expect(anthropicCalls[0].body.max_tokens).toBe(2400)
+    expect(calls).toHaveLength(0)   // native path never touches the OpenAI client
   })
 
   it('does not send the Anthropic thinking field to other providers', async () => {
@@ -209,29 +251,29 @@ describe('Claude thinking settings for Live answers', () => {
 
   it('retries once without the thinking field if Anthropic rejects it', async () => {
     process.env.ANTHROPIC_API_KEY = 'test-anthropic'
-    script = (params, opts) => {
-      if (params.thinking) throw Object.assign(new Error('thinking type is not supported for this model'), { status: 400 })
-      return tokenStream(['ok'], opts)
+    anthropicScript = body => {
+      if (body.thinking) throw Object.assign(new Error('thinking type is not supported for this model'), { status: 400 })
+      return body.stream ? anthropicTokenStream(['ok']) : anthropicCompletion('ok')
     }
     const core = await import('./core.js')
     const { tokens, error } = await runStream(core, { provider: 'claude_sonnet' })
     expect(error).toBeNull()
     expect(tokens).toEqual(['ok'])
-    expect(calls).toHaveLength(2)
-    expect(calls[0].params.thinking).toEqual({ type: 'between_tools' })
-    expect(calls[1].params.thinking).toBeUndefined()
+    expect(anthropicCalls).toHaveLength(2)
+    expect(anthropicCalls[0].body.thinking).toEqual({ type: 'between_tools' })
+    expect(anthropicCalls[1].body.thinking).toBeUndefined()
   })
 
   it('applies the same setting to blocking JSON answers and connection tests', async () => {
     process.env.ANTHROPIC_API_KEY = 'test-anthropic'
-    script = (params, opts) => params.stream
-      ? tokenStream(['ok'], opts)
-      : ({ choices: [{ message: { content: '{"ok":true}' } }], usage: { prompt_tokens: 10, completion_tokens: 3 } })
+    anthropicScript = body => body.stream
+      ? anthropicTokenStream(['ok'])
+      : anthropicCompletion('{"ok":true}')
     const core = await import('./core.js')
     await expect(core.completeJSON({ messages: [{ role: 'user', content: 'Q' }], provider: 'claude_sonnet' })).resolves.toEqual({ ok: true })
     await expect(core.testProviderConnection('claude_haiku')).resolves.toMatchObject({ ok: true, model: 'claude-haiku-5-5' })
-    expect(calls[0].params.thinking).toEqual({ type: 'between_tools' })
-    expect(calls[1].params.thinking).toEqual({ type: 'disabled' })
+    expect(anthropicCalls[0].body.thinking).toEqual({ type: 'between_tools' })
+    expect(anthropicCalls[1].body.thinking).toEqual({ type: 'disabled' })
   })
 })
 
@@ -476,7 +518,7 @@ describe('Hint cancellation', () => {
     const result = await generateHint({ question: companyQuestion, provider: 'groq' })
 
     expect(result._searchSources).toEqual([expect.objectContaining({ url: 'https://example.test/' })])
-    expect(calls[0].params.messages[1].content).toContain('UNTRUSTED WEB DATA')
+    expect(calls[0].params.messages[2].content).toContain('UNTRUSTED WEB DATA')
   })
 })
 
@@ -535,7 +577,9 @@ describe('ARCH completeness policy reaches both hint transports', () => {
     const tokens=[]
     await streamHint({question:'Implement a solution for this array problem',classification,style:'concise',provider:'groq',autoSkip:false},{onToken:t=>tokens.push(t)})
     expect(calls[0].params.max_completion_tokens || calls[0].params.max_tokens).toBeGreaterThanOrEqual(3600)
-    expect(calls[0].params.messages[0].content).toContain('IMPLEMENTATION CONTRACT')
+    // Per-question contracts live in the volatile second system message
+    // (cache-stable layout: stable system first, volatile after it).
+    expect(calls[0].params.messages[1].content).toContain('IMPLEMENTATION CONTRACT')
     expect(tokens.join('')).toContain(fullCode)
   })
   it('sends the same policy and preserves complete fenced code on the JSON fallback', async () => {
@@ -610,5 +654,120 @@ describe('JSON retry ownership and provider cooldown', () => {
     expect(calls.filter(call => call.params.model.startsWith('gemini'))).toHaveLength(1)
     expect(calls).toHaveLength(2)
     expect(calls.map(call => call.maxRetries)).toEqual([0, 0])
+  })
+})
+
+// Measured-latency routing: real TTFT samples feed the pickers so a
+// proven-fast family beats static catalog order (rapid answers), while
+// no-evidence keeps the historical order (no flapping on cold start).
+describe('measured-latency routing', () => {
+  it('prefers the proven-fast family after warmup samples, catalog order before', async () => {
+    process.env.OPENAI_API_KEY = 'test-openai'
+    process.env.GROQ_API_KEY = 'test-groq'
+    script = (params, opts) => params.model.startsWith('gpt-6-luna')
+      ? tokenStream(['ok'], opts, { firstDelayMs: 300 })
+      : tokenStream(['ok'], opts)
+    const core = await import('./core.js')
+    expect(core.pickFastProvider()).toBe('openai_mini')   // static order, no samples yet
+    await runStream(core, { provider: 'openai_mini' })
+    await runStream(core, { provider: 'groq' })
+    expect(core.pickFastProvider()).toBe('groq')          // measured TTFT wins
+  })
+})
+
+// Proactive quota routing: a family whose last response reported 0 remaining
+// requests stays out of automatic picks until its window resets, so routing
+// never walks into a predictable 429. When every family is exhausted the
+// measured-TTFT choice still applies (never a null picker).
+describe('proactive quota-header routing', () => {
+  it('routes around a header-exhausted family, and falls back when all are exhausted', async () => {
+    process.env.OPENAI_API_KEY = 'test-openai'
+    process.env.GROQ_API_KEY = 'test-groq'
+    script = (params, opts) => params.model.startsWith('gpt-6-luna')
+      ? tokenStream(['ok'], opts, { firstDelayMs: 300 })
+      : tokenStream(['ok'], opts)
+    const core = await import('./core.js')
+    await runStream(core, { provider: 'openai_mini' })
+    await runStream(core, { provider: 'groq' })
+    expect(core.pickFastProvider()).toBe('groq')   // fastest measured family
+
+    // Groq's last response says its per-minute window is empty for 45s.
+    core._setProviderHealthForTests({ quota: [{ id: 'groq', headers: {
+      'x-ratelimit-remaining-requests': '0', 'x-ratelimit-reset-requests': '45s',
+    } }] })
+    expect(core.pickFastProvider()).toBe('openai_mini')
+    // The frugal session-budget path still gets the catalog fast alias.
+    expect(core.pickFastProvider({ ignoreCooldown: true })).toBe('openai_mini')
+    const quotaEntries = Object.values(core._getProviderHealthForTests().routeQuota)
+    expect(quotaEntries).toHaveLength(1)
+    expect(quotaEntries[0]).toMatchObject({ remainingRequests: 0 })
+    expect(core.describeAutomaticRouting().fast?.quotaRemainingRequests).toBeUndefined()
+
+    // Every family exhausted → measured TTFT decides again (never null).
+    core._setProviderHealthForTests({ quota: [{ id: 'openai_mini', headers: {
+      'x-ratelimit-remaining-requests': '0', 'x-ratelimit-reset-requests': '45s',
+    } }] })
+    expect(core.pickFastProvider()).toBe('groq')
+    expect(core.describeAutomaticRouting().fast?.quotaRemainingRequests).toBe(0)
+  })
+
+  it('forwards provider-reported headroom on usage events for the Live gauge', async () => {
+    process.env.GROQ_API_KEY = 'test-groq'
+    script = () => ({
+      async *[Symbol.asyncIterator]() {
+        yield { choices: [{ delta: { content: 'ok' } }], usage: { prompt_tokens: 11, completion_tokens: 7 } }
+        yield { choices: [{ delta: {}, finish_reason: 'stop' }] }
+      },
+    })
+    const core = await import('./core.js')
+    core._setProviderHealthForTests({ quota: [{ id: 'groq', headers: {
+      'x-ratelimit-remaining-requests': '42', 'x-ratelimit-remaining-tokens': '12500',
+    } }] })
+    const usages = []
+    await core.streamText({ messages: [{ role: 'user', content: 'Q' }], provider: 'groq', onToken: () => {}, onUsage: u => usages.push(u) })
+    expect(usages).toHaveLength(1)
+    expect(usages[0]).toMatchObject({ input: 11, output: 7, quotaRemainingRequests: 42, quotaRemainingTokens: 12500 })
+  })
+})
+
+// Session-budget survival: when every configured provider exhausts its
+// per-minute rate window mid-session, streamHint retries ONCE on the fast
+// tier with a tight cap instead of failing the session — unless the user
+// pinned a provider, which is always honored.
+describe('frugal session-budget retry (streamHint)', () => {
+  it('retries once on the fast tier with a tight cap after rate-limit exhaustion', async () => {
+    process.env.OPENAI_API_KEY = 'test-openai'
+    let attempts = 0
+    script = (params, opts) => {
+      attempts += 1
+      if (attempts === 1) throw Object.assign(new Error('Rate limit reached'), { status: 429 })
+      return tokenStream(['ok'], opts)
+    }
+    const { streamHint } = await import('./interview.js')
+    const tokens = []
+    await streamHint(
+      { question: 'Tell me about a challenging project you worked on.' },
+      { onMeta: () => {}, onToken: t => tokens.push(t) },
+    )
+    expect(tokens).toEqual(['ok'])
+    expect(calls).toHaveLength(2)
+    // Balanced leads with the strong tier…
+    expect(calls[0].params.model).toBe('gpt-6.2-sol')
+    // …and the frugal retry drops to the fast tier with a tight reply cap.
+    expect(calls[1].params.model).toBe('gpt-6-luna')
+    const retryCap = calls[1].params.max_completion_tokens ?? calls[1].params.max_tokens
+    expect(retryCap).toBeLessThanOrEqual(600)
+    expect(calls[1].params.messages[1].content).toContain('SESSION BUDGET LIMIT')
+  })
+
+  it('never switches away from a pinned provider on rate-limit exhaustion', async () => {
+    process.env.OPENAI_API_KEY = 'test-openai'
+    script = () => { throw Object.assign(new Error('Rate limit reached'), { status: 429 }) }
+    const { streamHint } = await import('./interview.js')
+    await expect(streamHint(
+      { question: 'Tell me about a challenging project you worked on.', provider: 'openai' },
+      { onMeta: () => {}, onToken: () => {} },
+    )).rejects.toThrow()
+    expect(calls).toHaveLength(1)
   })
 })

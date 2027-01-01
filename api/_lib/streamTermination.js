@@ -3,7 +3,7 @@ const MAX_LINE_PREFIX = DONE_FIELD.length + 1
 
 // The SDK consumes [DONE] internally. Observe its bytes on the same response body
 // so a clean HTTP EOF alone cannot make a partial answer look complete.
-export function observeStreamTermination() {
+export function observeStreamTermination({ onResponse } = {}) {
   let done = false
   let line = ''
   let skipLF = false
@@ -25,6 +25,8 @@ export function observeStreamTermination() {
     get done() { return done },
     async fetch(...args) {
       const response = await globalThis.fetch(...args)
+      // Optional observer (e.g. quota-header capture): must never break the stream.
+      try { onResponse?.(response) } catch {}
       if (!response.ok || !response.body) return response
       const body = response.body.pipeThrough(new TransformStream({
         transform(chunk, controller) {

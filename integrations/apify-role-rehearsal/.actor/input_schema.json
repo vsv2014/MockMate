@@ -1,0 +1,13 @@
+{
+  "title": "Public role rehearsal input",
+  "description": "Only provide public role and job description text you are permitted to use. Do not include résumés, candidate data, private employer data or credentials.",
+  "type": "object",
+  "additionalProperties": false,
+  "schemaVersion": 1,
+  "properties": {
+    "publicRole": {"title":"Role", "type":"string", "description":"Public role title", "editor":"textfield", "minLength":1, "pattern":"\\S", "maxLength":160},
+    "publicJobDescription": {"title":"Job description", "type":"string", "description":"Public job description used for scenario selection", "editor":"textarea", "minLength":1, "pattern":"\\S", "maxLength":8000},
+    "approvedPublicInput": {"title":"I approve this public input", "type":"boolean","description":"Confirm no private personal or employer data is included.", "editor":"checkbox", "default":false}
+  },
+  "required":["publicRole","publicJobDescription","approvedPublicInput"]
+}

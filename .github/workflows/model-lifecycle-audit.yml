@@ -1,0 +1,40 @@
+name: Model Lifecycle Audit
+
+# Models retire and new ones ship constantly. The curated lifecycle table in
+# shared/modelRegistry.js (verifiedAt stamps, suggested replacements) goes
+# stale between releases unless something checks it against reality. This
+# weekly job does that: it diffs catalog defaults against live provider
+# model lists and flags stale/upcoming lifecycle entries. Drift errors fail
+# the run — that red check is the alarm bell to refresh the catalog.
+#
+# Provider keys are optional secrets: without them those providers are
+# skipped with a warning (OpenRouter's list is public and always checked).
+# Add repo secrets OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY /
+# GROQ_API_KEY / CEREBRAS_API_KEY to widen coverage.
+
+on:
+  schedule:
+    - cron: '0 6 * * 1' # Mondays 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit-model-lifecycle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.21.0
+      - name: Audit model lifecycle drift
+        run: node scripts/audit-model-lifecycle.mjs
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}

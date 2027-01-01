@@ -178,6 +178,63 @@ export async function cancelResponse(response, reason) {
   } catch {}
 }
 
+/** Read a bounded byte stream, rejecting before accumulating an oversized body.
+ * Content-Length is an early hint, not a substitute for counting decoded bytes.
+ */
+export async function readLimitedResponseBytes(response, maxBytes, { signal } = {}) {
+  const tooLarge = () => Object.assign(new RangeError('Provider response too large'), { code: 'response_too_large' })
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) throw new RangeError('Invalid response byte limit')
+  const advertised = Number(response?.headers?.get?.('content-length') || 0)
+  if (advertised > maxBytes || signal?.aborted) {
+    await cancelResponse(response)
+    signal?.throwIfAborted()
+    throw tooLarge()
+  }
+  if (!response?.body) {
+    releaseResponse(response)
+    return new Uint8Array(0)
+  }
+  const reader = response.body.getReader()
+  let cancelled = false
+  const cancel = reason => {
+    if (cancelled) return
+    cancelled = true
+    releaseResponse(response)
+    try { void Promise.resolve(reader.cancel(reason)).catch(() => {}) } catch {}
+  }
+  const onAbort = () => cancel(signal.reason)
+  signal?.addEventListener('abort', onAbort, { once: true })
+  // Grow geometrically rather than retaining an object per upstream chunk.
+  // Thousands of tiny chunks cannot balloon a bounded byte response's heap.
+  let bytes = new Uint8Array(0)
+  let length = 0
+  try {
+    signal?.throwIfAborted()
+    for (;;) {
+      const { done, value } = await reader.read()
+      signal?.throwIfAborted()
+      if (done) break
+      const next = length + value.byteLength
+      if (next > maxBytes) throw tooLarge()
+      if (next > bytes.byteLength) {
+        const expanded = new Uint8Array(Math.min(maxBytes, Math.max(next, bytes.byteLength * 2, 4096)))
+        expanded.set(bytes)
+        bytes = expanded
+      }
+      bytes.set(value, length)
+      length = next
+    }
+    return bytes.subarray(0, length)
+  } catch (error) {
+    cancel(error)
+    throw error
+  } finally {
+    signal?.removeEventListener('abort', onAbort)
+    reader.releaseLock()
+    releaseResponse(response)
+  }
+}
+
 /**
  * Fetch with the same RequestInit surface plus timeoutMs and injectable timing
  * functions. Custom transport options are never forwarded to fetch().
@@ -209,4 +266,13 @@ export async function fetchWithDeadline(url, options = {}) {
     release()
     throw error
   }
+}
+
+// Decode a bounded JSON payload without echoing raw provider content.
+// Use the canonical byte reader (including early cancellation and deadlines).
+export async function readBoundedJSON(response, maxBytes) {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new TypeError('Positive response byte limit required.')
+  const bytes = await readLimitedResponseBytes(response, maxBytes)
+  try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) }
+  catch { throw Object.assign(new Error('Invalid JSON response.'), { code: 'invalid_json' }) }
 }

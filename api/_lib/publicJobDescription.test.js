@@ -13,12 +13,9 @@ import { registerApiRoutes } from './apiRoutes.js'
 import jobsHandler from '../jobs.js'
 
 const postingUrl = 'https://boards.greenhouse.io/acme/jobs/4711'
-const atsResponse = () => ({
-  ok: true,
-  json: async () => ({ name: 'Acme', jobs: [{
+const atsResponse = () => Response.json({ name: 'Acme', jobs: [{
     id: 4711, title: 'Platform Engineer', content: '<p>Build reliable systems.</p>',
-  }] }),
-})
+  }] })
 
 beforeEach(() => fetchWithTimeoutMock.mockReset())
 

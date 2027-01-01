@@ -48,31 +48,35 @@ describe('jwt secret ownership', () => {
   })
 })
 
-// Execute the production session checker, including reads of the real temporary
-// token file. Only OS encryption, JWT verification and HTTP are fixture boundaries.
+// Execute the production session checker (electron/connector-owner.cjs, wired
+// in main.cjs), including reads of the real temporary token file. Only OS
+// encryption, JWT verification and HTTP are fixture boundaries.
 describe('connector session changes during verification', () => {
   for (const phase of ['headers', 'body']) {
     it.each(['unchanged', 'switched', 'signed-out'])(`${phase}: %s session`, async change => {
       const { tmpdir } = await import('node:os')
+      const { createRequire } = await import('node:module')
+      const { createConnectorOwnerResolver } = createRequire(import.meta.url)('./connector-owner.cjs')
       const dir = fs.mkdtempSync(path.join(tmpdir(), 'connector-owner-'))
       const file = path.join(dir, 'token')
       fs.writeFileSync(file, 'token-a')
       let release, started
       const paused = new Promise(resolve => { release = resolve })
       const reached = new Promise(resolve => { started = resolve })
-      const source = main.slice(main.indexOf('async function connectorOwner()'), main.indexOf('\nfunction connectorSender'))
-      const check = new Function('fs', 'AUTH_TOKEN_FILE', 'safeStorage', 'jwt', 'getJwtSecret', 'fetch', 'API_BASE',
-        source + '\nreturn connectorOwner')(
-        fs, () => file, { isEncryptionAvailable: () => true, decryptString: bytes => bytes.toString() },
-        { verify: token => { expect(token).toBe('token-a'); return { sub: 'account-a' } } }, () => 'fixture-secret',
-        async (_url, options) => {
-          expect(options.headers.Authorization).toBe('Bearer token-a')
+      const safeStorage = { isEncryptionAvailable: () => true, decryptString: bytes => bytes.toString() }
+      const check = createConnectorOwnerResolver({
+        readSnapshot: () => {
+          const bytes = fs.readFileSync(file)
+          return { bytes, token: safeStorage.decryptString(bytes) }
+        },
+        verifyLocal: token => { expect(token).toBe('token-a'); return 'account-a' },
+        fetchIdentity: async token => {
+          expect(token).toBe('token-a')
           if (phase === 'headers') { started(); await paused }
-          return { ok: true, json: async () => {
-            if (phase === 'body') { started(); await paused }
-            return { user: { id: 'account-a' } }
-          } }
-        }, 'http://fixture.invalid')
+          if (phase === 'body') { started(); await paused }
+          return { user: { id: 'account-a' } }
+        },
+      })
       try {
         const pending = check()
         await reached
