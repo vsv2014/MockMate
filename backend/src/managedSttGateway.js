@@ -167,6 +167,7 @@ export function makeManagedSttGateway({
   now = Date.now,
   originAllowed = () => true,
   maxSeconds = STT_LEASE_SECONDS,
+  leaseTtlMs = 60_000,
   ticketLookupTimeoutMs = TICKET_LOOKUP_TIMEOUT_MS,
   maxPendingTicketLookups = MAX_PENDING_TICKET_LOOKUPS,
   ticketLookupRateWindowMs = TICKET_LOOKUP_RATE_WINDOW_MS,
@@ -335,6 +336,7 @@ export function makeManagedSttGateway({
     let closed = false
     let reserved = false
     let settled = false
+    let reservation = null
     let period = null
     let reservedSeconds = maxSeconds
     let provider = null
@@ -364,6 +366,63 @@ export function makeManagedSttGateway({
       cleanup()
     }
 
+    async function reserveQuota(seconds, limit) {
+      const backend = getStore()
+      if (typeof backend.reserveUsageLease === 'function') {
+        const required = ['markUsageLeaseDispatched', 'requestUsageLeaseSettlement', 'settleUsageLease']
+        if (required.some(method => typeof backend[method] !== 'function')) {
+          throw new Error('Incomplete durable usage lease store contract')
+        }
+        const lease = await backend.reserveUsageLease({
+          userId, period, kind: 'stt', limit, units: seconds,
+          leaseId: crypto.randomUUID(), ownerId: crypto.randomUUID(),
+          ttlMs: leaseTtlMs, now: now(),
+        })
+        if (!lease || lease.state !== 'reserved') return false
+        reservation = { ...lease, durable: true }
+        reserved = true
+        reservedSeconds = Number(lease.reservedUnits)
+        return true
+      }
+      // Compatibility for local/test stores that predate durable leases. The
+      // production Mongo/file stores always take the durable path above.
+      const accepted = Boolean(await backend.reserveSttUsage(userId, period, limit, seconds))
+      if (accepted) {
+        reservation = { legacy: true }
+        reserved = true
+        reservedSeconds = seconds
+      }
+      return accepted
+    }
+
+    function settleQuota(refund, reason) {
+      if (settled) return Promise.resolve(null)
+      settled = true
+      if (!reservation) return Promise.resolve(null)
+      const backend = getStore()
+      if (!reservation.durable) {
+        if (refund <= 0) return Promise.resolve(null)
+        return Promise.resolve().then(() => backend.releaseSttUsage(userId, period, refund))
+      }
+      return (async () => {
+        // Persist the refund intent before applying it. If this process crashes
+        // between these writes, reconciliation can finish the same refund once.
+        await backend.requestUsageLeaseSettlement({
+          userId, period, leaseId: reservation.leaseId, ownerId: reservation.ownerId,
+          refundUnits: refund, now: now(), reason,
+        })
+        const result = await backend.settleUsageLease({
+          userId, period, leaseId: reservation.leaseId, ownerId: reservation.ownerId, now: now(),
+        })
+        if (!result) throw new Error('Usage lease settlement was not accepted')
+        return result
+      })()
+    }
+
+    function trackQuotaSettlement(refund, reason) {
+      trackSettlement(settleQuota(refund, reason))
+    }
+
     function cleanup() {
       if (closed) return
       closed = true
@@ -379,15 +438,12 @@ export function makeManagedSttGateway({
       pendingBytes = 0
       try { provider?.close() } catch {}
       if (reserved && !settled) {
-        settled = true
         const elapsed = connectedAt == null ? 0 : Math.max(0, (now() - connectedAt) / 1000)
         const seconds = Math.min(reservedSeconds, Math.ceil(Math.max(elapsed, audioSent / STT_PCM_BYTES_PER_SECOND)))
         const refund = reservedSeconds - seconds
-        if (refund > 0) {
-          trackSettlement(
-            Promise.resolve().then(() => getStore().releaseSttUsage(userId, period, refund)),
-          )
-        }
+        // Durable leases need a zero-refund settlement too; otherwise a full
+        // consumption would remain permanently visible as an active lease.
+        trackQuotaSettlement(refund, 'stream_closed')
       }
     }
 
@@ -458,24 +514,22 @@ export function makeManagedSttGateway({
         if (!identity) return close(4001, 'Account expired')
         const limit = getLimit(getPlan(identity)).sttSeconds
         period = getPeriod()
-        reserved = Boolean(await getStore().reserveSttUsage(userId, period, limit, maxSeconds))
+        reserved = await reserveQuota(maxSeconds, limit)
         if (!reserved) {
           // Preserve remaining monthly quota even when below a full segment.
           // The smaller retry is still an atomic, capped reservation.
           const usage = await getStore().getUsage(userId, period)
           const remaining = Math.max(0, Math.floor(limit - Number(usage?.sttSeconds || 0)))
           if (remaining > 0 && remaining < maxSeconds) {
-            reserved = Boolean(await getStore().reserveSttUsage(userId, period, limit, remaining))
-            if (reserved) reservedSeconds = remaining
+            reserved = await reserveQuota(remaining, limit)
           }
         }
         if (!reserved) return close(4008, 'STT allowance exhausted')
         if (closed) {
           // A disconnect may race with the database reservation. A completed
           // reservation must be refunded even when cleanup ran earlier.
-          settled = true
           try {
-            await getStore().releaseSttUsage(userId, period, reservedSeconds)
+            await settleQuota(reservedSeconds, 'startup_closed')
           } catch (err) {
             settlementFailures += 1
             throw err
@@ -487,6 +541,19 @@ export function makeManagedSttGateway({
         // recheck queued PCM against the actual lease before any provider spend.
         if (audioBytes > reservedSeconds * STT_PCM_BYTES_PER_SECOND) {
           return close(4009, 'STT segment elapsed: reconnect to continue')
+        }
+        if (reservation?.durable) {
+          // Dispatch intent is durable BEFORE any provider connection. A crash
+          // after this write remains charged; a crash before it can be refunded
+          // safely by the expired-reservation reconciler.
+          const dispatched = await getStore().markUsageLeaseDispatched({
+            userId, period, leaseId: reservation.leaseId, ownerId: reservation.ownerId, now: now(),
+          })
+          if (!dispatched) {
+            try { await settleQuota(reservedSeconds, 'dispatch_rejected') }
+            catch { settlementFailures += 1 }
+            return close(1013, 'STT usage lease expired')
+          }
         }
         connectedAt = now()
         leaseTimer = setTimeout(() => close(4009, 'STT segment elapsed: reconnect to continue'), reservedSeconds * 1000)

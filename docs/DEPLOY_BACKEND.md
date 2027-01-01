@@ -92,9 +92,17 @@ The backend is authoritative for plan enforcement:
 - Allow the Electron origin (`http://localhost:3002`) explicitly in
   `CORS_ORIGIN` for the installed desktop renderer, and verify the browser
   WebSocket Origin is accepted. Never set a wildcard production origin.
-- Server crash recovery and exact provider-reported usage reconciliation
-  remain launch gates for managed billing; a bounded live connection does not
-  itself settle an outstanding reservation after a process crash.
+- Streaming STT now has a durable usage-lease contract for reservation,
+  ownership-checked dispatch, refund intents, idempotent settlement and crash
+  reconciliation. See [Durable usage leases](USAGE_LEASES.md). The backend runs
+  a startup reconciliation pass and a watchdog (`USAGE_LEASE_RECONCILE_MS`,
+  default 60000 ms; `0` disables only the periodic pass). Only expired
+  undispatched reservations and recorded refund intents are auto-refunded;
+  uncertain dispatched usage remains charged until authoritative evidence.
+- Exact provider-reported usage reconciliation, real-Mongo multi-instance
+  acceptance, settled-lease retention, and migration of uploaded transcription
+  and managed LLM paths remain launch gates for managed billing. A bounded live
+  connection or a passing unit test does not close those gates.
 - Uploaded transcription server-probes duration and reserves before provider spend, then settles usage.
 - Mongo release operations clamp counters at zero.
 - Stripe checkout/webhook/portal/reconciliation code is available when Stripe is configured; the signed webhook and authoritative reconciliation path determine entitlement state.

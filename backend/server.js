@@ -142,6 +142,21 @@ registerApiRoutes(app, {
 const PORT = Number(process.env.PORT) || 4000
 let server = null
 let shuttingDown = false
+let usageLeaseWatchdog = null
+let usageLeaseReconciliation = null
+
+function reconcileUsageLeases() {
+  if (usageLeaseReconciliation) return usageLeaseReconciliation
+  usageLeaseReconciliation = (async () => {
+    if (typeof store().reconcileUsageLeases !== 'function') return
+    const result = await store().reconcileUsageLeases({ retryAfterMs: 1_000, maxCandidates: 100 })
+    if (result.errors) console.error(`[backend] usage lease reconciliation incomplete: ${result.errors} error(s)`)
+  })().catch(error => {
+    console.error('[backend] usage lease reconciliation failed:', error?.message || error)
+  }).finally(() => { usageLeaseReconciliation = null })
+  return usageLeaseReconciliation
+}
+
 async function shutdown(signal) {
   if (shuttingDown) return
   shuttingDown = true
@@ -149,8 +164,11 @@ async function shutdown(signal) {
   console.log(`[backend] ${signal}: draining`)
   const force = setTimeout(() => process.exit(1), 10_000); force.unref?.()
   try {
+    if (usageLeaseWatchdog) clearInterval(usageLeaseWatchdog)
+    usageLeaseWatchdog = null
     await managedSttGateway.closeAll()
     if (server) await new Promise(resolve => server.close(() => resolve()))
+    if (usageLeaseReconciliation) await usageLeaseReconciliation
     await closeStore()
     clearTimeout(force)
     process.exit(0)
@@ -165,6 +183,12 @@ process.once('SIGINT', () => shutdown('SIGINT'))
 
 initStore()
   .then(async () => {
+    await reconcileUsageLeases()
+    const reconciliationInterval = Number(process.env.USAGE_LEASE_RECONCILE_MS || 60_000)
+    if (reconciliationInterval >= 1_000 && typeof store().reconcileUsageLeases === 'function') {
+      usageLeaseWatchdog = setInterval(() => { void reconcileUsageLeases() }, reconciliationInterval)
+      usageLeaseWatchdog.unref?.()
+    }
     if (storeMode() === 'mongo') {
       const { default: sessionRoutes } = await import('./src/routes/sessions.js')
       const { default: documentRoutes } = await import('./src/routes/documents.js')

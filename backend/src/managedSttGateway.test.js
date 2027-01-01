@@ -38,8 +38,8 @@ class StubProvider extends EventTarget {
   emitText(text) { this.dispatchEvent(new MessageEvent('message', { data: text })) }
 }
 
-async function testRig({ maxSeconds = STT_LEASE_SECONDS, originAllowed = () => true, limit = 5000, reserveSucceeds = true, reserveDelayMs = 0, providerOpenDelayMs = 0, initialUsage = 0, refundDelayMs = 0, refundFails = false, ticketRegistry = new Map(), ticketConsumeFails = false, ticketConsumeGate = null, ticketIssueGate = null, now = Date.now, maxPendingTicketLookups, ticketLookupTimeoutMs, maxTicketLookupsPerSource } = {}) {
-  const calls = { reserves: [], refunds: [], provider: [], sends: [], ticketIssues: [], ticketConsumes: [] }
+async function testRig({ maxSeconds = STT_LEASE_SECONDS, originAllowed = () => true, limit = 5000, reserveSucceeds = true, reserveDelayMs = 0, providerOpenDelayMs = 0, initialUsage = 0, refundDelayMs = 0, refundFails = false, ticketRegistry = new Map(), ticketConsumeFails = false, ticketConsumeGate = null, ticketIssueGate = null, now = Date.now, maxPendingTicketLookups, ticketLookupTimeoutMs, maxTicketLookupsPerSource, durableLeases = false, leaseTtlMs = 60_000 } = {}) {
+  const calls = { reserves: [], refunds: [], provider: [], sends: [], ticketIssues: [], ticketConsumes: [], dispatches: [] }
   let balance = initialUsage
   const fakeStore = {
     async issueSttTicket(tokenHash, userId, expiresAt) {
@@ -71,6 +71,48 @@ async function testRig({ maxSeconds = STT_LEASE_SECONDS, originAllowed = () => t
       balance = Math.max(0, balance - seconds)
     },
   }
+  const leases = new Map()
+  if (durableLeases) {
+    fakeStore.reserveUsageLease = async input => {
+      if (reserveDelayMs) await sleep(reserveDelayMs)
+      calls.reserves.push({ userId: input.userId, period: input.period, cap: input.limit, seconds: input.units, leaseId: input.leaseId, ownerId: input.ownerId })
+      if (!reserveSucceeds || balance + input.units > input.limit) return null
+      const lease = {
+        ...input, state: 'reserved', reservedUnits: input.units,
+        refundedUnits: 0, consumedUnits: 0, expiresAt: input.now + input.ttlMs,
+      }
+      leases.set(input.leaseId, lease)
+      balance += input.units
+      return lease
+    }
+    fakeStore.markUsageLeaseDispatched = async input => {
+      const lease = leases.get(input.leaseId)
+      if (!lease || lease.ownerId !== input.ownerId || lease.state !== 'reserved' || lease.expiresAt <= input.now) return null
+      lease.state = 'dispatched'
+      calls.dispatches.push({ leaseId: input.leaseId, ownerId: input.ownerId })
+      return lease
+    }
+    fakeStore.requestUsageLeaseSettlement = async input => {
+      const lease = leases.get(input.leaseId)
+      if (!lease || lease.ownerId !== input.ownerId) return null
+      if (lease.state === 'settled' || lease.state === 'closing') return lease
+      lease.state = 'closing'
+      lease.refundUnits = input.refundUnits
+      return lease
+    }
+    fakeStore.settleUsageLease = async input => {
+      const lease = leases.get(input.leaseId)
+      if (!lease || lease.ownerId !== input.ownerId) return null
+      if (lease.state === 'settled') return { status: 'already_settled', lease }
+      if (lease.state !== 'closing') return null
+      balance = Math.max(0, balance - lease.refundUnits)
+      lease.state = 'settled'
+      lease.refundedUnits = lease.refundUnits
+      lease.consumedUnits = lease.reservedUnits - lease.refundUnits
+      calls.refunds.push({ userId: input.userId, period: input.period, seconds: lease.refundUnits })
+      return { status: 'settled', lease }
+    }
+  }
   let provider = null
   const gateway = makeManagedSttGateway({
     getStore: () => fakeStore,
@@ -81,6 +123,7 @@ async function testRig({ maxSeconds = STT_LEASE_SECONDS, originAllowed = () => t
     originAllowed,
     now,
     maxSeconds,
+    leaseTtlMs,
     ...(maxPendingTicketLookups == null ? {} : { maxPendingTicketLookups }),
     ...(ticketLookupTimeoutMs == null ? {} : { ticketLookupTimeoutMs }),
     ...(maxTicketLookupsPerSource == null ? {} : { maxTicketLookupsPerSource }),
@@ -106,7 +149,7 @@ async function testRig({ maxSeconds = STT_LEASE_SECONDS, originAllowed = () => t
     return ws
   }
   return {
-    calls, gateway, open, port: addr.port, get provider() { return provider }, get balance() { return balance },
+    calls, gateway, open, leases, port: addr.port, get provider() { return provider }, get balance() { return balance },
     close: async () => {
       await gateway.closeAll()
       await new Promise(resolve => server.close(resolve))
@@ -178,6 +221,39 @@ describe('managed streaming WebSocket policy', () => {
         second.addEventListener('open', () => resolve('opened'), { once: true })
       })
       expect(replay).toBe('rejected')
+    } finally { await rig.close() }
+  })
+
+  it('uses durable dispatch ownership and settles the stream lease once', async () => {
+    const rig = await testRig({ durableLeases: true, now: () => 1_000 })
+    try {
+      const ws = await rig.open()
+      await sleep(40)
+      expect(rig.calls.reserves).toHaveLength(1)
+      expect(rig.calls.reserves[0]).toMatchObject({ seconds: STT_LEASE_SECONDS, leaseId: expect.any(String), ownerId: expect.any(String) })
+      expect(rig.calls.dispatches).toHaveLength(1)
+      const leaseId = rig.calls.reserves[0].leaseId
+      ws.close()
+      await sleep(60)
+      expect(rig.calls.refunds).toHaveLength(1)
+      expect(rig.leases.get(leaseId)).toMatchObject({ state: 'settled', refundedUnits: STT_LEASE_SECONDS })
+      expect(rig.balance).toBe(0)
+    } finally { await rig.close() }
+  })
+
+  it('does not spend provider quota when a durable reservation expires before dispatch', async () => {
+    let clock = 1_000
+    const rig = await testRig({ durableLeases: true, now: () => clock, leaseTtlMs: 10, reserveDelayMs: 60 })
+    try {
+      const ws = await rig.open()
+      await sleep(10)
+      clock += 20
+      await sleep(90)
+      expect(rig.calls.provider).toHaveLength(0)
+      expect(rig.calls.dispatches).toHaveLength(0)
+      expect(rig.balance).toBe(0)
+      expect([...rig.leases.values()][0]).toMatchObject({ state: 'settled', refundedUnits: STT_LEASE_SECONDS })
+      ws.close()
     } finally { await rig.close() }
   })
 

@@ -4,6 +4,10 @@ import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
 import { hostedPreferences } from '../../shared/preferences/index.js'
+import {
+  findUsageLease, makeUsageLease, normalizeRefundUnits, normalizeUsageLeaseIdentity,
+  normalizeUsageLeaseReservation, sameLeaseReservation, usageLeaseField, usageLeaseResult,
+} from './usageLeaseUtils.js'
 
 const useMongo = () => Boolean(String(process.env.MONGO_URI || '').trim())
 
@@ -49,6 +53,9 @@ function makeFileBackend() {
     if (!db.users) db.users = []
     if (!db.usage) db.usage = []
     if (!db.sttTickets) db.sttTickets = []
+    // Usage rows predate durable leases. Add the additive array in memory; the
+    // next durable mutation persists it without rewriting unrelated user data.
+    for (const row of db.usage) if (!Array.isArray(row.leases)) row.leases = []
   }
 
   function persist() {
@@ -202,6 +209,156 @@ function makeFileBackend() {
       await persist()
       return true
     },
+    // Durable usage leases live in the same Usage document as the counters.
+    // Reservation, dispatch, refund request and settlement therefore commit
+    // atomically in file mode; Mongo uses the equivalent single-document update.
+    async reserveUsageLease(input) {
+      const spec = normalizeUsageLeaseReservation(input)
+      let row = db.usage.find(item => String(item.userId) === spec.userId && item.period === spec.period)
+      const existing = findUsageLease(row, spec.leaseId)
+      if (existing) {
+        if (!sameLeaseReservation(existing, spec)) {
+          const error = new Error('Usage lease ID was already used for a different reservation')
+          error.code = 'USAGE_LEASE_CONFLICT'
+          throw error
+        }
+        return existing
+      }
+      const current = Number(row?.[spec.field] || 0)
+      if (Number.isFinite(spec.limit) && current + spec.units > spec.limit) return null
+      if (!row) {
+        row = { userId: spec.userId, period: spec.period, llmCalls: 0, sttSeconds: 0, leases: [] }
+        db.usage.push(row)
+      }
+      if (!Array.isArray(row.leases)) row.leases = []
+      const lease = makeUsageLease(spec)
+      row.leases.push(lease)
+      row[spec.field] = current + spec.units
+      await persist()
+      return lease
+    },
+    async markUsageLeaseDispatched(input) {
+      const identity = normalizeUsageLeaseIdentity(input)
+      const row = db.usage.find(item => String(item.userId) === identity.userId && item.period === identity.period)
+      const lease = findUsageLease(row, identity.leaseId)
+      if (!lease || lease.ownerId !== identity.ownerId || lease.state !== 'reserved'
+          || Number(lease.expiresAt) <= identity.now) return null
+      lease.state = 'dispatched'
+      lease.dispatchedAt = identity.now
+      lease.updatedAt = identity.now
+      await persist()
+      return lease
+    },
+    async heartbeatUsageLease(input) {
+      const identity = normalizeUsageLeaseIdentity(input)
+      const ttlMs = Number(input.ttlMs ?? 300_000)
+      if (!Number.isSafeInteger(ttlMs) || ttlMs < 1) throw new Error('Invalid usage lease heartbeat TTL')
+      const row = db.usage.find(item => String(item.userId) === identity.userId && item.period === identity.period)
+      const lease = findUsageLease(row, identity.leaseId)
+      if (!lease || lease.ownerId !== identity.ownerId || lease.state !== 'reserved'
+          || Number(lease.expiresAt) <= identity.now) return null
+      lease.expiresAt = identity.now + ttlMs
+      lease.updatedAt = identity.now
+      await persist()
+      return lease
+    },
+    async requestUsageLeaseSettlement(input) {
+      const identity = normalizeUsageLeaseIdentity(input)
+      const row = db.usage.find(item => String(item.userId) === identity.userId && item.period === identity.period)
+      const lease = findUsageLease(row, identity.leaseId)
+      if (!lease || lease.ownerId !== identity.ownerId) return null
+      const refund = normalizeRefundUnits(input.refundUnits, lease.reservedUnits)
+      if (lease.state === 'settled') return lease
+      if (lease.state === 'closing') {
+        if (Number(lease.refundUnits) !== refund) {
+          const error = new Error('Usage lease settlement was already requested with a different refund')
+          error.code = 'USAGE_LEASE_CONFLICT'
+          throw error
+        }
+        return lease
+      }
+      if (!['reserved', 'dispatched'].includes(lease.state)) return null
+      lease.state = 'closing'
+      lease.refundUnits = refund
+      lease.settlementRequestedAt = identity.now
+      lease.updatedAt = identity.now
+      lease.reason = String(input.reason || 'executor_closed').slice(0, 80)
+      await persist()
+      return lease
+    },
+    async settleUsageLease(input) {
+      const identity = normalizeUsageLeaseIdentity(input)
+      const row = db.usage.find(item => String(item.userId) === identity.userId && item.period === identity.period)
+      const lease = findUsageLease(row, identity.leaseId)
+      if (!lease || lease.ownerId !== identity.ownerId) return null
+      if (lease.state === 'settled') return usageLeaseResult('already_settled', lease)
+      if (lease.state !== 'closing') return null
+      const field = usageLeaseField(lease.kind)
+      const refund = normalizeRefundUnits(lease.refundUnits, lease.reservedUnits)
+      const balance = Number(row[field] || 0)
+      if (balance < refund) {
+        const error = new Error('Usage lease refund exceeds the durable counter balance')
+        error.code = 'USAGE_LEASE_ACCOUNTING_CONFLICT'
+        throw error
+      }
+      row[field] = balance - refund
+      lease.state = 'settled'
+      lease.refundedUnits = refund
+      lease.consumedUnits = Number(lease.reservedUnits) - refund
+      lease.settledAt = identity.now
+      lease.updatedAt = identity.now
+      await persist()
+      return usageLeaseResult('settled', lease)
+    },
+    async reconcileUsageLeases(options = {}) {
+      const at = Number(options.now ?? Date.now())
+      if (!Number.isSafeInteger(at) || at < 0) throw new Error('Invalid reconciliation time')
+      const retryAfterMs = Number(options.retryAfterMs ?? 0)
+      const maxCandidates = Number(options.maxCandidates ?? 100)
+      if (!Number.isSafeInteger(retryAfterMs) || retryAfterMs < 0
+          || !Number.isSafeInteger(maxCandidates) || maxCandidates < 1) throw new Error('Invalid reconciliation options')
+      const candidates = []
+      for (const row of db.usage) {
+        if (options.userId && String(row.userId) !== String(options.userId)) continue
+        if (options.period && row.period !== options.period) continue
+        for (const lease of row.leases || []) {
+          const reservedExpired = lease.state === 'reserved' && Number(lease.expiresAt) <= at
+          const closingDue = lease.state === 'closing'
+            && Number(lease.settlementRequestedAt) <= at - retryAfterMs
+          if (reservedExpired || closingDue) candidates.push({ row, lease, reservedExpired })
+        }
+      }
+      candidates.sort((a, b) => Number(a.lease.expiresAt || a.lease.settlementRequestedAt)
+        - Number(b.lease.expiresAt || b.lease.settlementRequestedAt))
+      const selected = candidates.slice(0, maxCandidates)
+      const result = { candidates: selected.length, requested: 0, settled: 0, alreadySettled: 0, skipped: 0, errors: 0 }
+      for (const candidate of selected) {
+        const { row, lease, reservedExpired } = candidate
+        try {
+          let current = lease
+          if (reservedExpired) {
+            current = await backend.requestUsageLeaseSettlement({
+              userId: String(row.userId), period: row.period,
+              leaseId: lease.leaseId, ownerId: lease.ownerId,
+              refundUnits: lease.reservedUnits, now: at, reason: 'expired_undispatched',
+            })
+            if (!current) { result.skipped += 1; continue }
+            result.requested += 1
+          }
+          const settled = await backend.settleUsageLease({
+            userId: String(row.userId), period: row.period,
+            leaseId: lease.leaseId, ownerId: lease.ownerId, now: at,
+          })
+          if (settled?.status === 'settled') result.settled += 1
+          else if (settled?.status === 'already_settled') result.alreadySettled += 1
+          else result.skipped += 1
+        } catch {
+          result.errors += 1
+          console.error('[store] usage lease reconciliation failed')
+        }
+      }
+      return result
+    },
     async issueSttTicket(tokenHash, userId, expiresAt) {
       const before = [...db.sttTickets]
       const now = Date.now()
@@ -222,12 +379,40 @@ function makeFileBackend() {
   for (const method of [
     'createUser', 'updateUser', 'consumeVerifyToken', 'resetPassword', 'deleteUser',
     'addUsage', 'reserveLlmUsage', 'releaseLlmUsage', 'reserveSttUsage', 'releaseSttUsage',
+    'reserveUsageLease', 'markUsageLeaseDispatched', 'heartbeatUsageLease',
+    'requestUsageLeaseSettlement', 'settleUsageLease',
     'issueSttTicket', 'consumeSttTicket',
   ]) {
     const operation = backend[method]
     backend[method] = (...args) => mutate(() => operation.apply(backend, args))
   }
   return backend
+}
+
+function mongoLeaseMapUpdate(leaseId, changes) {
+  return {
+    $set: {
+      leases: {
+        $map: {
+          input: { $ifNull: ['$leases', []] },
+          as: 'lease',
+          in: {
+            $cond: [
+              { $eq: ['$$lease.leaseId', leaseId] },
+              { $mergeObjects: ['$$lease', changes] },
+              '$$lease',
+            ],
+          },
+        },
+      },
+    },
+  }
+}
+
+function mongoLeaseFromDocument(document, leaseId) {
+  if (!document) return null
+  const value = typeof document.toObject === 'function' ? document.toObject() : document
+  return findUsageLease(value, leaseId)
 }
 
 async function makeMongoBackend() {
@@ -243,11 +428,37 @@ async function makeMongoBackend() {
     resetTokenHash: { type: String, default: null, index: true }, resetTokenExp: { type: Number, default: null },
     tokenVersion: { type: Number, default: 0 }, lastLogin: { type: Date },
   }, { timestamps: true })
+  const usageLeaseSchema = new mongoose.Schema({
+    leaseId: { type: String, required: true },
+    ownerId: { type: String, required: true },
+    kind: { type: String, enum: ['stt', 'llm'], required: true },
+    state: { type: String, enum: ['reserved', 'dispatched', 'closing', 'settled'], required: true },
+    reservedUnits: { type: Number, required: true },
+    refundedUnits: { type: Number, default: 0 },
+    consumedUnits: { type: Number, default: 0 },
+    expiresAt: { type: Number, required: true },
+    createdAt: { type: Number, required: true },
+    updatedAt: { type: Number, required: true },
+    dispatchedAt: { type: Number, default: null },
+    settlementRequestedAt: { type: Number, default: null },
+    refundUnits: { type: Number, default: 0 },
+    settledAt: { type: Number, default: null },
+    reason: { type: String, default: null },
+  }, { _id: false })
   const usageSchema = new mongoose.Schema({
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true }, period: { type: String, required: true },
     llmCalls: { type: Number, default: 0 }, sttSeconds: { type: Number, default: 0 },
+    leases: { type: [usageLeaseSchema], default: [] },
   }, { timestamps: true })
   usageSchema.index({ userId: 1, period: 1 }, { unique: true })
+  // A lease ID is globally unique even when a caller retries a reservation.
+  // The partial predicate excludes pre-lease rows and empty lease arrays, so
+  // multiple Usage documents without leases cannot collide on a null key.
+  usageSchema.index({ 'leases.leaseId': 1 }, {
+    unique: true,
+    partialFilterExpression: { 'leases.leaseId': { $type: 'string' } },
+    name: 'usage_lease_id_unique',
+  })
   const sttTicketSchema = new mongoose.Schema({
     tokenHash: { type: String, required: true, unique: true, index: true },
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
@@ -258,7 +469,7 @@ async function makeMongoBackend() {
   const Usage = mongoose.models.Usage || mongoose.model('Usage', usageSchema)
   const SttTicket = mongoose.models.SttTicket || mongoose.model('SttTicket', sttTicketSchema)
   const lean = u => (u ? { ...u.toObject(), id: String(u._id) } : null)
-  return {
+  const backend = {
     async init() { mongoose.set('strictQuery', true); await mongoose.connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 8000 }); console.log('[store] mongo connected:', mongoose.connection.name) },
     isReady() { return mongoose.connection.readyState === 1 },
     async close() { if (mongoose.connection.readyState !== 0) await mongoose.disconnect() },
@@ -362,6 +573,233 @@ async function makeMongoBackend() {
       }
       return true
     },
+    async reserveUsageLease(input) {
+      const spec = normalizeUsageLeaseReservation(input)
+      try {
+        await Usage.updateOne({ userId: spec.userId, period: spec.period }, {
+          $setOnInsert: { llmCalls: 0, sttSeconds: 0, leases: [] },
+        }, { upsert: true })
+      } catch (error) { if (error?.code !== 11000) throw error }
+
+      const existingDocument = await Usage.findOne({
+        userId: spec.userId, period: spec.period, 'leases.leaseId': spec.leaseId,
+      }).lean()
+      const existing = mongoLeaseFromDocument(existingDocument, spec.leaseId)
+      if (existing) {
+        if (!sameLeaseReservation(existing, spec)) {
+          const error = new Error('Usage lease ID was already used for a different reservation')
+          error.code = 'USAGE_LEASE_CONFLICT'
+          throw error
+        }
+        return existing
+      }
+
+      const filter = {
+        userId: spec.userId, period: spec.period, 'leases.leaseId': { $ne: spec.leaseId },
+      }
+      if (Number.isFinite(spec.limit)) filter[spec.field] = { $lte: spec.limit - spec.units }
+      const lease = makeUsageLease(spec)
+      try {
+        const updated = await Usage.findOneAndUpdate(filter, {
+          $inc: { [spec.field]: spec.units },
+          $push: { leases: lease },
+          $set: { updatedAt: new Date() },
+        }, { returnDocument: 'after' })
+        const saved = mongoLeaseFromDocument(updated, spec.leaseId)
+        if (saved) return saved
+      } catch (error) {
+        if (error?.code !== 11000) throw error
+      }
+
+      // A lost response or a concurrent retry can win the unique lease index.
+      // Return the original reservation only when its ownership and units match.
+      const after = await Usage.findOne({
+        userId: spec.userId, period: spec.period, 'leases.leaseId': spec.leaseId,
+      }).lean()
+      const retry = mongoLeaseFromDocument(after, spec.leaseId)
+      if (retry) {
+        if (!sameLeaseReservation(retry, spec)) {
+          const error = new Error('Usage lease ID was already used for a different reservation')
+          error.code = 'USAGE_LEASE_CONFLICT'
+          throw error
+        }
+        return retry
+      }
+      return null
+    },
+    async markUsageLeaseDispatched(input) {
+      const identity = normalizeUsageLeaseIdentity(input)
+      const updated = await Usage.findOneAndUpdate({
+        userId: identity.userId, period: identity.period,
+        leases: { $elemMatch: {
+          leaseId: identity.leaseId, ownerId: identity.ownerId,
+          state: 'reserved', expiresAt: { $gt: identity.now },
+        } },
+      }, mongoLeaseMapUpdate(identity.leaseId, {
+        state: 'dispatched', dispatchedAt: identity.now, updatedAt: identity.now,
+      }), { returnDocument: 'after' })
+      return mongoLeaseFromDocument(updated, identity.leaseId)
+    },
+    async heartbeatUsageLease(input) {
+      const identity = normalizeUsageLeaseIdentity(input)
+      const ttlMs = Number(input.ttlMs ?? 300_000)
+      if (!Number.isSafeInteger(ttlMs) || ttlMs < 1) throw new Error('Invalid usage lease heartbeat TTL')
+      const updated = await Usage.findOneAndUpdate({
+        userId: identity.userId, period: identity.period,
+        leases: { $elemMatch: {
+          leaseId: identity.leaseId, ownerId: identity.ownerId,
+          state: 'reserved', expiresAt: { $gt: identity.now },
+        } },
+      }, mongoLeaseMapUpdate(identity.leaseId, {
+        expiresAt: identity.now + ttlMs, updatedAt: identity.now,
+      }), { returnDocument: 'after' })
+      return mongoLeaseFromDocument(updated, identity.leaseId)
+    },
+    async requestUsageLeaseSettlement(input) {
+      const identity = normalizeUsageLeaseIdentity(input)
+      const existingDocument = await Usage.findOne({
+        userId: identity.userId, period: identity.period, 'leases.leaseId': identity.leaseId,
+      }).lean()
+      const existing = mongoLeaseFromDocument(existingDocument, identity.leaseId)
+      if (!existing || existing.ownerId !== identity.ownerId) return null
+      const refund = normalizeRefundUnits(input.refundUnits, existing.reservedUnits)
+      if (existing.state === 'settled') return existing
+      if (existing.state === 'closing') {
+        if (Number(existing.refundUnits) !== refund) {
+          const error = new Error('Usage lease settlement was already requested with a different refund')
+          error.code = 'USAGE_LEASE_CONFLICT'
+          throw error
+        }
+        return existing
+      }
+      if (!['reserved', 'dispatched'].includes(existing.state)) return null
+      const updated = await Usage.findOneAndUpdate({
+        userId: identity.userId, period: identity.period,
+        leases: { $elemMatch: {
+          leaseId: identity.leaseId, ownerId: identity.ownerId,
+          state: { $in: ['reserved', 'dispatched'] },
+        } },
+      }, mongoLeaseMapUpdate(identity.leaseId, {
+        state: 'closing', refundUnits: refund, settlementRequestedAt: identity.now,
+        updatedAt: identity.now, reason: String(input.reason || 'executor_closed').slice(0, 80),
+      }), { returnDocument: 'after' })
+      const saved = mongoLeaseFromDocument(updated, identity.leaseId)
+      if (saved) return saved
+      const after = await Usage.findOne({
+        userId: identity.userId, period: identity.period, 'leases.leaseId': identity.leaseId,
+      }).lean()
+      const current = mongoLeaseFromDocument(after, identity.leaseId)
+      if (current?.ownerId === identity.ownerId && current.state === 'settled') return current
+      if (current?.ownerId === identity.ownerId && current.state === 'closing') {
+        if (Number(current.refundUnits) !== refund) {
+          const error = new Error('Usage lease settlement was already requested with a different refund')
+          error.code = 'USAGE_LEASE_CONFLICT'
+          throw error
+        }
+        return current
+      }
+      return null
+    },
+    async settleUsageLease(input) {
+      const identity = normalizeUsageLeaseIdentity(input)
+      const existingDocument = await Usage.findOne({
+        userId: identity.userId, period: identity.period, 'leases.leaseId': identity.leaseId,
+      }).lean()
+      const existing = mongoLeaseFromDocument(existingDocument, identity.leaseId)
+      if (!existing || existing.ownerId !== identity.ownerId) return null
+      if (existing.state === 'settled') return usageLeaseResult('already_settled', existing)
+      if (existing.state !== 'closing') return null
+      const field = usageLeaseField(existing.kind)
+      const refund = normalizeRefundUnits(existing.refundUnits, existing.reservedUnits)
+      const leaseSet = mongoLeaseMapUpdate(identity.leaseId, {
+        state: 'settled', refundedUnits: refund,
+        consumedUnits: Number(existing.reservedUnits) - refund,
+        settledAt: identity.now, updatedAt: identity.now,
+      }).$set
+      const updated = await Usage.findOneAndUpdate({
+        userId: identity.userId, period: identity.period,
+        [field]: { $gte: refund },
+        leases: { $elemMatch: {
+          leaseId: identity.leaseId, ownerId: identity.ownerId,
+          state: 'closing', refundUnits: refund,
+        } },
+      }, [{
+        $set: {
+          ...leaseSet,
+          [field]: { $max: [0, { $subtract: [{ $ifNull: [`$${field}`, 0]}, refund] }] },
+        },
+      }], { returnDocument: 'after' })
+      const saved = mongoLeaseFromDocument(updated, identity.leaseId)
+      if (saved) return usageLeaseResult('settled', saved)
+      const after = await Usage.findOne({
+        userId: identity.userId, period: identity.period, 'leases.leaseId': identity.leaseId,
+      }).lean()
+      const current = mongoLeaseFromDocument(after, identity.leaseId)
+      if (current?.state === 'settled' && current.ownerId === identity.ownerId) {
+        return usageLeaseResult('already_settled', current)
+      }
+      if (current?.state === 'closing' && Number(after?.[field] || 0) < refund) {
+        const error = new Error('Usage lease refund exceeds the durable counter balance')
+        error.code = 'USAGE_LEASE_ACCOUNTING_CONFLICT'
+        throw error
+      }
+      return null
+    },
+    async reconcileUsageLeases(options = {}) {
+      const at = Number(options.now ?? Date.now())
+      if (!Number.isSafeInteger(at) || at < 0) throw new Error('Invalid reconciliation time')
+      const retryAfterMs = Number(options.retryAfterMs ?? 0)
+      const maxCandidates = Number(options.maxCandidates ?? 100)
+      if (!Number.isSafeInteger(retryAfterMs) || retryAfterMs < 0
+          || !Number.isSafeInteger(maxCandidates) || maxCandidates < 1) throw new Error('Invalid reconciliation options')
+      const filter = {
+        leases: { $elemMatch: { $or: [
+          { state: 'reserved', expiresAt: { $lte: at } },
+          { state: 'closing', settlementRequestedAt: { $lte: at - retryAfterMs } },
+        ] } },
+      }
+      if (options.userId) filter.userId = options.userId
+      if (options.period) filter.period = options.period
+      const rows = await Usage.find(filter).limit(maxCandidates).lean()
+      const candidates = []
+      for (const row of rows) {
+        for (const lease of row.leases || []) {
+          const reservedExpired = lease.state === 'reserved' && Number(lease.expiresAt) <= at
+          const closingDue = lease.state === 'closing'
+            && Number(lease.settlementRequestedAt) <= at - retryAfterMs
+          if (reservedExpired || closingDue) candidates.push({ row, lease, reservedExpired })
+        }
+      }
+      candidates.sort((a, b) => Number(a.lease.expiresAt || a.lease.settlementRequestedAt)
+        - Number(b.lease.expiresAt || b.lease.settlementRequestedAt))
+      const result = { candidates: candidates.length, requested: 0, settled: 0, alreadySettled: 0, skipped: 0, errors: 0 }
+      for (const candidate of candidates) {
+        const { row, lease, reservedExpired } = candidate
+        try {
+          let current = lease
+          if (reservedExpired) {
+            current = await backend.requestUsageLeaseSettlement({
+              userId: String(row.userId), period: row.period,
+              leaseId: lease.leaseId, ownerId: lease.ownerId,
+              refundUnits: lease.reservedUnits, now: at, reason: 'expired_undispatched',
+            })
+            if (!current) { result.skipped += 1; continue }
+            result.requested += 1
+          }
+          const settled = await backend.settleUsageLease({
+            userId: String(row.userId), period: row.period,
+            leaseId: lease.leaseId, ownerId: lease.ownerId, now: at,
+          })
+          if (settled?.status === 'settled') result.settled += 1
+          else if (settled?.status === 'already_settled') result.alreadySettled += 1
+          else result.skipped += 1
+        } catch {
+          result.errors += 1
+          console.error('[store] usage lease reconciliation failed')
+        }
+      }
+      return result
+    },
     async issueSttTicket(tokenHash, userId, expiresAt) {
       await SttTicket.create({ tokenHash, userId, expiresAt: new Date(Number(expiresAt)) })
       return true
@@ -372,6 +810,7 @@ async function makeMongoBackend() {
       return { tokenHash: record.tokenHash, userId: String(record.userId), expiresAt: record.expiresAt.getTime() }
     },
   }
+  return backend
 }
 
 let backend = null

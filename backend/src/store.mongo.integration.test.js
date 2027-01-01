@@ -102,6 +102,58 @@ describeMongo('real Mongo managed STT ticket contract', () => {
     } finally { await Promise.all([store().deleteUser(user.id), store().deleteUser(other.id)]) }
   })
 
+  it('reconciles an expired undispatched lease once across concurrent Mongo callers', async () => {
+    const user = await store().createUser({ email: `lease-${crypto.randomUUID()}@mongo-integration.invalid` })
+    const period = '2027-01'
+    try {
+      const lease = await store().reserveUsageLease({
+        userId: user.id, period, kind: 'stt', limit: 100, units: 30,
+        leaseId: `lease-${crypto.randomUUID()}`, ownerId: `owner-${crypto.randomUUID()}`,
+        ttlMs: 1, now: Date.now() - 1_000,
+      })
+      const results = await Promise.all([
+        store().reconcileUsageLeases({ now: Date.now() }),
+        store().reconcileUsageLeases({ now: Date.now() }),
+      ])
+      expect(results.reduce((sum, result) => sum + result.settled, 0)).toBe(1)
+      const row = await mongoose.models.Usage.findOne({ userId: user.id, period }).lean()
+      expect(row.sttSeconds).toBe(0)
+      expect(row.leases.find(item => item.leaseId === lease.leaseId)).toMatchObject({
+        state: 'settled', refundedUnits: 30, consumedUnits: 0,
+      })
+    } finally { await store().deleteUser(user.id) }
+  })
+
+  it('does not auto-refund dispatched Mongo work and settles a requested refund once', async () => {
+    const user = await store().createUser({ email: `lease-active-${crypto.randomUUID()}@mongo-integration.invalid` })
+    const period = '2027-01'
+    const leaseId = `lease-${crypto.randomUUID()}`
+    const ownerId = `owner-${crypto.randomUUID()}`
+    try {
+      await store().reserveUsageLease({
+        userId: user.id, period, kind: 'stt', limit: 100, units: 30,
+        leaseId, ownerId, ttlMs: 60_000, now: Date.now(),
+      })
+      await store().markUsageLeaseDispatched({ userId: user.id, period, leaseId, ownerId, now: Date.now() })
+      const reconciled = await store().reconcileUsageLeases({ now: Date.now() + 120_000 })
+      expect(reconciled.settled).toBe(0)
+      expect((await store().getUsage(user.id, period)).sttSeconds).toBe(30)
+      await store().requestUsageLeaseSettlement({
+        userId: user.id, period, leaseId, ownerId, refundUnits: 10, now: Date.now(),
+      })
+      const results = await Promise.all([
+        store().settleUsageLease({ userId: user.id, period, leaseId, ownerId, now: Date.now() }),
+        store().settleUsageLease({ userId: user.id, period, leaseId, ownerId, now: Date.now() }),
+      ])
+      expect(results.filter(result => result?.status === 'settled')).toHaveLength(1)
+      const row = await mongoose.models.Usage.findOne({ userId: user.id, period }).lean()
+      expect(row.sttSeconds).toBe(20)
+      expect(row.leases.find(item => item.leaseId === leaseId)).toMatchObject({
+        state: 'settled', refundedUnits: 10, consumedUnits: 20,
+      })
+    } finally { await store().deleteUser(user.id) }
+  })
+
   it('persists only the ticket digest and creates unique and TTL indexes', async () => {
     const rawTicket = crypto.randomBytes(32).toString('base64url')
     const tokenHash = crypto.createHash('sha256').update(rawTicket).digest('hex')
