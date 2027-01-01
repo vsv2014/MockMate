@@ -152,6 +152,92 @@ describe('long Live technical interview benchmark — short turns', () => {
 })
 
 
+describe('classifier ambiguity and changing requirements', () => {
+  const technicalParent = {
+    questionType: 'system_design',
+    parentTopic: 'Design a dispatch service',
+  }
+  const technicalHistory = [{ role: 'interviewer', text: 'Design a dispatch service' }]
+
+  it.each([
+    'Can you hear me okay?',
+    'Sorry, my mic was muted, one second.',
+  ])('suppresses conversational mechanics without suppressing a real request: %s', question => {
+    expect(isLogisticalCheck(question)).toBe(true)
+    expect(isLogisticalCheck('Okay, can you write the code?')).toBe(false)
+  })
+
+  it.each([
+    'Can you explain the difference between a stack and a queue?',
+    'Why is Docker different from a virtual machine?',
+  ])('treats a newly named concept as standalone instead of an anaphoric follow-up: %s', question => {
+    const result = classifyTurn({
+      question,
+      lastClassification: technicalParent,
+      conversationHistory: technicalHistory,
+    })
+    expect(result.questionType).toBe('technical')
+    expect(result.isFollowUp).toBe(false)
+    expect(result.playbookKey).toBe('technical')
+  })
+
+  it('keeps explicit references to the current parent as follow-ups', () => {
+    const result = classifyTurn({
+      question: 'Can you explain that in simpler terms?',
+      lastClassification: { ...technicalParent, questionType: 'technical' },
+      conversationHistory: technicalHistory,
+    })
+    expect(result.questionType).toBe('follow_up')
+    expect(result.parentType).toBe('technical')
+  })
+
+  it('starts a new coding problem when the new task names its own requirements', () => {
+    const result = classifyTurn({
+      question: 'Write a function to find the minimum number of jumps in a new array problem.',
+      lastClassification: {
+        questionType: 'dsa',
+        parentTopic: 'Given a jump array, determine whether the last index is reachable.',
+      },
+      conversationHistory: [{ role: 'interviewer', text: 'Given a jump array, determine whether the last index is reachable.' }],
+    })
+    expect(result.questionType).toBe('coding')
+    expect(result.isFollowUp).toBe(false)
+    expect(result.parentType).toBeNull()
+  })
+
+  it('retains a same-problem requirement revision as a coding follow-up', () => {
+    const result = classifyTurn({
+      question: 'Change the requirement: return the minimum jumps, not whether it is reachable.',
+      lastClassification: {
+        questionType: 'dsa',
+        parentTopic: 'Given a jump array, determine whether the last index is reachable.',
+      },
+      conversationHistory: [{ role: 'interviewer', text: 'Given a jump array, determine whether the last index is reachable.' }],
+    })
+    expect(result.questionType).toBe('follow_up')
+    expect(result.parentType).toBe('dsa')
+    expect(result.isFollowUp).toBe(true)
+  })
+
+  it('uses behavioral guidance for a workplace scenario outside an HR role', () => {
+    const result = classifyTurn({
+      question: 'An employee keeps missing deadlines and the team is upset. How do you handle it?',
+      profile: { targetRole: 'Software Engineer' },
+    })
+    expect(result.questionType).toBe('behavioral')
+    expect(result.playbookKey).toBe('behavioral')
+  })
+
+  it('keeps the people-operations playbook for an HR target role', () => {
+    const result = classifyTurn({
+      question: 'An employee keeps missing deadlines and the team is upset. How do you handle it?',
+      profile: { targetRole: 'HR Manager' },
+    })
+    expect(result.questionType).toBe('situational')
+    expect(result.playbookKey).toBe('hr_situational')
+  })
+})
+
 describe('customer-success/support playbook routing', () => {
   it('selects the customer scenario for a CSM renewal question', () => {
     const result = classifyTurn({ question: 'How would you handle a renewal when the customer is considering churn?', profile: { targetRole: 'Customer Success Manager' } })

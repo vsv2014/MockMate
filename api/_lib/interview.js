@@ -214,8 +214,9 @@ export function packCandidateContext(profile = {}, extraContext = '', opts = {})
   const jdMode = needs.jd || 'none'
 
   // Soft: always allow RAG/extra when present — never hard-veto selected materials.
+  // Keep identity/resume/JD before volatile retrieval so unchanged profile material
+  // remains a stable prefix across turns (prefix caching), without dropping content.
   if (hasRag && extra) {
-    parts.push(extra)
     if (resume && resumeMode !== 'none') {
       const cap = resumeMode === 'short' ? 500 : 800
       parts.push('RESUME FACT CARD (use only if relevant; do not invent; if retrieved sources conflict, acknowledge uncertainty):\n' + resume.slice(0, cap))
@@ -224,6 +225,7 @@ export function packCandidateContext(profile = {}, extraContext = '', opts = {})
       const cap = jdMode === 'short' ? 400 : 500
       parts.push('JD CONTEXT (use only if relevant):\n' + jd.slice(0, cap))
     }
+    parts.push(extra)
   } else {
     if (resume && resumeMode === 'full') {
       parts.push('CANDIDATE RESUME (ground truth — never invent beyond this):\n' + resume.slice(0, 3600))

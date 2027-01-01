@@ -15,7 +15,8 @@ const PRICING = [
   [/claude-sonnet-5/i, 3, 15], [/claude-haiku-4-5|haiku/i, 1, 5],
   // Gemini intro pricing holds through 2026-12-31; 3.6 Flash and 3.8 Flash both
   // rise to $1.50/$7.50 on 2027-01-01, so they share one row today.
-  [/gemini-3\.(?:6|8)-flash/i, 0.75, 3.75],
+  // Source: https://ai.google.dev/gemini-api/docs/pricing (verified 2027-01-01).
+  [/gemini-3\.(?:6|8)-flash/i, 1.5, 7.5],
   [/gemini-3\.5-flash-lite/i, 0.3, 2.5],
   [/gemini-4-neon/i, 3, 15], [/gemini-4-carbon/i, 4, 20],
   // Groq Developer-plan published rates, https://console.groq.com/docs/models

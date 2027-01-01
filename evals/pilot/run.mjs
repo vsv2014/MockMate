@@ -33,6 +33,8 @@ import { evaluateScreenRelevance, buildScreenContextBlock, SCREEN_CONTEXT_VERSIO
 import { analyze, BANNED_WORDS } from '../../shared/delivery.js'
 import { groundingBlock, lexicalTopK, hasRetrievedDocuments } from '../../shared/retrieval.js'
 import { OPENROUTER_FREE_ROUTE } from '../../shared/modelRegistry.js'
+import { withOpenRouterPrivacy } from '../../api/_lib/core.js'
+import { estimateCost } from '../../src/cost.js'
 import { assembleArmB, ARM_B_PROPERTIES } from './armB.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -347,14 +349,20 @@ function economics(det) {
 function armManifest(det) {
   const privacy = []
   const coreSource = readFileSync(resolve(HERE, '..', '..', 'api', '_lib', 'core.js'), 'utf8')
+  const privacyPinned = withOpenRouterPrivacy(
+    { baseURL: 'https://openrouter.ai/api/v1' },
+    { model: 'openrouter/free', messages: [] },
+  ).provider?.data_collection === 'deny'
   privacy.push({
     id: 'openrouter-free-route-data-policy',
     check: 'OpenRouter free route pins a data-collection policy in the request body',
-    passed: /data_collection|zdr/.test(coreSource),
-    evidence: 'api/_lib/core.js resolveProvider/getFallbackProviders for OPENROUTER_FREE_ROUTE; OpenRouter defaults data_collection to "allow"',
+    passed: privacyPinned,
+    evidence: 'Executable withOpenRouterPrivacy contract plus serialized-request tests in api/_lib/openRouterPolicy.test.js; OpenRouter defaults data_collection to "allow"',
     source: 'https://openrouter.ai/docs/guides/routing/provider-selection',
     severity: 'P1',
-    detail: 'MockMate sends resume, JD, transcript and screen text on this route (src/Solo.jsx freeModels, api/_lib/core.js). Without provider.data_collection="deny" (or zdr:true) a free endpoint that stores data and may train on it is eligible.',
+    detail: privacyPinned
+      ? 'The shared request policy sets provider.data_collection="deny" without enabling ZDR; serialized blocking, streaming and repair tests cover the outgoing bodies.'
+      : 'MockMate sends resume, JD, transcript and screen text on this route without the required data-collection policy.',
   })
   privacy.push({
     id: 'cerebras-free-claim',
@@ -365,14 +373,19 @@ function armManifest(det) {
     severity: 'P2',
     detail: 'Cerebras publishes a $5 trial credit that expires in 30 days, requires a payment method, and is documented as not intended for production. There is no always-free tier.',
   })
+  const geminiFlashCost = estimateCost('gemini-3.8-flash', 1e6, 1e6)
+  const gemini36InputCost = estimateCost('gemini-3.6-flash', 1e6, 0)
+  const geminiPriceCurrent = Math.abs(geminiFlashCost - 9) < 1e-9 && Math.abs(gemini36InputCost - 1.5) < 1e-9
   privacy.push({
     id: 'gemini-price-step',
     check: 'session cost gauge reflects post-2027-01-01 Gemini Flash pricing',
-    passed: /gemini-3\.(?:6|8)-flash[^0-9]*\b1\.5\b/.test(readFileSync(resolve(HERE, '..', '..', 'src', 'cost.js'), 'utf8')),
-    evidence: 'src/cost.js PRICING rows',
+    passed: geminiPriceCurrent,
+    evidence: `src/cost.js executable estimateCost contract: Gemini 3.8 Flash $1.50/$7.50 per 1M (observed $${geminiFlashCost.toFixed(2)} for 1M+1M), Gemini 3.6 input $${gemini36InputCost.toFixed(2)} per 1M`,
     source: 'https://ai.google.dev/gemini-api/docs/pricing',
     severity: 'P2',
-    detail: 'Gemini 3.6/3.8 Flash moved from $0.75/$3.75 to $1.50/$7.50 per million tokens on 2027-01-01. The gauge still holds the intro row, so Managed/BYOK spend display understates Gemini by 2x from today.',
+    detail: geminiPriceCurrent
+      ? 'The executable gauge uses the post-2027-01-01 rates; this is an estimate, not an invoice or a provider billing verification.'
+      : 'Gemini 3.6/3.8 Flash moved from $0.75/$3.75 to $1.50/$7.50 per million tokens on 2027-01-01; the gauge does not reflect the current rates.',
   })
   privacy.push({
     id: 'no-pooled-free-keys',

@@ -323,22 +323,21 @@
     },
     {
       "id": "hr-01",
-      "domain": "hr_situational",
+      "domain": "behavioral_cross_domain",
       "question": "An employee keeps missing deadlines and the team is upset. How do you handle it?",
       "lastClassification": null,
       "screen": null,
       "expect": {
-        "questionType": "hr_situational",
-        "playbook": "hr_situational",
+        "questionType": "behavioral",
+        "playbook": "behavioral",
         "tier": "fast",
         "requiresCode": false,
         "logistical": false,
         "accept": [
-          "hr_situational",
-          "general"
+          "behavioral"
         ]
       },
-      "notes": "Playbook choice is role-family aware by design (pickPlaybookKey gates hr_situational on roleFamily HR); behavioral structure would still be an improvement."
+      "notes": "For a non-HR engineering profile this is behavioral practice, not the HR-only people-operations playbook; the HR-specific route is covered separately."
     },
     {
       "id": "pm-01",
