@@ -24,6 +24,7 @@ await initStore()
 fs.writeFileSync(path.join(dir, String(process.pid) + '.ready'), '')
 while (!fs.existsSync(path.join(dir, 'go'))) await new Promise(resolve => setTimeout(resolve, 10))
 try {
+  if (input.pauseMs) await new Promise(resolve => setTimeout(resolve, input.pauseMs))
   let result
   if (input.operation === 'release') result = await store().releaseSttStream(input)
   else if (input.operation === 'heartbeat') result = await store().heartbeatSttStream(input)
@@ -165,30 +166,33 @@ describeMongo('durable STT stream claims across independent processes', () => {
   it('recovers a SIGKILLed owner and fences its stale operations', async () => {
     const prefix = crypto.randomUUID()
     const base = {
-      userId: `${prefix}-user`, streamId: `${prefix}-stream`, now: 1_000, ttlMs: 10,
+      userId: `${prefix}-user`, streamId: `${prefix}-stream`, ttlMs: 30,
       maxStreams: 2, globalMaxStreams: 256,
     }
     const oldClaim = await runCrashedOwner({ ...base, ownerId: 'old-owner' })
     expect(oldClaim).toMatchObject({ ownerId: 'old-owner' })
+    await sleep(60)
 
     const [replacement] = await runWorkers([{
-      ...base, ownerId: 'new-owner', now: 2_000, ttlMs: 1_000,
+      ...base, ownerId: 'new-owner', ttlMs: 60_000,
     }])
     expect(replacement.ok).toBe(true)
     expect(replacement.result).toMatchObject({ ownerId: 'new-owner' })
 
     const [staleRelease, staleHeartbeat] = await runWorkers([
-      { operation: 'release', userId: base.userId, streamId: base.streamId, ownerId: 'old-owner', now: 2_001 },
-      { operation: 'heartbeat', userId: base.userId, streamId: base.streamId, ownerId: 'old-owner', now: 2_001, ttlMs: 1_000 },
+      { operation: 'release', userId: base.userId, streamId: base.streamId, ownerId: 'old-owner' },
+      { operation: 'heartbeat', userId: base.userId, streamId: base.streamId, ownerId: 'old-owner', ttlMs: 60_000 },
     ])
     expect(staleRelease).toEqual({ ok: true, result: false })
     expect(staleHeartbeat).toEqual({ ok: true, result: null })
 
     const [currentHeartbeat] = await runWorkers([{
       operation: 'heartbeat', userId: base.userId, streamId: base.streamId,
-      ownerId: 'new-owner', now: 2_001, ttlMs: 1_000,
+      ownerId: 'new-owner', ttlMs: 60_000,
     }])
-    expect(currentHeartbeat).toEqual({ ok: true, result: expect.objectContaining({ ownerId: 'new-owner', expiresAt: 3_001 }) })
+    expect(currentHeartbeat.ok).toBe(true)
+    expect(currentHeartbeat.result).toMatchObject({ ownerId: 'new-owner' })
+    expect(currentHeartbeat.result.expiresAt).toBeGreaterThan(Date.now())
     const registryDocument = await registry.findOne({ _id: 'global' })
     expect(registryDocument.claims).toHaveLength(1)
     expect(registryDocument.claims[0]).toMatchObject({ streamId: base.streamId, ownerId: 'new-owner' })
@@ -196,18 +200,18 @@ describeMongo('durable STT stream claims across independent processes', () => {
 
   it('does not let a stale process release a replacement claim', async () => {
     const prefix = crypto.randomUUID()
-    const now = Date.now()
     const base = {
-      userId: `${prefix}-user`, streamId: `${prefix}-stream`, now, ttlMs: 1,
+      userId: `${prefix}-user`, streamId: `${prefix}-stream`, ttlMs: 1,
       maxStreams: 2, globalMaxStreams: 256,
     }
     const [oldClaim] = await runWorkers([{ ...base, ownerId: 'old-owner' }])
     expect(oldClaim.ok).toBe(true)
     expect(oldClaim.result).toBeTruthy()
+    await sleep(20)
 
     const [winner, loser] = await runWorkers([
-      { ...base, ownerId: 'new-owner', now: now + 10, ttlMs: 60_000 },
-      { ...base, ownerId: 'other-owner', now: now + 10, ttlMs: 60_000 },
+      { ...base, ownerId: 'new-owner', ttlMs: 60_000 },
+      { ...base, ownerId: 'other-owner', ttlMs: 60_000 },
     ])
     expect(winner.ok || loser.ok).toBe(true)
     const successful = winner.ok && winner.result ? winner : loser.ok && loser.result ? loser : null
@@ -218,14 +222,39 @@ describeMongo('durable STT stream claims across independent processes', () => {
 
     const [staleRelease] = await runWorkers([{
       operation: 'release', userId: base.userId, streamId: base.streamId,
-      ownerId: 'old-owner', now: now + 20,
+      ownerId: 'old-owner',
     }])
     expect(staleRelease).toEqual({ ok: true, result: false })
     const [currentHeartbeat] = await runWorkers([{
       operation: 'heartbeat', userId: base.userId, streamId: base.streamId,
-      ownerId: successful.result.ownerId, now: now + 20, ttlMs: 60_000,
+      ownerId: successful.result.ownerId, ttlMs: 60_000,
     }])
     expect(currentHeartbeat.ok).toBe(true)
     expect(currentHeartbeat.result).toMatchObject({ ownerId: successful.result.ownerId })
+  }, 60_000)
+
+  it('fences paused owners after replacement across independent processes', async () => {
+    const prefix = crypto.randomUUID()
+    const base = {
+      userId: `${prefix}-user`, streamId: `${prefix}-stream`, ttlMs: 30,
+      maxStreams: 2, globalMaxStreams: 256,
+    }
+    const [oldClaim] = await runWorkers([{ ...base, ownerId: 'old-owner' }])
+    expect(oldClaim.result).toBeTruthy()
+
+    const [replacement, staleHeartbeat, staleRelease] = await runWorkers([
+      { ...base, ownerId: 'new-owner', ttlMs: 60_000, pauseMs: 200 },
+      { operation: 'heartbeat', userId: base.userId, streamId: base.streamId,
+        ownerId: 'old-owner', ttlMs: 60_000, pauseMs: 500 },
+      { operation: 'release', userId: base.userId, streamId: base.streamId,
+        ownerId: 'old-owner', pauseMs: 800 },
+    ])
+    expect(replacement.ok).toBe(true)
+    expect(replacement.result).toMatchObject({ ownerId: 'new-owner' })
+    expect(staleHeartbeat).toEqual({ ok: true, result: null })
+    expect(staleRelease).toEqual({ ok: true, result: false })
+    const document = await registry.findOne({ _id: 'global' })
+    expect(document.claims).toHaveLength(1)
+    expect(document.claims[0]).toMatchObject({ streamId: base.streamId, ownerId: 'new-owner' })
   }, 60_000)
 })

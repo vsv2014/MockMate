@@ -9,6 +9,7 @@ import { createTestServer } from './test-utils/createTestServer.js'
 const mongoUri = String(process.env.MOCKMATE_MONGO_INTEGRATION_URI || '').trim()
 const describeMongo = mongoUri ? describe : describe.skip
 const digest = value => crypto.createHash('sha256').update(value).digest('hex')
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const withAuthServer = createTestServer('/auth', authRoutes)
 const postAuth = (base, route, body) => fetch(`${base}/auth${route}`, {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
@@ -300,12 +301,12 @@ describeMongo('real Mongo managed STT ticket contract', () => {
     const prefix = crypto.randomUUID()
     const claim = (userId, index, globalMaxStreams = 256) => store().acquireSttStream({
       userId, streamId: `${prefix}-${index}`, ownerId: `owner-${index}`,
-      now: 1_000, ttlMs: 1_000, maxStreams: 2, globalMaxStreams,
+      ttlMs: 60_000, maxStreams: 2, globalMaxStreams,
     })
     const perUser = await Promise.all(Array.from({ length: 16 }, (_, index) =>
       claim(`${prefix}-user`, index)))
     expect(perUser.filter(Boolean)).toHaveLength(2)
-    await store().reconcileSttStreams({ now: 2_000 })
+    await SttStreamRegistry.deleteMany({})
 
     const global = await Promise.all(Array.from({ length: 16 }, (_, index) =>
       claim(`${prefix}-global-${index % 4}`, index, 3)))
@@ -314,26 +315,98 @@ describeMongo('real Mongo managed STT ticket contract', () => {
 
   it('fences stale stream owners and reclaims expired claims in real Mongo', async () => {
     const prefix = crypto.randomUUID()
-    const base = { userId: `${prefix}-user`, streamId: `${prefix}-stream`, now: 1_000, ttlMs: 20, maxStreams: 2 }
+    const base = { userId: `${prefix}-user`, streamId: `${prefix}-stream`, ttlMs: 30, maxStreams: 2 }
     await store().acquireSttStream({ ...base, ownerId: 'old-owner' })
-    const replacement = await store().acquireSttStream({ ...base, ownerId: 'new-owner', now: 1_020, ttlMs: 100 })
+    await sleep(60)
+    const replacement = await store().acquireSttStream({ ...base, ownerId: 'new-owner', ttlMs: 60_000 })
     expect(replacement).toMatchObject({ ownerId: 'new-owner' })
     expect(await store().releaseSttStream({
-      userId: base.userId, streamId: base.streamId, ownerId: 'old-owner', now: 1_021,
+      userId: base.userId, streamId: base.streamId, ownerId: 'old-owner',
     })).toBe(false)
     await expect(store().heartbeatSttStream({
-      userId: base.userId, streamId: base.streamId, ownerId: 'old-owner', now: 1_021, ttlMs: 100,
+      userId: base.userId, streamId: base.streamId, ownerId: 'old-owner', ttlMs: 60_000,
     })).resolves.toBeNull()
-    await expect(store().heartbeatSttStream({
-      userId: base.userId, streamId: base.streamId, ownerId: 'new-owner', now: 1_021, ttlMs: 100,
-    })).resolves.toMatchObject({ expiresAt: 1_121 })
+    const current = await store().heartbeatSttStream({
+      userId: base.userId, streamId: base.streamId, ownerId: 'new-owner', ttlMs: 60_000,
+    })
+    expect(current).toMatchObject({ ownerId: 'new-owner' })
+    expect(current.expiresAt).toBeGreaterThan(Date.now())
     expect(await store().releaseSttStream({
-      userId: base.userId, streamId: base.streamId, ownerId: 'new-owner', now: 1_022,
+      userId: base.userId, streamId: base.streamId, ownerId: 'new-owner',
     })).toBe(true)
 
-    await store().acquireSttStream({ ...base, streamId: `${prefix}-expired`, ownerId: 'expired-owner', now: 2_000, ttlMs: 1 })
-    await expect(store().reconcileSttStreams({ now: 2_001, maxCandidates: 10 }))
+    await store().acquireSttStream({ ...base, streamId: `${prefix}-expired`, ownerId: 'expired-owner', ttlMs: 10 })
+    await sleep(30)
+    await expect(store().reconcileSttStreams({ maxCandidates: 10 }))
       .resolves.toMatchObject({ candidates: 1, released: 1 })
+  })
+
+  it('uses the Mongo clock and fences a paused owner after expiry', async () => {
+    const prefix = crypto.randomUUID()
+    const base = { userId: `${prefix}-user`, streamId: `${prefix}-stream`, ttlMs: 100, maxStreams: 2 }
+    const before = Date.now()
+    const old = await store().acquireSttStream({
+      ...base, ownerId: 'old-owner', now: before - 60_000,
+    })
+    expect(old.expiresAt).toBeGreaterThan(before - 1_000)
+    await sleep(150)
+    await expect(store().heartbeatSttStream({
+      ...base, ownerId: 'old-owner', now: before - 60_000, ttlMs: 60_000,
+    })).resolves.toBeNull()
+    const replacement = await store().acquireSttStream({
+      ...base, ownerId: 'new-owner', now: before + 60_000, ttlMs: 60_000,
+    })
+    expect(replacement).toMatchObject({ ownerId: 'new-owner' })
+    expect(await store().releaseSttStream({ ...base, ownerId: 'old-owner' })).toBe(false)
+    await expect(store().heartbeatSttStream({
+      ...base, ownerId: 'old-owner', ttlMs: 60_000,
+    })).resolves.toBeNull()
+  })
+
+  it('bounds cleanup and preserves additive registry data during acquisition', async () => {
+    const prefix = crypto.randomUUID()
+    const now = Date.now()
+    await SttStreamRegistry.collection.insertOne({
+      _id: 'global', legacyMarker: 'preserve',
+      claims: Array.from({ length: 5 }, (_, index) => ({
+        userId: `${prefix}-expired-${index}`, streamId: `${prefix}-expired-${index}`,
+        ownerId: `owner-${index}`, expiresAt: now - 1_000 - index,
+        acquiredAt: now - 2_000, updatedAt: now - 2_000,
+      })),
+    })
+    const acquired = await store().acquireSttStream({
+      userId: `${prefix}-new`, streamId: `${prefix}-new`, ownerId: 'new-owner',
+      now: now + 86_400_000, ttlMs: 60_000, maxStreams: 2, globalMaxStreams: 256,
+    })
+    expect(acquired).toBeTruthy()
+    let document = await SttStreamRegistry.collection.findOne({ _id: 'global' })
+    expect(document.legacyMarker).toBe('preserve')
+    expect(document.claims).toHaveLength(6)
+    expect(document.claims.filter(row => Number(row.expiresAt) <= Date.now())).toHaveLength(5)
+
+    await expect(store().reconcileSttStreams({ maxCandidates: 2, now: now + 86_400_000 }))
+      .resolves.toEqual({ candidates: 2, released: 2 })
+    document = await SttStreamRegistry.collection.findOne({ _id: 'global' })
+    expect(document.claims).toHaveLength(4)
+    await expect(store().reconcileSttStreams({ maxCandidates: 10 }))
+      .resolves.toEqual({ candidates: 3, released: 3 })
+    document = await SttStreamRegistry.collection.findOne({ _id: 'global' })
+    expect(document.legacyMarker).toBe('preserve')
+    expect(document.claims).toHaveLength(1)
+    expect(document.claims[0]).toMatchObject({ streamId: `${prefix}-new`, ownerId: 'new-owner' })
+  })
+
+  it('serializes singleton registry contention without duplicate stream owners', async () => {
+    const prefix = crypto.randomUUID()
+    const results = await Promise.all(Array.from({ length: 24 }, (_, index) =>
+      store().acquireSttStream({
+        userId: `${prefix}-user-${index % 3}`, streamId: `${prefix}-shared`,
+        ownerId: `owner-${index}`, ttlMs: 60_000, maxStreams: 2, globalMaxStreams: 256,
+      }).then(value => ({ value }), error => ({ error: error.code }))))
+    expect(results.filter(result => result.value)).toHaveLength(1)
+    expect(results.filter(result => result.error === 'STT_STREAM_CONFLICT')).toHaveLength(23)
+    const document = await SttStreamRegistry.collection.findOne({ _id: 'global' })
+    expect(document.claims).toHaveLength(1)
   })
 
   it('consumes a reset token once through real routes and persists one password version', async () => {

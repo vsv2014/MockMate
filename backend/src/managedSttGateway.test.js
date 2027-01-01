@@ -204,7 +204,7 @@ async function testRig({ maxSeconds = STT_LEASE_SECONDS, originAllowed = () => t
     return ws
   }
   return {
-    calls, gateway, open, leases, port: addr.port, get provider() { return provider }, get balance() { return balance },
+    calls, gateway, open, leases, fakeStore, port: addr.port, get provider() { return provider }, get balance() { return balance },
     close: async () => {
       await gateway.closeAll()
       await new Promise(resolve => server.close(resolve))
@@ -377,6 +377,16 @@ describe('managed streaming WebSocket policy', () => {
       await first.close()
       await second.close()
     }
+  })
+
+  it('fails closed when a rolling-upgrade store lacks stream claims', async () => {
+    const rig = await testRig()
+    try {
+      delete rig.fakeStore.acquireSttStream
+      await expect(rig.open()).rejects.toThrow()
+      expect(rig.calls.reserves).toHaveLength(0)
+      expect(rig.calls.provider).toHaveLength(0)
+    } finally { await rig.close() }
   })
 
   it('fails closed before quota or provider spend when shared ticket consumption is unavailable', async () => {

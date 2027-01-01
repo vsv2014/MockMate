@@ -403,12 +403,8 @@ function makeFileBackend() {
     async acquireSttStream(input) {
       const spec = normalizeSttStreamAcquisition(input)
       const claims = db.sttStreamSlots
-      // Expiry is a fencing mechanism, not a cleanup task: an expired claim
-      // cannot continue consuming either the user or global allowance.
-      for (let index = claims.length - 1; index >= 0; index -= 1) {
-        if (Number(claims[index].expiresAt) <= spec.now) claims.splice(index, 1)
-      }
-      const existing = claims.find(row => row.streamId === spec.streamId)
+      const isLive = row => Number.isFinite(Number(row.expiresAt)) && Number(row.expiresAt) > spec.now
+      const existing = claims.find(row => row.streamId === spec.streamId && isLive(row))
       if (existing) {
         if (String(existing.userId) !== spec.userId || existing.ownerId !== spec.ownerId) {
           const error = new Error('STT stream ID was already used for a different owner')
@@ -417,13 +413,18 @@ function makeFileBackend() {
         }
         return existing
       }
-      const userClaims = claims.filter(row => String(row.userId) === spec.userId).length
-      if (userClaims >= spec.maxStreams || claims.length >= spec.globalMaxStreams) return null
+      // Expired claims do not consume capacity, but reconciliation owns their
+      // bounded cleanup. Only an expired claim with the same stream ID is
+      // replaced when a new claim is committed.
+      const retained = claims.filter(row => row.streamId !== spec.streamId || isLive(row))
+      const activeClaims = retained.filter(isLive)
+      const userClaims = activeClaims.filter(row => String(row.userId) === spec.userId).length
+      if (userClaims >= spec.maxStreams || activeClaims.length >= spec.globalMaxStreams) return null
       const claim = {
         userId: spec.userId, streamId: spec.streamId, ownerId: spec.ownerId,
         expiresAt: spec.expiresAt, acquiredAt: spec.now, updatedAt: spec.now,
       }
-      claims.push(claim)
+      db.sttStreamSlots = [...retained, claim]
       await persist()
       return claim
     },
@@ -431,8 +432,10 @@ function makeFileBackend() {
       const spec = normalizeSttStreamHeartbeat(input)
       const row = db.sttStreamSlots.find(item => String(item.userId) === spec.userId
         && item.streamId === spec.streamId && item.ownerId === spec.ownerId)
-      if (!row || Number(row.expiresAt) <= spec.now) return null
-      if (spec.expiresAt <= Number(row.expiresAt)) return row
+      if (!row) return null
+      const expiresAt = Number(row.expiresAt)
+      if (!Number.isFinite(expiresAt) || expiresAt <= spec.now) return null
+      if (spec.expiresAt <= expiresAt) return row
       row.expiresAt = spec.expiresAt
       row.updatedAt = spec.now
       await persist()
@@ -449,16 +452,19 @@ function makeFileBackend() {
     },
     async reconcileSttStreams(options = {}) {
       const spec = normalizeSttStreamReconcileOptions(options)
-      const candidates = db.sttStreamSlots
-        .filter(row => Number(row.expiresAt) <= spec.now)
-        .sort((a, b) => Number(a.expiresAt) - Number(b.expiresAt))
-        .slice(0, spec.maxCandidates)
-      const identities = new Set(candidates.map(row => `${row.userId}\u0000${row.streamId}\u0000${row.ownerId}`))
-      for (let index = db.sttStreamSlots.length - 1; index >= 0; index -= 1) {
-        const row = db.sttStreamSlots[index]
-        const identity = `${row.userId}\u0000${row.streamId}\u0000${row.ownerId}`
-        if (identities.has(identity) && Number(row.expiresAt) <= spec.now) db.sttStreamSlots.splice(index, 1)
+      const isExpired = row => {
+        const expiresAt = Number(row.expiresAt)
+        return !Number.isFinite(expiresAt) || expiresAt <= spec.now
       }
+      const candidates = db.sttStreamSlots
+        .filter(isExpired)
+        .sort((a, b) => (Number.isFinite(Number(a.expiresAt)) ? Number(a.expiresAt) : 0)
+          - (Number.isFinite(Number(b.expiresAt)) ? Number(b.expiresAt) : 0))
+        .slice(0, spec.maxCandidates)
+      // Remove exactly the selected rows. Repeated identities in a damaged or
+      // legacy registry must not make one bounded cleanup remove extra rows.
+      const selected = new Set(candidates)
+      db.sttStreamSlots = db.sttStreamSlots.filter(row => !selected.has(row))
       if (candidates.length) await persist()
       return { candidates: candidates.length, released: candidates.length }
     },
@@ -577,6 +583,24 @@ async function makeMongoBackend() {
     || mongoose.model('SttStreamRegistry', sttStreamRegistrySchema)
   const lean = u => (u ? { ...u.toObject(), id: String(u._id) } : null)
   const streamRegistryId = 'global'
+  const streamRegistryCollection = SttStreamRegistry.collection
+  // Mongo's clock is authoritative for distributed stream leases. Convert
+  // numeric and legacy Date values to epoch milliseconds inside the update,
+  // rather than trusting a process's potentially skewed wall clock.
+  const mongoStreamMillis = value => ({ $convert: {
+    input: value, to: 'long', onError: 0, onNull: 0,
+  } })
+  const mongoStreamNow = mongoStreamMillis('$$NOW')
+  const mongoStreamClaimMillis = (variable, field = 'expiresAt') => mongoStreamMillis(`$$${variable}.${field}`)
+  const mongoStreamClaims = { $ifNull: ['$claims', []] }
+  const readMongoStreamNow = async () => {
+    const hello = await mongoose.connection.db.command({ hello: 1 })
+    const localTime = hello?.localTime
+    const value = localTime instanceof Date ? localTime.getTime()
+      : typeof localTime === 'number' ? localTime : new Date(localTime).getTime()
+    if (!Number.isSafeInteger(value) || value < 1) throw new Error('Mongo server clock unavailable')
+    return value
+  }
   const ensureStreamRegistry = async () => {
     try {
       await SttStreamRegistry.updateOne({ _id: streamRegistryId }, { $setOnInsert: { claims: [] } }, { upsert: true })
@@ -985,77 +1009,93 @@ async function makeMongoBackend() {
     async acquireSttStream(input) {
       const spec = normalizeSttStreamAcquisition(input)
       await ensureStreamRegistry()
-      // Reclaim expired claims before checking capacity. The update is atomic,
-      // and the expiry predicate prevents a heartbeat from being undone.
-      await SttStreamRegistry.updateOne({ _id: streamRegistryId }, {
-        $pull: { claims: { expiresAt: { $lte: spec.now } } },
-      })
-      const before = await readStreamRegistry()
-      const existing = streamClaim(before, spec.streamId)
-      if (existing) {
-        if (String(existing.userId) !== spec.userId || existing.ownerId !== spec.ownerId) {
-          throw sttStreamConflictError()
-        }
-        return sttStreamSlotFromDocument(existing)
-      }
+      const now = mongoStreamNow
+      const claimExpiry = mongoStreamClaimMillis('claim')
+      // Remove only an expired claim with this stream ID. Other expired rows
+      // remain for the bounded reconciler and never count toward capacity.
+      const withoutExpiredSame = { $filter: {
+        input: mongoStreamClaims, as: 'claim',
+        cond: { $not: [{ $and: [
+          { $eq: ['$$claim.streamId', spec.streamId] },
+          { $lte: [claimExpiry, now] },
+        ] }] },
+      } }
+      const activeClaims = { $filter: {
+        input: withoutExpiredSame, as: 'claim', cond: { $gt: [claimExpiry, now] },
+      } }
+      const activeForUser = { $filter: {
+        input: activeClaims, as: 'claim', cond: { $eq: ['$$claim.userId', spec.userId] },
+      } }
+      const activeForStream = { $filter: {
+        input: activeClaims, as: 'claim', cond: { $eq: ['$$claim.streamId', spec.streamId] },
+      } }
+      const canAcquire = { $and: [
+        { $eq: [{ $size: activeForStream }, 0] },
+        { $lt: [{ $size: activeForUser }, spec.maxStreams] },
+        { $lt: [{ $size: activeClaims }, spec.globalMaxStreams] },
+      ] }
       const claim = {
         userId: spec.userId, streamId: spec.streamId, ownerId: spec.ownerId,
-        expiresAt: spec.expiresAt, acquiredAt: spec.now, updatedAt: spec.now,
+        expiresAt: { $add: [now, spec.ttlMs] }, acquiredAt: now, updatedAt: now,
       }
-      // A single-document conditional update is the registry mutex. Mongo
-      // re-evaluates both array counts for every concurrent writer, so neither
-      // the per-user nor the global cap can be overshot.
-      const updated = await SttStreamRegistry.findOneAndUpdate({
-        _id: streamRegistryId,
-        'claims.streamId': { $ne: spec.streamId },
-        $expr: { $and: [
-          { $lt: [
-            { $size: { $filter: {
-              input: { $ifNull: ['$claims', []] }, as: 'claim',
-              cond: { $eq: ['$$claim.userId', spec.userId] },
-            } } },
-            spec.maxStreams,
-          ] },
-          { $lt: [{ $size: { $ifNull: ['$claims', []] } }, spec.globalMaxStreams] },
-        ] },
-      }, { $push: { claims: claim } }, { returnDocument: 'after', runValidators: true })
-      if (updated) return sttStreamSlotFromDocument(streamClaim(updated, spec.streamId))
-      // A lost race can be an idempotent retry, a capacity rejection, or a
-      // different owner winning the same stream ID. Inspect the committed claim
-      // rather than treating every failed update as a full registry.
-      const after = await readStreamRegistry()
-      const current = streamClaim(after, spec.streamId)
-      if (current) {
-        if (String(current.userId) !== spec.userId || current.ownerId !== spec.ownerId) {
-          throw sttStreamConflictError()
-        }
-        if (Number(current.expiresAt) > spec.now) return sttStreamSlotFromDocument(current)
+      // The singleton document update is the registry mutex. Both caps and
+      // expiry are evaluated by Mongo at commit time, so a paused or skewed
+      // caller cannot use a stale timestamp to overshoot or revive a claim.
+      const updated = await streamRegistryCollection.findOneAndUpdate(
+        { _id: streamRegistryId },
+        [{ $set: { claims: { $cond: [
+          canAcquire, { $concatArrays: [withoutExpiredSame, [claim]] }, withoutExpiredSame,
+        ] } } }],
+        { returnDocument: 'after' },
+      )
+      const current = streamClaim(updated, spec.streamId)
+      if (!current) return null
+      if (String(current.userId) !== spec.userId || current.ownerId !== spec.ownerId) {
+        throw sttStreamConflictError()
       }
-      return null
+      return sttStreamSlotFromDocument(current)
     },
     async heartbeatSttStream(input) {
       const spec = normalizeSttStreamHeartbeat(input)
       await ensureStreamRegistry()
-      const identity = {
-        userId: spec.userId, streamId: spec.streamId, ownerId: spec.ownerId,
-      }
-      const updated = await SttStreamRegistry.findOneAndUpdate({
-        _id: streamRegistryId,
-        claims: { $elemMatch: { ...identity, expiresAt: { $gt: spec.now, $lt: spec.expiresAt } } },
-      }, { $set: {
-        'claims.$.expiresAt': spec.expiresAt,
-        'claims.$.updatedAt': spec.now,
-      } }, { returnDocument: 'after' })
-      if (updated) {
-        const row = streamClaim(updated, spec.streamId)
-        if (row) return sttStreamSlotFromDocument(row)
-      }
-      // A shorter or equal heartbeat is a no-op, but it still returns the same
-      // live owned claim. Never return a claim belonging to a new owner.
-      const current = streamClaim(await readStreamRegistry(), spec.streamId)
-      if (current && String(current.userId) === spec.userId && current.ownerId === spec.ownerId
-          && Number(current.expiresAt) > spec.now) return sttStreamSlotFromDocument(current)
-      return null
+      const now = mongoStreamNow
+      const claimExpiry = mongoStreamClaimMillis('claim')
+      const newExpiry = { $add: [now, spec.ttlMs] }
+      const identity = { $and: [
+        { $eq: ['$$claim.userId', spec.userId] },
+        { $eq: ['$$claim.streamId', spec.streamId] },
+        { $eq: ['$$claim.ownerId', spec.ownerId] },
+      ] }
+      const shouldExtend = { $and: [
+        { $gt: [claimExpiry, now] }, { $lt: [claimExpiry, newExpiry] },
+      ] }
+      // Mark the matching row with the database timestamp even when its
+      // expiry is not extended. The returned row is live exactly when its
+      // expiry is later than that marker; an expired stale heartbeat cannot
+      // revive a claim, even if its network request arrived late.
+      const updated = await streamRegistryCollection.findOneAndUpdate(
+        { _id: streamRegistryId },
+        [{ $set: { claims: { $map: {
+          input: mongoStreamClaims, as: 'claim',
+          in: { $cond: [
+            identity,
+            { $mergeObjects: ['$$claim', {
+              updatedAt: now,
+              expiresAt: { $cond: [shouldExtend, newExpiry, '$$claim.expiresAt'] },
+            }] },
+            '$$claim',
+          ] },
+        } } } }],
+        { returnDocument: 'after' },
+      )
+      const current = updated?.claims?.find(row => String(row.userId) === spec.userId
+        && row.streamId === spec.streamId && row.ownerId === spec.ownerId)
+      if (!current) return null
+      const slot = sttStreamSlotFromDocument(current)
+      const updatedAt = Number(slot.updatedAt)
+      if (!Number.isFinite(Number(slot.expiresAt)) || !Number.isFinite(updatedAt)
+          || Number(slot.expiresAt) <= updatedAt) return null
+      return slot
     },
     async releaseSttStream(input) {
       const spec = normalizeSttStreamIdentity(input)
@@ -1071,22 +1111,40 @@ async function makeMongoBackend() {
     async reconcileSttStreams(options = {}) {
       const spec = normalizeSttStreamReconcileOptions(options)
       await ensureStreamRegistry()
+      // Selection uses the Mongo primary's clock. Each conditional update uses
+      // $$NOW again at commit time, so a delayed reconciler cannot remove a
+      // claim that was heartbeated or reassigned after this candidate read.
+      const at = await readMongoStreamNow()
       const registry = await readStreamRegistry()
       const candidates = (registry.claims || [])
-        .filter(row => Number(row.expiresAt) <= spec.now)
-        .sort((a, b) => Number(a.expiresAt) - Number(b.expiresAt))
+        .map(row => sttStreamSlotFromDocument(row))
+        .filter(row => !Number.isFinite(Number(row.expiresAt)) || Number(row.expiresAt) <= at)
+        .sort((a, b) => (Number.isFinite(Number(a.expiresAt)) ? Number(a.expiresAt) : 0)
+          - (Number.isFinite(Number(b.expiresAt)) ? Number(b.expiresAt) : 0))
         .slice(0, spec.maxCandidates)
       let released = 0
       for (const candidate of candidates) {
         const identity = {
           userId: String(candidate.userId), streamId: candidate.streamId, ownerId: candidate.ownerId,
         }
-        // Include expiry in both predicates. If the owner heartbeats or the
-        // claim is reassigned after the candidate read, this becomes a no-op.
-        const result = await SttStreamRegistry.updateOne({
-          _id: streamRegistryId,
-          claims: { $elemMatch: { ...identity, expiresAt: { $lte: spec.now } } },
-        }, { $pull: { claims: { ...identity, expiresAt: { $lte: spec.now } } } })
+        const claimExpiry = mongoStreamClaimMillis('claim')
+        const candidateExpiry = Number(candidate.expiresAt)
+        const expiryMatches = Number.isFinite(candidateExpiry)
+          ? { $eq: [claimExpiry, candidateExpiry] }
+          : { $lte: [claimExpiry, mongoStreamNow] }
+        const shouldRemove = { $and: [
+          { $eq: ['$$claim.userId', identity.userId] },
+          { $eq: ['$$claim.streamId', identity.streamId] },
+          { $eq: ['$$claim.ownerId', identity.ownerId] },
+          expiryMatches,
+          { $lte: [claimExpiry, mongoStreamNow] },
+        ] }
+        const result = await streamRegistryCollection.updateOne(
+          { _id: streamRegistryId },
+          [{ $set: { claims: { $filter: {
+            input: mongoStreamClaims, as: 'claim', cond: { $not: [shouldRemove] },
+          } } } }],
+        )
         if (result.modifiedCount === 1) released += 1
       }
       return { candidates: candidates.length, released }
