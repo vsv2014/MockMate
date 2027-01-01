@@ -277,15 +277,23 @@ describe('Dec 22 provider retirement and deprecation coverage', () => {
       expect(preferredEfficientModel('openai', [id, 'gpt-6-luna'])).toBe('gpt-6-luna')
       expect(MODEL_LIFECYCLE.openai[id]).toMatchObject({ status: 'deprecated', suggestedAlternative: 'gpt-6-luna' })
     }
+    for (const id of ['gpt-4.1-nano', 'gpt-4.1-nano-2025-04-14', 'gpt-4o-2024-05-13']) {
+      expect(MODEL_LIFECYCLE.openai[id]).toMatchObject({ status: 'retired', retirementAt: '2026-10-23' })
+      expect(isCurrentChatModel('openai', id)).toBe(false)
+    }
     // The exclusion is scoped to OpenAI ids; the same text on other providers stays eligible.
     expect(isExcludedModel('groq', 'gpt-4o')).toBe(false)
   })
 
   it('excludes deprecated OpenRouter gateway routes', () => {
-    for (const id of ['mistralai/codestral-2508', 'anthropic/claude-opus-4.1']) {
+    for (const id of ['mistralai/codestral-2508', 'anthropic/claude-opus-4.1', 'z-ai/glm-4.5']) {
       expect(isExcludedModel('openrouter', id)).toBe(true)
       expect(isCurrentChatModel('openrouter', id)).toBe(false)
       expect(isCurrentProviderChoice(`openrouter::${id}`)).toBe(false)
+    }
+    for (const id of ['mistralai/codestral-2508', 'mistralai/codestral-2508:batch', 'microsoft/phi-4']) {
+      expect(MODEL_LIFECYCLE.openrouter[id]).toMatchObject({ status: 'unavailable', retirementAt: '2026-12-31' })
+      expect(isAutoSelectableModel('openrouter', id)).toBe(false)
     }
     expect(isCurrentChatModel('openrouter', 'anthropic/claude-sonnet-5.5')).toBe(true)
   })
@@ -319,14 +327,28 @@ describe('Dec 22 provider retirement and deprecation coverage', () => {
     expect(preferredEfficientModel('groq', ['llama-3.3-70b-versatile', 'openai/gpt-oss-120b'])).toBe('openai/gpt-oss-120b')
   })
 
+  it('excludes restricted and deprecated Gemini models from automatic discovery while preserving valid tier pins', () => {
+    for (const id of ['gemini-2.5-pro', 'gemini-2.5-flash']) {
+      expect(isExcludedModel('gemini', id)).toBe(false)
+      expect(isAutoSelectableModel('gemini', id)).toBe(false)
+      expect(isDiscoveredChatModel('gemini', id, { capabilities: { chat: true } })).toBe(false)
+      expect(configuredModel('gemini', { GEMINI_MODEL: id })).toBe(id)
+    }
+    expect(isExcludedModel('gemini', 'gemini-3.1-flash-lite')).toBe(true)
+    expect(isCurrentChatModel('gemini', 'gemini-3.1-flash-lite')).toBe(false)
+    expect(isDiscoveredChatModel('gemini', 'gemini-3.1-flash-lite', { capabilities: { chat: true } })).toBe(false)
+    expect(isCurrentChatModel('gemini', 'gemini-3.8-flash')).toBe(true)
+  })
+
   it('trims whitespace before applying lifecycle exclusions to configured overrides', () => {
-    expect(isExcludedModel('openai', '  gpt-4o ')).toBe(true)
+    expect(isExcludedModel('openai', '  GPT-4o ')).toBe(true)
     // A deprecated env override falls back to the managed default instead of routing.
     expect(configuredModel('openai', { OPENAI_MODEL: ' gpt-4o ' })).toBe('gpt-6.2-sol')
     expect(configuredModel('claude_sonnet', { ANTHROPIC_SONNET_MODEL: 'claude-sonnet-4-5' })).toBe('claude-sonnet-5-5')
     expect(configuredModel('groq', { GROQ_MODEL: ' llama-3.1-8b-instant ' })).toBe('llama-3.1-8b-instant')
     // Non-excluded overrides still win.
-    expect(configuredModel('openai', { OPENAI_MODEL: 'gpt-6.2-sol' })).toBe('gpt-6.2-sol')
+    expect(configuredModel('openai', { OPENAI_MODEL: ' gpt-6.2-sol ' })).toBe('gpt-6.2-sol')
+    expect(configuredModel('claude_sonnet', { ANTHROPIC_SONNET_MODEL: 'claude-sonnet-5-6' })).toBe('claude-sonnet-5-6')
   })
 
   it('scores the new stable defaults above older models without promoting Claude 5.6', () => {
