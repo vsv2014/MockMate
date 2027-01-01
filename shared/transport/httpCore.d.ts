@@ -11,3 +11,4 @@ export type FetchWithDeadlineOptions = RequestInit & {
 export function fetchWithDeadline(url: string, options?: FetchWithDeadlineOptions): Promise<Response>
 export function releaseResponse(response: Response | null | undefined): void
 export function cancelResponse(response: Response | null | undefined, reason?: unknown): Promise<void>
+export function readLimitedResponseBytes(response: Response, maxBytes: number, options?: { signal?: AbortSignal }): Promise<Uint8Array>

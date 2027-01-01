@@ -44,6 +44,7 @@ function formatDate(value) {
 
 function readableError(code) {
   const messages = {
+    recording_disabled_in_build: 'New recording and MP4 export are not included in this build.',
     recording_operation_failed: 'The local recording request failed. Retry the action.',
     recording_active: 'Stop the active recording before playback, export, or deletion.',
     recording_media_unavailable: 'The local media file is not available.',
@@ -253,6 +254,10 @@ export function LocalRecordingsLibrary({ runId = null, sessions = [], recordings
 
   const allRecords = Array.isArray(state.records) ? state.records : []
   const allCount = allRecords.length
+  const captureDisabled = state.status?.captureDisabled === true || import.meta.env?.VITE_LOCAL_RECORDING_CAPTURE_DISABLED === 'true'
+  // A clean recording-disabled install need not show an empty recorder library.
+  // Retain existing test recordings and cleanup access, including on storage errors.
+  if (captureDisabled && !state.loading && !state.error && !allCount && (state.status?.encryptionAtRest === true)) return null
   const hasActiveRecording = allRecords.some(record => record.status === 'recording')
   const legacyProtectedCount = allRecords.filter(record => record.retentionPolicy?.mode === 'legacy-protected').length
   const retentionPolicy = state.status?.retentionPolicy || (
@@ -269,7 +274,9 @@ export function LocalRecordingsLibrary({ runId = null, sessions = [], recordings
     : `Local recordings on this device${state.loading ? ' · checking' : state.error ? ' · needs attention' : ` (${allCount})`}`
   const content = (
     <>
-      {state.status?.encryptionAtRest === true ? (
+      {captureDisabled ? (
+        <div role="note" style={{ color: T.text3, fontSize: 12, padding: '5px 0 8px' }}>New local recording and MP4 export are disabled in this build. Existing recordings keep their retention policies; you can remove existing app-managed media here.</div>
+      ) : state.status?.encryptionAtRest === true ? (
         <div role="note" style={{ color: T.text3, fontSize: 12, padding: '5px 0 8px' }}>
           App-managed media and manifests are encrypted on this device. New recordings {retentionPolicy?.mode === 'days'
             ? `are automatically deleted after ${retentionPolicy.days} days from creation when the encrypted store is readable.`
@@ -286,7 +293,7 @@ export function LocalRecordingsLibrary({ runId = null, sessions = [], recordings
       {state.status?.retentionError && <div role="alert" style={{ color: T.warn, fontSize: 12, padding: '4px 0 8px' }}>
         The account retention preference could not be read, so it cannot be changed or adopted yet. Existing recordings were left unchanged.
       </div>}
-      {!runId && state.status?.encryptionAtRest === true && <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', padding: '4px 0 8px' }}>
+      {!captureDisabled && !runId && state.status?.encryptionAtRest === true && <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', padding: '4px 0 8px' }}>
         <label style={{ display: 'flex', alignItems: 'center', gap: 8, color: T.text2, fontSize: 13 }}>
           New recording retention
           <select aria-label="New recording retention" value={retentionValue}
@@ -310,7 +317,7 @@ export function LocalRecordingsLibrary({ runId = null, sessions = [], recordings
       </div>}
       {state.loading && <div role="status" style={{ color: T.text2, padding: '10px 0' }}>Loading local recordings…</div>}
       {state.error && <div role="alert" style={{ color: '#fca5a5', padding: '8px 0' }}>{state.error} <button type="button" onClick={() => state.refresh?.()} style={buttonStyle}>Retry</button></div>}
-      {state.status?.supported === false && state.status?.platform !== 'win32' && <div role="status" style={{ color: T.warn, padding: '8px 0' }}>New recording and system-audio capture are Windows-first; macOS/Linux capture is not enabled.</div>}
+      {!captureDisabled && state.status?.supported === false && state.status?.platform !== 'win32' && <div role="status" style={{ color: T.warn, padding: '8px 0' }}>New recording and system-audio capture are Windows-first; macOS/Linux capture is not enabled.</div>}
       {!runId && <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', padding: '4px 0 8px' }}>
         <button type="button" disabled={bulkBusy || hasActiveRecording} onClick={() => void deleteAllRecordings()}
           style={{ ...buttonStyle, color: '#fecaca', borderColor: 'rgba(248,113,113,.45)', opacity: bulkBusy || hasActiveRecording ? 0.55 : 1 }}>
@@ -329,7 +336,7 @@ export function LocalRecordingsLibrary({ runId = null, sessions = [], recordings
         const isExporting = exportProgress?.id === record.id
         const playback = visiblePlayback[record.id]
         const canPlay = record.canPlay === true && Number(record.byteLength) > 0 && record.status !== 'recording'
-        const canExport = state.status?.mp4Export === true && canPlay
+        const canExport = !captureDisabled && state.status?.mp4Export === true && canPlay
         const dateText = formatDate(record.startedAt)
         return (
           <article key={record.id} style={{ border: `1px solid ${T.border}`, borderRadius: 9, padding: 12, marginTop: 9, background: T.surface1 }}>
@@ -360,10 +367,10 @@ export function LocalRecordingsLibrary({ runId = null, sessions = [], recordings
                 <button type="button" disabled={!canPlay || busyId === record.id} onClick={() => void play(record)} style={buttonStyle}>
                   {playback?.url ? 'Close playback' : canPlay ? 'Play' : 'No playable media'}
                 </button>
-                <button type="button" disabled={!canExport || busyId === record.id || isExporting} onClick={() => void exportMp4(record)} style={{ ...buttonStyle, opacity: canExport ? 1 : 0.55 }}
-                  title={state.status?.mp4Export ? 'Export an H.264/AAC MP4 to a location you choose' : 'MP4 export is unavailable until the bundled FFmpeg build is installed'}>
+                {!captureDisabled && <button type="button" disabled={!canExport || busyId === record.id || isExporting} onClick={() => void exportMp4(record)} style={{ ...buttonStyle, opacity: canExport ? 1 : 0.55 }}
+                  title={!captureDisabled && state.status?.mp4Export ? 'Export an H.264/AAC MP4 to a location you choose' : 'MP4 export is unavailable until the bundled FFmpeg build is installed'}>
                   {isExporting ? `Exporting ${Math.round((exportProgress.progress || 0) * 100)}%` : 'Export MP4'}
-                </button>
+                </button>}
                 <button type="button" disabled={record.status === 'recording' || busyId === record.id} onClick={() => void deleteRecording(record)} style={{ ...buttonStyle, color: '#fecaca', borderColor: 'rgba(248,113,113,.45)' }}>
                   Delete media
                 </button>

@@ -4,6 +4,7 @@ const fs = require('fs')
 const path = require('path')
 const http = require('http')
 const crypto = require('crypto')
+const { cancelResponse, readLimitedResponseBytes } = require('../shared/transport/httpCore.js')
 
 const MAX_BYTES = 250 * 1024
 const MODES = new Set(['github', 'googledrive', 'googlecalendar'])
@@ -46,22 +47,27 @@ async function request(url, { method = 'GET', headers = {}, body, timeoutMs = 12
     'api.github.com', 'github.com', 'accounts.google.com', 'oauth2.googleapis.com',
     'www.googleapis.com',
   ].includes(parsed.hostname)) fail('Unsafe connector endpoint')
+  const deadline = requestSignal(signal, timeoutMs)
   const response = await fetchImpl(url, {
     method, headers: { 'Accept': 'application/json', ...headers },
     ...(body ? { body } : {}),
-    signal: requestSignal(signal, timeoutMs),
+    signal: deadline,
     redirect: 'error',
   })
   if (!response.ok) {
+    await cancelResponse(response)
     if ([401, 403].includes(response.status)) fail('Connector authorization failed (' + response.status + '); reconnect or verify scopes')
     if (response.status === 404) fail('Selected source was not found or is not permitted')
     if (response.status === 429) fail('Connector rate limit reached; retry later')
     fail('Connector request HTTP ' + response.status)
   }
-  const len = Number(response.headers?.get?.('content-length') || 0)
-  if (len > MAX_BYTES * 4) fail('Connector response too large')
-  const text = await response.text()
-  if (Buffer.byteLength(text) > MAX_BYTES * 4) fail('Connector response too large')
+  let bytes
+  try { bytes = await readLimitedResponseBytes(response, MAX_BYTES * 4, { signal: deadline }) }
+  catch (error) {
+    if (error?.code === 'response_too_large') fail('Connector response too large')
+    throw error
+  }
+  const text = new TextDecoder().decode(bytes)
   try { return JSON.parse(text) } catch { fail('Connector response was not JSON') }
 }
 function normalizedText(text) {
@@ -521,13 +527,21 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
         : 'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(id) + '/export?mimeType=text%2Fplain'
       signal?.throwIfAborted()
       const accessToken = await bearer(owner, provider, accountId)
+      const deadline = requestSignal(signal)
       const response = await fetchImpl(target, {
-        headers: { Authorization: 'Bearer ' + accessToken }, signal: requestSignal(signal), redirect: 'error',
+        headers: { Authorization: 'Bearer ' + accessToken }, signal: deadline, redirect: 'error',
       })
-      if (!response.ok) fail('Selected Drive document download failed: HTTP ' + response.status)
-      const buffer = Buffer.from(await response.arrayBuffer())
-      if (buffer.length > MAX_BYTES) fail('Selected Drive document exceeds 250 KiB')
-      text = buffer.toString('utf8')
+      if (!response.ok) {
+        await cancelResponse(response)
+        fail('Selected Drive document download failed: HTTP ' + response.status)
+      }
+      let bytes
+      try { bytes = await readLimitedResponseBytes(response, MAX_BYTES, { signal: deadline }) }
+      catch (error) {
+        if (error?.code === 'response_too_large') fail('Selected Drive document exceeds 250 KiB')
+        throw error
+      }
+      text = Buffer.from(bytes).toString('utf8')
     } else {
       const [calendarId, eventId] = id.split('::')
       const raw = await authorized(owner, provider, accountId,

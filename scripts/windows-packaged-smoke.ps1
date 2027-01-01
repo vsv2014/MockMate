@@ -55,6 +55,13 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "Packaged React renderer failed smoke verification (exit $LASTEXITCODE)" }
 
 
+  # Run a synthetic two-account test on the CI runner's local file backend.
+  # Never create test users against a hosted service or ordinary user profile.
+  if ($expectLocalBackend -and $env:GITHUB_ACTIONS -eq 'true') {
+    node scripts/packaged-local-auth-smoke.mjs
+    if ($LASTEXITCODE -ne 0) { throw "Packaged local account smoke failed (exit $LASTEXITCODE)" }
+  }
+
   # Optional real elapsed-time desktop/service endurance test. No provider credentials,
   # audio playback or paid LLM requests; the renderer and both local services remain live.
   # This verifies more than startup, but is NOT a physical 90-minute interview/audio test.

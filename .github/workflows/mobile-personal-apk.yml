@@ -2,7 +2,7 @@ name: Personal Android APK (no store publication)
 
 on:
   push:
-    branches: [ci/android-personal-build-20261217, 'release/test-v1.7.1']
+    branches: [ci/android-personal-build-20261217, 'release/test-v1.7.1', 'release/test-v1.7.1-no-recording']
     paths:
       - '.github/workflows/mobile-personal-apk.yml'
       - 'mobile/**'

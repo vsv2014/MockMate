@@ -46,6 +46,45 @@ function init(storageBackend) {
 }
 describe('native connected account security and sync', () => {
   beforeEach(() => { if (dir) rmSync(dir, { recursive: true, force: true }); init() })
+  it.each(['json-length', 'json-stream', 'json-error', 'media-length', 'media-stream', 'media-error'])(
+    'cancels an oversized or rejected connector body before buffering the full response (%s)', async kind => {
+      const media = kind.startsWith('media')
+      const cap = media ? 250 * 1024 : 1000 * 1024
+      const overLimitHeader = kind.endsWith('length')
+      const providerError = kind.endsWith('error')
+      let reads = 0, cancelled = false
+      const oversized = new Response(new ReadableStream({
+        pull(controller) {
+          reads += 1
+          if (reads > 10) controller.close()
+          else controller.enqueue(new Uint8Array(cap / 2))
+        },
+        cancel() { cancelled = true },
+      }), {
+        status: providerError ? 429 : 200,
+        headers: overLimitHeader ? { 'content-length': String(cap + 1) } : {},
+      })
+      const scoped = createConnectorGateway({
+        userData: dir,
+        safeStorage: { isEncryptionAvailable: () => true,
+          encryptString: text => Buffer.from(text), decryptString: buffer => buffer.toString() },
+        fetchImpl: async url => url.includes('?fields=') && media
+          ? fakeResponse({ id: 'testFileA1', name: 'Notes.txt', mimeType: 'text/plain', modifiedTime: 'rev1' })
+          : oversized,
+      })
+      try {
+        const account = scoped._forTests.saveConnected('account-a', 'googledrive',
+          { subject: 'google-subject', label: 'Test user' }, { access_token: 'test-token' })
+        const pending = media
+          ? scoped.readSource('account-a', 'googledrive', account.id, 'testFileA1')
+          : scoped.listSources('account-a', 'googledrive', account.id)
+        await assert.rejects(pending, providerError ? /429|rate limit/i : /too large|exceeds/i)
+        assert.equal(cancelled, true, 'abandoned request body must be cancelled')
+        assert.ok(reads <= (overLimitHeader || providerError ? 1 : 4), 'buffering must stop at the byte cap')
+      } finally { scoped.close() }
+    },
+  )
+
   it('never accepts unsafe source paths or unsupported formats', () => {
     assert.throws(() => sourceCheck('github', 'acme/repo:../../env.txt'))
     assert.throws(() => sourceCheck('googledrive', 'bad/../id'))

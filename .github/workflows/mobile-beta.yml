@@ -135,7 +135,7 @@ jobs:
   # builds continue through the separately authorized EAS workflow above.
   ios-simulator:
     needs: verify
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'release/test-v1.7.1'
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'release/test-v1.7.1' || github.head_ref == 'release/test-v1.7.1-no-recording')
     runs-on: macos-26
     timeout-minutes: 60
     env:

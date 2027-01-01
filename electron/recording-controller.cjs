@@ -27,6 +27,7 @@ class RecordingController {
     issuePlaybackUrl,
     exportRecording,
     mp4ExportSupported = false,
+    captureDisabled = false,
     now = Date.now,
     drainTimeoutMs = OPERATION_DRAIN_MS,
   } = {}) {
@@ -36,7 +37,8 @@ class RecordingController {
     this.enumerateSources = enumerateSources || (async () => [])
     this.issuePlaybackUrl = issuePlaybackUrl || (async () => { throw fail('recording_playback_unavailable') })
     this.exportRecording = exportRecording || (async () => { throw fail('recording_export_unavailable') })
-    this.mp4ExportSupported = mp4ExportSupported === true
+    this.captureDisabled = captureDisabled === true
+    this.mp4ExportSupported = !this.captureDisabled && mp4ExportSupported === true
     this.now = now
     this.drainTimeoutMs = drainTimeoutMs
     this.suspendedScopes = new Set()
@@ -77,6 +79,7 @@ class RecordingController {
   }
 
   ensureSupported() {
+    if (this.captureDisabled) throw fail('recording_disabled_in_build')
     if (this.platform !== 'win32') throw fail('recording_windows_p0_only')
   }
 
@@ -249,10 +252,11 @@ class RecordingController {
           catch (error) { retentionError = error?.code || 'recording_retention_unavailable' }
           await assertAuthorization()
         }
-        const platformSupported = this.platform === 'win32'
+        const platformSupported = this.platform === 'win32' && !this.captureDisabled
         value = {
           supported: platformSupported && security.available === true,
           platform: this.platform,
+          captureDisabled: this.captureDisabled,
           video: platformSupported && security.available === true,
           microphone: platformSupported && security.available === true,
           systemAudio: platformSupported && security.available === true,
@@ -262,7 +266,7 @@ class RecordingController {
           retentionPolicy,
           retentionError,
           retentionDays: retentionPolicy?.mode === 'days' ? retentionPolicy.days : null,
-          reason: !platformSupported ? 'Windows is the first supported recorder target.' : security.code || null,
+          reason: this.captureDisabled ? 'New local recordings and MP4 export are disabled in this build.' : !platformSupported ? 'Windows is the first supported recorder target.' : security.code || null,
         }
       } else if (op === 'list-sources') {
         this.ensureSupported()
@@ -407,6 +411,7 @@ class RecordingController {
         await assertAuthorization()
         value = { url }
       } else if (op === 'export-mp4') {
+        if (this.captureDisabled) throw fail('recording_disabled_in_build')
         const media = await this.store.sourceFile({ scope, id: payload.id })
         await assertAuthorization()
         if (media.status === 'recording') throw fail('recording_active')
@@ -490,7 +495,7 @@ class RecordingController {
   async handleDisplayMediaRequest(request, callback) {
     const reject = () => { try { callback(null) } catch {} }
     const prepared = this.prepared
-    if (this.platform !== 'win32' || this.active || this.starting || !request?.videoRequested || !request?.audioRequested
+    if (this.captureDisabled || this.platform !== 'win32' || this.active || this.starting || !request?.videoRequested || !request?.audioRequested
       || !this.isTrustedFrame(request.frame) || !prepared || prepared.consent !== true || prepared.frame !== request.frame
       || prepared.expiresAt < this.now() || this.drainingScopes.has(prepared?.scope)
       || this.suspendedScopes.has(prepared?.scope)

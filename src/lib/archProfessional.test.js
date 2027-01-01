@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { webcrypto } from 'node:crypto'
 import { saveSession } from '../history.js'
+import { advance, checkpointRehearsal, createRehearsal, rehearsalReport } from '../../shared/rehearsal/engine.js'
+import { getScenario } from '../../shared/rehearsal/scenarios.js'
 import { previewSelectedSource, approveSelectedSource, removeApprovedImport } from './connectedSources.js'
 import {
   ARCH_PROFESSIONAL_SCHEMA, loadProfessionalState, updateProfessionalProfile,
   addEvidenceQuote, removeEvidence, removeEvidenceForImport, addProfessionalClaim, removeProfessionalClaim, linkEvidenceToClaim,
-  recordProfessionalOutcome, recordApprovedInterviewOutcome, linkOutcomeToClaim, unlinkOutcomeFromClaim, buildProfessionalGraph, buildProfessionalReviewQueue,
+  recordProfessionalOutcome, canApproveSavedInterviewOutcome, recordApprovedInterviewOutcome, linkOutcomeToClaim, unlinkOutcomeFromClaim, buildProfessionalGraph, buildProfessionalReviewQueue,
 } from './archProfessional.js'
 const local = new Map(), session = new Map()
 const store = map => ({
@@ -116,6 +118,74 @@ describe('Track B ARCH professional evidence', () => {
     const unscored = saveSession({ report: { summary: 'Notes only' }, config: { source: 'live' } })
     const imported = await recordApprovedInterviewOutcome(unscored.id)
     expect(imported.outcome.result).toBe('Unscored')
+  })
+
+  it('only allows a fully completed, validated design rehearsal to become an ARCH outcome', async () => {
+    let rehearsal = createRehearsal('rehearsal_arch_fixture', 'equipment-loans')
+    const save = () => saveSession({ runId: rehearsal.id, report: rehearsalReport(rehearsal),
+      captureStatus: 'captured', evaluationStatus: rehearsal.phase === 'complete' ? 'scored' : 'pending' })
+    save()
+    await expect(recordApprovedInterviewOutcome(rehearsal.id)).rejects.toThrow(/complete/i)
+    rehearsal = advance(rehearsal, '')
+    rehearsal = advance(rehearsal, 'Use a transaction to reserve a unit and enforce the lifecycle.')
+    rehearsal = advance(rehearsal, 'Use a transaction for atomic reservation and waitlist promotion.')
+    save()
+    await expect(recordApprovedInterviewOutcome(rehearsal.id)).rejects.toThrow(/complete/i)
+    expect(loadProfessionalState().outcomes).toEqual([])
+
+    const scenario = getScenario(rehearsal.scenarioId, rehearsal.rubricVersion)
+    const grades = (rubric, answer) => rubric.map(row => ({ id: row.id, score: 3,
+      quote: answer, comment: 'Fixture grade', action: 'Add a concurrency test',
+      ...(row.criticalRule ? { criticalViolation: false } : {}) }))
+    rehearsal = checkpointRehearsal(rehearsal, grades(scenario.rubric, rehearsal.initial))
+    rehearsal = checkpointRehearsal(rehearsal, grades(scenario.rubric, rehearsal.revised))
+    save()
+    await expect(recordApprovedInterviewOutcome(rehearsal.id)).rejects.toThrow(/complete/i)
+    rehearsal = checkpointRehearsal(rehearsal, grades(scenario.changedRubric, rehearsal.revised))
+    save()
+    const approved = await recordApprovedInterviewOutcome(rehearsal.id)
+    expect(approved.outcome.result).toBe('Saved evaluation: 60/100')
+    expect(approved.outcome.description).toContain('Original requirements: 60%')
+    expect(loadProfessionalState().outcomes).toHaveLength(1)
+  })
+
+  it('never approves an unfinished capture or still-pending evaluation', async () => {
+    for (const status of [{ captureStatus: 'capturing', evaluationStatus: 'pending' },
+      { captureStatus: 'interrupted', evaluationStatus: 'cancelled' },
+      { captureStatus: 'captured', evaluationStatus: 'pending' }]) {
+      const saved = saveSession({ runId: 'live_pending', report: { summary: 'Incomplete interview' }, ...status })
+      await expect(recordApprovedInterviewOutcome(saved.id)).rejects.toThrow(/complete/i)
+    }
+    expect(loadProfessionalState().outcomes).toEqual([])
+  })
+
+  it('filters pending or damaged rehearsal summaries while requiring validated full history at approval', () => {
+    const complete = { id: 'rehearsal_fixture', verdict: 'Design rehearsal complete', score: 0,
+      captureStatus: 'captured', evaluationStatus: 'scored' }
+    expect(canApproveSavedInterviewOutcome(complete, { summary: true })).toBe(true)
+    expect(canApproveSavedInterviewOutcome(complete)).toBe(false)
+    expect(canApproveSavedInterviewOutcome({ ...complete, score: null }, { summary: true })).toBe(false)
+    expect(canApproveSavedInterviewOutcome({ ...complete, verdict: 'Design rehearsal in progress' }, { summary: true })).toBe(false)
+    expect(canApproveSavedInterviewOutcome({ ...complete, report: { rehearsal: {} } }, { summary: true })).toBe(false)
+    expect(canApproveSavedInterviewOutcome({ id: 'legacy_interview', score: null }, { summary: true })).toBe(true)
+  })
+
+  it('refreshes a changed saved evaluation only on renewed approval without duplicating or losing claim links', async () => {
+    const config = { source: 'live', domainLabel: 'System design' }
+    const saved = saveSession({ runId: 'live_retry_fixture', report: { summary: 'Original notes' }, config,
+      captureStatus: 'captured', evaluationStatus: 'failed' })
+    const first = (await recordApprovedInterviewOutcome(saved.id)).outcome
+    const claim = addProfessionalClaim({ key: 'System design', value: 'Practice exposure' })
+    linkOutcomeToClaim(first.id, claim.id)
+    saveSession({ runId: saved.id, config, report: { summary: 'Verified saved evaluation', overallScore: 91 },
+      captureStatus: 'captured', evaluationStatus: 'scored' })
+    expect(loadProfessionalState().outcomes[0].result).toBe('Unscored')
+    const refreshed = await recordApprovedInterviewOutcome(saved.id)
+    expect(refreshed).toMatchObject({ existing: false, refreshed: true,
+      outcome: { id: first.id, sourceSessionId: saved.id, claimIds: [claim.id], result: 'Saved evaluation: 91/100' } })
+    expect(refreshed.outcome.description).toContain('Verified saved evaluation')
+    expect(loadProfessionalState().outcomes).toHaveLength(1)
+    expect((await recordApprovedInterviewOutcome(saved.id)).existing).toBe(true)
   })
 
   it('removing evidence and claims cascades only dependent local graph links', async () => {

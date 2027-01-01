@@ -1,11 +1,44 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, httpError } from './errors.js'
-import { cancelResponse, fetchWithDeadline, releaseResponse } from './httpCore.js'
+import { cancelResponse, fetchWithDeadline, readLimitedResponseBytes, releaseResponse } from './httpCore.js'
 import { createStalledResponse } from '../../scripts/test-utils/stalledResponse.js'
 
 afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
+})
+
+describe('bounded HTTP body consumption', () => {
+  it('preserves exact bytes at the cap and releases the response deadline', async () => {
+    const clearTimeoutFn = vi.fn(id => clearTimeout(id))
+    const response = await fetchWithDeadline('https://mockmate.test/jobs', {
+      fetchImpl: async () => new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new Uint8Array([0xf0, 0x9f]))
+          controller.enqueue(new Uint8Array([0x91, 0x8b]))
+          controller.close()
+        },
+      })),
+      timeoutMs: 1000, clearTimeoutFn,
+    })
+    const data = await readLimitedResponseBytes(response, 4)
+    expect([...data]).toEqual([0xf0, 0x9f, 0x91, 0x8b])
+    expect(new TextDecoder().decode(data)).toBe('👋')
+    expect(clearTimeoutFn).toHaveBeenCalledOnce()
+    expect(response.body.locked).toBe(false)
+  })
+
+  it('rejects a stalled read promptly on abort even when cancellation does not settle', async () => {
+    const abort = new AbortController()
+    const cancel = vi.fn(() => new Promise(() => {}))
+    const response = new Response(new ReadableStream({ start() {}, cancel }))
+    const read = readLimitedResponseBytes(response, 32, { signal: abort.signal })
+    const outcome = expect(read).rejects.toMatchObject({ name: 'AbortError' })
+    abort.abort()
+    await outcome
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(response.body.locked).toBe(false)
+  })
 })
 
 describe('shared HTTP errors', () => {

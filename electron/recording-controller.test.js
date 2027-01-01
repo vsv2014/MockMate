@@ -4,7 +4,7 @@ import { createRequire } from 'node:module'
 const require = createRequire(import.meta.url)
 const { RecordingController } = require('./recording-controller.cjs')
 
-function setup(platform = 'win32', now = Date.now) {
+function setup(platform = 'win32', now = Date.now, extra = {}) {
   const frame = {}
   const setBackgroundThrottling = vi.fn()
   const webContents = { mainFrame: frame, setBackgroundThrottling }
@@ -28,6 +28,7 @@ function setup(platform = 'win32', now = Date.now) {
     exportRecording: async ({ id }) => ({ exported: true, id }),
     now,
     drainTimeoutMs: 10,
+    ...extra,
   })
   return { controller, event, frame, webContents, setBackgroundThrottling, store, enumerateSources, screenSource, windowSource }
 }
@@ -60,6 +61,23 @@ describe('Windows local recording controller', () => {
     expect(await h.controller.handle(h.event, { op: 'list-sources', scope: 'guest' }))
       .toMatchObject({ ok: false, code: 'recording_windows_p0_only' })
     expect(h.enumerateSources).not.toHaveBeenCalled()
+  })
+
+  it('disables new recording and MP4 export in the preview profile without disabling existing-data deletion', async () => {
+    const h = setup('win32', Date.now, { captureDisabled: true, mp4ExportSupported: true })
+    expect(await h.controller.handle(h.event, { op: 'status', scope: 'guest' })).toMatchObject({
+      ok: true, value: { captureDisabled: true, supported: false, video: false, microphone: false, systemAudio: false, mp4Export: false },
+    })
+    for (const op of ['list-sources', 'prepare', 'start', 'append-chunk', 'stop', 'export-mp4']) {
+      expect(await h.controller.handle(h.event, { op, scope: 'guest' })).toEqual({ ok: false, code: 'recording_disabled_in_build' })
+    }
+    const callback = vi.fn()
+    await h.controller.handleDisplayMediaRequest({ frame: h.frame, videoRequested: true, audioRequested: true }, callback)
+    expect(callback).toHaveBeenCalledExactlyOnceWith(null)
+    expect(h.enumerateSources).not.toHaveBeenCalled()
+    expect(h.store.start).not.toHaveBeenCalled()
+    expect(await h.controller.handle(h.event, { op: 'delete-all', scope: 'guest' })).toMatchObject({ ok: true })
+    expect(h.store.deleteAll).toHaveBeenCalledWith({ scope: 'guest' })
   })
 
   it('requires a fresh source grant tied to this run, account scope, and trusted main frame', async () => {

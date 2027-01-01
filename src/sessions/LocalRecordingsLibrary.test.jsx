@@ -75,4 +75,21 @@ describe('local recording history library', () => {
     expect(markup).toContain('Delete all local recordings')
     expect(markup).toContain('MP4 exports saved elsewhere')
   })
+  it('keeps existing media removable but hides new recording and export controls in a recording-disabled preview', () => {
+    vi.stubGlobal('window', { electronAPI: { recordings: { request: vi.fn(), onExportProgress: vi.fn(() => () => {}) } } })
+    const state = {
+      records: [{ id: 'old', runId: 'r', status: 'complete', byteLength: 256, canPlay: true, source: { name: 'Old test recording' } }],
+      status: { captureDisabled: true, supported: false, encryptionAtRest: true, mp4Export: false },
+      error: '', loading: false,
+    }
+    const markup = renderToStaticMarkup(React.createElement(LocalRecordingsLibrary, { recordingsState: state }))
+    expect(markup).toContain('New local recording and MP4 export are disabled')
+    expect(markup).toContain('Old test recording')
+    expect(markup).toContain('Delete media')
+    expect(markup).toContain('Delete all local recordings')
+    expect(markup).not.toContain('>Export MP4<')
+    expect(markup).not.toContain('New recording retention')
+    expect(renderToStaticMarkup(React.createElement(LocalRecordingsLibrary, { recordingsState: { ...state, records: [] } }))).toBe('')
+  })
+
 })

@@ -1,4 +1,4 @@
-import { cancelResponse } from './transport/httpCore.js'
+import { cancelResponse, readLimitedResponseBytes } from './transport/httpCore.js'
 
 // Company career-page adapters use the public JSON APIs rendered by the ATS;
 // arbitrary career-page scraping is intentionally unsupported.
@@ -7,6 +7,7 @@ import { cancelResponse } from './transport/httpCore.js'
 const GREENHOUSE_HOSTS = new Set(['boards.greenhouse.io', 'job-boards.greenhouse.io'])
 const LEVER_HOSTS = new Set(['jobs.lever.co', 'www.lever.co', 'lever.co'])
 const BOARD_RESERVED = new Set(['v0', 'v1', 'jobs', 'job', 'postings'])
+const MAX_BOARD_RESPONSE_BYTES = 8 * 1024 * 1024
 
 function parseHttpsUrl(value) {
   try {
@@ -97,7 +98,9 @@ function stripHtml(value = '') {
 }
 
 async function requestJson(url, fetchImpl, provider) {
-  const response = await fetchImpl(url, { headers: { Accept: 'application/json' } })
+  // Only the fixed ATS JSON endpoint is authorized; do not follow redirects
+  // to an unrelated endpoint or permit an unbounded body allocation.
+  const response = await fetchImpl(url, { headers: { Accept: 'application/json' }, redirect: 'error' })
   try {
     if (!response.ok) {
       const error = new Error(`${provider} returned ${response.status}; the posting may be expired or inaccessible`)
@@ -105,7 +108,15 @@ async function requestJson(url, fetchImpl, provider) {
       error.upstreamStatus = response.status
       throw error
     }
-    return await response.json()
+    const bytes = await readLimitedResponseBytes(response, MAX_BOARD_RESPONSE_BYTES)
+    return JSON.parse(new TextDecoder().decode(bytes))
+  } catch (error) {
+    if (error?.code === 'response_too_large') {
+      throw Object.assign(new Error(`${provider} response is too large. Try a smaller board or paste the job description.`), {
+        status: 502, code: 'posting_response_too_large',
+      })
+    }
+    throw error
   } finally { await cancelResponse(response) }
 }
 
