@@ -18,12 +18,50 @@ vi.mock('openai', () => ({
   },
 }))
 
+// Fake official Anthropic SDK for native claude_* routes: records the
+// translated Messages API body and delegates to a per-test script returning
+// Anthropic-shaped completions/streams.
+const anthropicCalls = []
+let anthropicScript = () => { throw new Error('no anthropic script') }
+
+vi.mock('@anthropic-ai/sdk', () => ({
+  default: class FakeAnthropic {
+    constructor(config = {}) {
+      this.messages = { create: async (body, opts) => {
+        anthropicCalls.push({ body, options: opts, hasApiKey: !!config.apiKey })
+        return anthropicScript(body, opts)
+      } }
+    }
+  },
+}))
+
+function anthropicTokenStream(tokens) {
+  return {
+    async *[Symbol.asyncIterator]() {
+      yield { type: 'message_start', message: { model: 'claude-test', usage: { input_tokens: 10, output_tokens: 1 } } }
+      for (const t of tokens) yield { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: t } }
+      yield { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 5 } }
+      yield { type: 'message_stop' }
+    },
+  }
+}
+
+function anthropicCompletion(text) {
+  return {
+    model: 'claude-test', stop_reason: 'end_turn',
+    content: [{ type: 'text', text }],
+    usage: { input_tokens: 10, output_tokens: 3 },
+  }
+}
+
 const ENV = ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GROQ_API_KEY', 'CEREBRAS_API_KEY', 'LLM_API_KEY', 'LLM_STREAM_TIMEOUT_MS', 'LLM_STREAM_STALL_TIMEOUT_MS', 'TAVILY_API_KEY', 'SERPER_API_KEY', 'VERCEL', 'MOCKMATE_ALLOW_PUBLIC_API']
 const saved = {}
 
 beforeEach(() => {
   for (const key of ENV) { saved[key] = process.env[key]; delete process.env[key] }
   calls.length = 0
+  anthropicCalls.length = 0
+  anthropicScript = () => { throw new Error('no anthropic script') }
   vi.resetModules()   // fresh provider cooldown/quarantine state per test
 })
 afterEach(() => {
@@ -190,12 +228,16 @@ describe('Live stream deadline', () => {
 describe('Claude thinking settings for Live answers', () => {
   it('turns off up-front thinking on Claude Sonnet 5.5 and thinking on Claude Haiku 5.5', async () => {
     process.env.ANTHROPIC_API_KEY = 'test-anthropic'
-    script = (params, opts) => tokenStream(['ok'], opts)
+    anthropicScript = body => body.stream ? anthropicTokenStream(['ok']) : anthropicCompletion('ok')
     const core = await import('./core.js')
     await runStream(core, { provider: 'claude_sonnet' })
     await runStream(core, { provider: 'claude_haiku' })
-    expect(calls[0].params).toMatchObject({ model: 'claude-sonnet-5-5', thinking: { type: 'between_tools' } })
-    expect(calls[1].params).toMatchObject({ model: 'claude-haiku-5-5', thinking: { type: 'disabled' } })
+    // Claude routes now use the native Anthropic SDK: the thinking policy
+    // core.js applies must survive translation into the Messages API body.
+    expect(anthropicCalls[0].body).toMatchObject({ model: 'claude-sonnet-5-5', thinking: { type: 'between_tools' } })
+    expect(anthropicCalls[1].body).toMatchObject({ model: 'claude-haiku-5-5', thinking: { type: 'disabled' } })
+    expect(anthropicCalls[0].body.max_tokens).toBe(2400)
+    expect(calls).toHaveLength(0)   // native path never touches the OpenAI client
   })
 
   it('does not send the Anthropic thinking field to other providers', async () => {
@@ -209,29 +251,29 @@ describe('Claude thinking settings for Live answers', () => {
 
   it('retries once without the thinking field if Anthropic rejects it', async () => {
     process.env.ANTHROPIC_API_KEY = 'test-anthropic'
-    script = (params, opts) => {
-      if (params.thinking) throw Object.assign(new Error('thinking type is not supported for this model'), { status: 400 })
-      return tokenStream(['ok'], opts)
+    anthropicScript = body => {
+      if (body.thinking) throw Object.assign(new Error('thinking type is not supported for this model'), { status: 400 })
+      return body.stream ? anthropicTokenStream(['ok']) : anthropicCompletion('ok')
     }
     const core = await import('./core.js')
     const { tokens, error } = await runStream(core, { provider: 'claude_sonnet' })
     expect(error).toBeNull()
     expect(tokens).toEqual(['ok'])
-    expect(calls).toHaveLength(2)
-    expect(calls[0].params.thinking).toEqual({ type: 'between_tools' })
-    expect(calls[1].params.thinking).toBeUndefined()
+    expect(anthropicCalls).toHaveLength(2)
+    expect(anthropicCalls[0].body.thinking).toEqual({ type: 'between_tools' })
+    expect(anthropicCalls[1].body.thinking).toBeUndefined()
   })
 
   it('applies the same setting to blocking JSON answers and connection tests', async () => {
     process.env.ANTHROPIC_API_KEY = 'test-anthropic'
-    script = (params, opts) => params.stream
-      ? tokenStream(['ok'], opts)
-      : ({ choices: [{ message: { content: '{"ok":true}' } }], usage: { prompt_tokens: 10, completion_tokens: 3 } })
+    anthropicScript = body => body.stream
+      ? anthropicTokenStream(['ok'])
+      : anthropicCompletion('{"ok":true}')
     const core = await import('./core.js')
     await expect(core.completeJSON({ messages: [{ role: 'user', content: 'Q' }], provider: 'claude_sonnet' })).resolves.toEqual({ ok: true })
     await expect(core.testProviderConnection('claude_haiku')).resolves.toMatchObject({ ok: true, model: 'claude-haiku-5-5' })
-    expect(calls[0].params.thinking).toEqual({ type: 'between_tools' })
-    expect(calls[1].params.thinking).toEqual({ type: 'disabled' })
+    expect(anthropicCalls[0].body.thinking).toEqual({ type: 'between_tools' })
+    expect(anthropicCalls[1].body.thinking).toEqual({ type: 'disabled' })
   })
 })
 

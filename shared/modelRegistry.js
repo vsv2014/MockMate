@@ -396,10 +396,10 @@ export const MODEL_CATALOG = {
   groq: { score: 180, label: 'Groq · GPT-OSS 120B', envKey: 'GROQ_API_KEY', baseURL: 'https://api.groq.com/openai/v1', envOverrides: ['GROQ_MODEL'], defaultModel: 'openai/gpt-oss-120b' },
   cerebras: { score: 170, label: 'Cerebras · GPT-OSS 120B', envKey: 'CEREBRAS_API_KEY', baseURL: 'https://api.cerebras.ai/v1', envOverrides: ['CEREBRAS_MODEL'], defaultModel: 'gpt-oss-120b' },
   openrouter: { score: 200, label: 'OpenRouter · multi-model gateway', envKey: 'OPENROUTER_API_KEY', baseURL: 'https://openrouter.ai/api/v1', envOverrides: ['OPENROUTER_MODEL'], defaultModel: 'anthropic/claude-sonnet-5.5' },
-  claude_fable: { score: 240, label: 'Claude Fable 5.2 (maximum quality)', envKey: 'ANTHROPIC_API_KEY', baseURL: 'https://api.anthropic.com/v1/', envOverrides: ['ANTHROPIC_FABLE_MODEL'], defaultModel: 'claude-fable-5-2' },
-  claude_opus: { score: 220, label: 'Claude Opus 5.5', envKey: 'ANTHROPIC_API_KEY', baseURL: 'https://api.anthropic.com/v1/', envOverrides: ['ANTHROPIC_OPUS_MODEL'], defaultModel: 'claude-opus-5-5' },
-  claude_sonnet: { score: 200, label: 'Claude Sonnet 5.5 (balanced)', envKey: 'ANTHROPIC_API_KEY', baseURL: 'https://api.anthropic.com/v1/', envOverrides: ['ANTHROPIC_SONNET_MODEL', 'ANTHROPIC_SONNET5_MODEL'], defaultModel: 'claude-sonnet-5-5' },
-  claude_haiku: { score: 130, label: 'Claude Haiku 5.5 (fast)', envKey: 'ANTHROPIC_API_KEY', baseURL: 'https://api.anthropic.com/v1/', envOverrides: ['ANTHROPIC_HAIKU_MODEL'], defaultModel: 'claude-haiku-5-5' },
+  claude_fable: { score: 240, label: 'Claude Fable 5.2 (maximum quality)', envKey: 'ANTHROPIC_API_KEY', baseURL: 'https://api.anthropic.com/v1/', native: 'anthropic', envOverrides: ['ANTHROPIC_FABLE_MODEL'], defaultModel: 'claude-fable-5-2' },
+  claude_opus: { score: 220, label: 'Claude Opus 5.5', envKey: 'ANTHROPIC_API_KEY', baseURL: 'https://api.anthropic.com/v1/', native: 'anthropic', envOverrides: ['ANTHROPIC_OPUS_MODEL'], defaultModel: 'claude-opus-5-5' },
+  claude_sonnet: { score: 200, label: 'Claude Sonnet 5.5 (balanced)', envKey: 'ANTHROPIC_API_KEY', baseURL: 'https://api.anthropic.com/v1/', native: 'anthropic', envOverrides: ['ANTHROPIC_SONNET_MODEL', 'ANTHROPIC_SONNET5_MODEL'], defaultModel: 'claude-sonnet-5-5' },
+  claude_haiku: { score: 130, label: 'Claude Haiku 5.5 (fast)', envKey: 'ANTHROPIC_API_KEY', baseURL: 'https://api.anthropic.com/v1/', native: 'anthropic', envOverrides: ['ANTHROPIC_HAIKU_MODEL'], defaultModel: 'claude-haiku-5-5' },
 }
 
 // Previous Claude generation, still active at Anthropic. Kept as discovery-time

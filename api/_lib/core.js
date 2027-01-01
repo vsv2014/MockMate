@@ -4,6 +4,7 @@ import { MODEL_CATALOG, MODEL_PRIORITIES, EMBEDDING_MODELS, configuredModel, use
 // Shared logic for the serverless functions (api/*.js) and the local dev server
 // (server.js). Files prefixed with _ are not treated as routes by Vercel.
 import OpenAI from 'openai'
+import { createAnthropicCompatClient } from './anthropicAdapter.js'
 import { isCurrentChatModel, isDiscoveredChatModel, isCurrentProviderChoice, isActiveModelRecord, isModelUnavailableError } from '../../shared/currentModels.js'
 import { analyze } from '../../shared/delivery.js'
 import { isEnabledEnvValue } from '../../shared/envFlags.js'
@@ -575,7 +576,7 @@ function resolveProvider(id, { strict = false } = {}) {
     const known = knownModelCatalog(family)?.models
     if (cc && process.env[cc.envKey] && (known ? known.has(model) : isCurrentChatModel(family, model))
       && !isQuarantinedModel(family, model) && (!known || known.has(model))) {
-      return { key: process.env[cc.envKey], baseURL: cc.baseURL, model }
+      return { key: process.env[cc.envKey], baseURL: cc.baseURL, model, native: cc.native }
     }
     if (strict) throw aiError('model_unavailable', 503)
     id = base   // base unusable → fall through to normal resolution
@@ -583,7 +584,7 @@ function resolveProvider(id, { strict = false } = {}) {
   const c = CATALOG[id]
   if (c && process.env[c.envKey]) {
     const model = selectActiveModel(id)
-    if (model) return { key: process.env[c.envKey], baseURL: c.baseURL, model }
+    if (model) return { key: process.env[c.envKey], baseURL: c.baseURL, model, native: c.native }
   }
   if (strict && id !== 'custom') throw aiError('no_provider', 402)
   if (process.env.LLM_API_KEY) return { key: process.env.LLM_API_KEY, baseURL: process.env.LLM_BASE_URL, model: process.env.LLM_MODEL || MODEL_CATALOG.openai_mini.defaultModel }
@@ -591,12 +592,19 @@ function resolveProvider(id, { strict = false } = {}) {
   const first = availableProviders()[0]
   if (first && CATALOG[first.id]) {
     const p = CATALOG[first.id], model = selectActiveModel(first.id)
-    if (model) return { key: process.env[p.envKey], baseURL: p.baseURL, model }
+    if (model) return { key: process.env[p.envKey], baseURL: p.baseURL, model, native: p.native }
   }
   throw aiError('no_provider', 402)
 }
 
 function clientFor(prov, fetch) {
+  // Catalog entries flagged native:'anthropic' use the official Anthropic
+  // SDK via an adapter presenting this same OpenAI-client shape (prompt
+  // caching included). Everything else keeps the OpenAI client, whose
+  // baseURL doubles as the OpenAI-compatible transport for Gemini, Groq,
+  // Cerebras, and OpenRouter routes.
+  if (prov.native === 'anthropic')
+    return createAnthropicCompatClient({ apiKey: prov.key, ...(fetch ? { fetch } : {}) })
   return new OpenAI({ apiKey: prov.key, ...(prov.baseURL ? { baseURL: prov.baseURL } : {}), ...(fetch ? { fetch } : {}) })
 }
 

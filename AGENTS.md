@@ -126,7 +126,7 @@ here through named checks, not aspirations.
 | Accounting/metering | `backend/src/middleware/meter.js`, `backend/src/plans.js` | Durable caps, atomic leases, no double-refund (see FIX-3 history) |
 | Session/account isolation | `src/lib/accountScope.js`, `backend/src/store.js` | Scoped storage keys; switching accounts never reuses scoped data |
 | Cancellation/deadlines | `AbortController` ownership in gateway, recording controller, API routes | Every long operation has one owner that can abort it; purge/close abort in-flight work |
-| Model lifecycle | `shared/modelRegistry.js`, `scripts/audit-model-lifecycle.mjs` | `suggestedAlternative` is advisory only; automatic routing stays same-provider/same-endpoint/same-modality |
+| Model lifecycle + provider transports | `shared/modelRegistry.js`, `scripts/audit-model-lifecycle.mjs`, `api/_lib/anthropicAdapter.js` | `suggestedAlternative` is advisory only; automatic routing stays same-provider/same-endpoint/same-modality |
 | Shared contracts | `shared/` + `scripts/verify-architecture-boundaries.mjs` | Single runtime-neutral owner; adapters adapt, never redeclare |
 | Duo/Room practice | `src/Duo.jsx`, `src/Room.jsx` | Practice meeting experience; same sandbox/privacy rules as Live |
 
