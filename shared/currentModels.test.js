@@ -64,6 +64,23 @@ describe('automatic provider model lifecycle', () => {
     ]) expect(isActiveModelRecord(record)).toBe(false)
   })
 
+  it('honors OpenRouter expiration_date, including :free variants, but ignores the 2098 sentinel', () => {
+    const today = new Date().toISOString().slice(0, 10)
+    const past = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)
+    const future = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)
+    expect(isActiveModelRecord({ id: 'some/model', expiration_date: past })).toBe(false)
+    expect(isActiveModelRecord({ id: 'some/model:free', expiration_date: past })).toBe(false)
+    expect(isActiveModelRecord({ id: 'some/model', expires_at: `${past}T00:00:00Z` })).toBe(false)
+    expect(isActiveModelRecord({ id: 'some/model', expiration_date: today })).toBe(false)
+    expect(isActiveModelRecord({ id: 'some/model', expiration_date: future })).toBe(true)
+    expect(isActiveModelRecord({ id: 'some/model', expiration_date: '2098-01-01' })).toBe(true)
+    expect(isActiveModelRecord({ id: 'some/model', expiration_date: 'not-a-date' })).toBe(true)
+    expect(isActiveModelRecord({ id: 'some/model', expiration_date: null })).toBe(true)
+    // Discovery integration: an expired route is not discoverable even when
+    // the id matches a supported chat family.
+    expect(isDiscoveredChatModel('openrouter', 'anthropic/claude-sonnet-5.5', { id: 'anthropic/claude-sonnet-5.5', expiration_date: past })).toBe(false)
+  })
+
   it('honors the Groq active flag even for a curated model', () => {
     const id = 'openai/gpt-oss-120b'
     expect(isActiveModelRecord({ id, active: false })).toBe(false)

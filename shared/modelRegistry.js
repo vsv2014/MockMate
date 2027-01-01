@@ -125,6 +125,7 @@ export const MODEL_LIFECYCLE = {
       note: 'Migration is NOT automatic for MockMate: gemini-embedding-2 ships an incompatible embedding space, so switching requires a full re-embed of every stored vector. Keep gemini-embedding-001 until the corpus can be rebuilt.',
     },
     'text-embedding-004': { status: 'retired', retirementAt: '2026-01-14', suggestedAlternative: 'gemini-embedding-001', source: 'https://ai.google.dev/gemini-api/docs/deprecations', verifiedAt: '2026-12-22' },
+    'gemini-3.1-flash-tts-preview': { status: 'deprecated', retirementAt: '2027-01-30', suggestedAlternative: 'gemini-3.8-flash-tts', source: 'https://ai.google.dev/gemini-api/docs/deprecations', verifiedAt: '2026-12-22', note: 'Preview TTS model; production replacement is gemini-3.8-flash-tts (or gemini-3.8-flash-lite-tts). MockMate has no TTS calls today — defensive entry.' },
   },
 
   // ── OpenAI ────────────────────────────────────────────────────────────────
@@ -143,28 +144,86 @@ export const MODEL_LIFECYCLE = {
     ...openaiEntries(['gpt-4o', 'gpt-4o-2024-08-06', 'gpt-4o-2024-11-20', 'gpt-4o-mini', 'gpt-4o-mini-2024-07-18', 'gpt-4.1', 'gpt-4.1-2025-04-14', 'gpt-4.1-mini', 'gpt-4.1-mini-2025-04-14'], {
       announcedAt: '2026-10-14', retirementAt: '2027-01-14', suggestedAlternative: 'gpt-6-luna',
     }),
-    // Deprecated, shutdown 2027-04-01 (notice 2026-10-01).
-    ...openaiEntries(['gpt-5.1', 'gpt-5.1-2025-11-13', 'gpt-5.3-codex', 'gpt-5.4-nano', 'gpt-5.4-nano-2026-03-17'], {
+    // Deprecated, shutdown 2027-04-01 (notice 2026-10-01). Per official rows the
+    // replacements split: GPT-5.1/GPT-5.3-Codex → GPT-6.2 Sol, GPT-5.4 nano → GPT-6 Luna.
+    ...openaiEntries(['gpt-5.1', 'gpt-5.1-2025-11-13', 'gpt-5.3-codex'], {
       announcedAt: '2026-10-01', retirementAt: '2027-04-01', suggestedAlternative: 'gpt-6.2-sol',
     }),
-    // Deprecated, shutdown 2027-02-01 (notice 2026-11-05).
-    ...openaiEntries(['gpt-5.5-cyber-preview'], { announcedAt: '2026-11-05', retirementAt: '2027-02-01', suggestedAlternative: 'gpt-6.2-sol' }),
-    // Speech generation, shutdown 2027-01-06 (notice 2026-10-01).
+    ...openaiEntries(['gpt-5.4-nano', 'gpt-5.4-nano-2026-03-17'], {
+      announcedAt: '2026-10-01', retirementAt: '2027-04-01', suggestedAlternative: 'gpt-6-luna',
+    }),
+    // Deprecated, shutdown 2027-02-01 (notice 2026-11-05). Official replacement is
+    // "the most capable cyber model available to you" — no concrete id, so no
+    // suggestedAlternative (a guessed remap would silently change capability).
+    ...openaiEntries(['gpt-5.5-cyber-preview'], {
+      announcedAt: '2026-11-05', retirementAt: '2027-02-01',
+      note: 'Official replacement: the most capable cyber model available to the account; no concrete successor id published.',
+    }),
+    // Speech generation, shutdown 2027-01-06 (notice 2026-10-01). The listed
+    // replacement runs on the Realtime API, NOT /v1/audio/speech — adopting it
+    // is an endpoint migration, never a string-only model swap. No shipped code
+    // path calls the legacy TTS endpoint today; these entries are defensive.
     ...openaiEntries(['tts-1', 'tts-1-hd', 'gpt-4o-mini-tts', 'gpt-4o-mini-tts-2025-03-20', 'gpt-4o-mini-tts-2025-12-15'], {
       announcedAt: '2026-10-01', retirementAt: '2027-01-06', suggestedAlternative: 'gpt-realtime-2.1-mini',
     }),
-    // Realtime and audio, shutdown 2027-01-20 (notice 2026-07-20).
-    ...openaiEntries(['gpt-realtime', 'gpt-realtime-2025-08-28', 'gpt-realtime-mini', 'gpt-realtime-mini-2025-12-15', 'gpt-audio', 'gpt-audio-2025-08-28', 'gpt-audio-mini', 'gpt-audio-mini-2025-12-15', 'gpt-4o-audio', 'gpt-4o-mini-audio', 'gpt-4o-mini-transcribe-2025-03-20'], {
+    // Realtime, shutdown 2027-01-20 (notice 2026-07-20). Official rows split by
+    // variant: full realtime → 2.1, mini realtime → 2.1-mini.
+    ...openaiEntries(['gpt-realtime', 'gpt-realtime-2025-08-28'], {
+      announcedAt: '2026-07-20', retirementAt: '2027-01-20', suggestedAlternative: 'gpt-realtime-2.1',
+    }),
+    ...openaiEntries(['gpt-realtime-mini', 'gpt-realtime-mini-2025-12-15'], {
       announcedAt: '2026-07-20', retirementAt: '2027-01-20', suggestedAlternative: 'gpt-realtime-2.1-mini',
     }),
-    ...openaiEntries(['gpt-4o-realtime', 'gpt-4o-mini-realtime'], { announcedAt: '2026-07-20', retirementAt: '2027-01-20', suggestedAlternative: 'gpt-realtime-2.1' }),
-    // Transcription, shutdown 2027-02-26 (notice 2026-08-26).
+    ...openaiEntries(['gpt-4o-realtime'], {
+      announcedAt: '2026-07-20', retirementAt: '2027-01-20', suggestedAlternative: 'gpt-realtime-2.1',
+    }),
+    ...openaiEntries(['gpt-4o-mini-realtime'], {
+      announcedAt: '2026-07-20', retirementAt: '2027-01-20', suggestedAlternative: 'gpt-realtime-2.1-mini',
+    }),
+    // Audio (chat-completions audio models), same shutdown/notice → GPT-Audio 1.5.
+    ...openaiEntries(['gpt-audio', 'gpt-audio-2025-08-28', 'gpt-4o-audio', 'gpt-audio-mini', 'gpt-audio-mini-2025-12-15', 'gpt-4o-mini-audio'], {
+      announcedAt: '2026-07-20', retirementAt: '2027-01-20', suggestedAlternative: 'gpt-audio-1.5',
+    }),
+    // Transcription snapshot chain: the 2025-03-20 snapshot retires Jan 20 with
+    // the 2025-12-15 snapshot as its official replacement…
+    ...openaiEntries(['gpt-4o-mini-transcribe-2025-03-20'], {
+      announcedAt: '2026-07-20', retirementAt: '2027-01-20', suggestedAlternative: 'gpt-4o-mini-transcribe-2025-12-15',
+    }),
+    // …but that snapshot carries conflicting Jan 20 vs Feb 26, 2027 shutdown
+    // dates (realtime-group notice vs transcription-group notice). Hold the
+    // EARLIER date conservatively until OpenAI confirms one.
+    ...openaiEntries(['gpt-4o-mini-transcribe-2025-12-15'], {
+      announcedAt: '2026-08-26', retirementAt: '2027-01-20', suggestedAlternative: 'gpt-live-transcribe',
+      note: 'Conflicting Jan 20 vs Feb 26, 2027 shutdown dates published for this snapshot; holding the earlier Jan 20 date until OpenAI confirms.',
+    }),
+    // Batch transcription, shutdown 2027-02-26 (notice 2026-08-26). gpt-transcribe
+    // is the batch-compatible replacement; gpt-live-transcribe is the live one.
     ...openaiEntries(['whisper-1', 'gpt-4o-transcribe', 'gpt-4o-transcribe-diarize'], {
       announcedAt: '2026-08-26', retirementAt: '2027-02-26', suggestedAlternative: 'gpt-transcribe',
     }),
-    ...openaiEntries(['gpt-4o-mini-transcribe', 'gpt-4o-mini-transcribe-2025-12-15'], {
+    ...openaiEntries(['gpt-4o-mini-transcribe'], {
       announcedAt: '2026-08-26', retirementAt: '2027-02-26', suggestedAlternative: 'gpt-live-transcribe',
     }),
+    // Image generation, shutdown 2027-02-10 (notice 2026-11-10).
+    ...openaiEntries(['gpt-image-2', 'gpt-image-2-2026-04-21'], {
+      announcedAt: '2026-11-10', retirementAt: '2027-02-10', suggestedAlternative: 'gpt-image-2.6-sunburst',
+      note: 'Official replacements: gpt-image-2.6-sunburst or gpt-image-2.6-flare.',
+    }),
+    // Realtime/Live, shutdown 2027-06-01 (notice 2026-12-01).
+    ...openaiEntries(['gpt-realtime-2'], {
+      announcedAt: '2026-12-01', retirementAt: '2027-06-01', suggestedAlternative: 'gpt-realtime-2.1',
+    }),
+    ...openaiEntries(['gpt-live-1'], {
+      announcedAt: '2026-12-01', retirementAt: '2027-06-01', suggestedAlternative: 'gpt-live-1.1',
+    }),
+    // Replacement targets above are supported current models (no shutdown
+    // announced on the official deprecations page as of verification).
+    'gpt-audio-1.5': { status: 'supported', source: OPENAI_DEPRECATION_SOURCE, verifiedAt: '2026-12-22', note: 'Recommended replacement for retiring GPT-Audio models (Jan 20, 2027 rows).' },
+    'gpt-realtime-2.1': { status: 'supported', source: OPENAI_DEPRECATION_SOURCE, verifiedAt: '2026-12-22', note: 'Recommended replacement for retiring Realtime models (Jan 20 and Jun 1, 2027 rows).' },
+    'gpt-realtime-2.1-mini': { status: 'supported', source: OPENAI_DEPRECATION_SOURCE, verifiedAt: '2026-12-22', note: 'Recommended replacement for retiring mini Realtime models and legacy TTS (endpoint migration required for TTS).' },
+    'gpt-transcribe': { status: 'supported', source: OPENAI_DEPRECATION_SOURCE, verifiedAt: '2026-12-22', note: 'Batch transcription replacement for Whisper/GPT-4o Transcribe (Feb 26, 2027 rows); gpt-live-transcribe is the live-streaming sibling.' },
+    'gpt-live-transcribe': { status: 'supported', source: OPENAI_DEPRECATION_SOURCE, verifiedAt: '2026-12-22', note: 'Live transcription replacement for GPT-4o mini Transcribe rows (Feb 26, 2027; Dec 2025 snapshot held to Jan 20 conservatively).' },
+    'gpt-live-1.1': { status: 'supported', source: OPENAI_DEPRECATION_SOURCE, verifiedAt: '2026-12-22', note: 'Recommended replacement for gpt-live-1 (Jun 1, 2027 row).' },
   },
 
   // ── Anthropic (https://platform.claude.com/docs/en/about-claude/model-deprecations) ──
@@ -249,6 +308,36 @@ export const MODEL_LIFECYCLE = {
     'mistralai/codestral-2508:batch': { status: 'unavailable', retirementAt: '2026-12-31', source: 'https://openrouter.ai/mistralai/codestral-2508:batch', verifiedAt: '2027-01-01' },
     'microsoft/phi-4': { status: 'unavailable', retirementAt: '2026-12-31', source: 'https://openrouter.ai/microsoft/phi-4', verifiedAt: '2027-01-01' },
     'mistralai/mistral-medium-3-5': { status: 'deprecated', retirementAt: '2027-04-30', source: 'https://openrouter.ai/models', verifiedAt: '2026-12-22' },
+    // Expiration-aware entries below come from the public /api/v1/models
+    // `expiration_date` field (the date after which OpenRouter may remove the
+    // route; a 2098 date is OpenRouter's "no retirement planned" sentinel and
+    // is never recorded here). Runtime discovery enforces the same field on
+    // every fetched record — including `:free`/`:batch` variants — see
+    // isActiveModelRecord in shared/currentModels.js. Dates here are the
+    // OpenRouter route's, which can differ from the first-party schedule.
+    'anthropic/claude-sonnet-4.5': {
+      status: 'deprecated', retirementAt: '2027-03-30', suggestedAlternative: 'anthropic/claude-sonnet-5.5',
+      source: 'https://openrouter.ai/api/v1/models', verifiedAt: '2026-12-22',
+      note: 'OpenRouter route expiration_date. The first-party Anthropic model already retired 2026-11-30; the gateway route outlives it until this date.',
+    },
+    'google/gemini-3.6-flash': {
+      status: 'deprecated', retirementAt: '2027-01-28', suggestedAlternative: 'google/gemini-3.8-flash',
+      source: 'https://openrouter.ai/api/v1/models', verifiedAt: '2026-12-22',
+      note: 'OpenRouter route expiration_date only: first-party gemini-3.6-flash has no announced shutdown and remains the catalog balanced default direct from Google.',
+    },
+    'moonshotai/kimi-k2.5': {
+      status: 'deprecated', retirementAt: '2027-01-26', suggestedAlternative: 'moonshotai/kimi-k2.6',
+      source: 'https://openrouter.ai/api/v1/models', verifiedAt: '2026-12-22',
+      note: 'OpenRouter route expiration_date. Direct Moonshot API sunset dates differ by surface; this entry governs only the OpenRouter route.',
+    },
+    // A `:free` variant with a published expiration_date: proves the
+    // never-free→paid rule has a live trigger (configuredModel falls back to
+    // the free pseudo-route, not the paid catalog default).
+    'poolside/laguna-s-2.1:free': {
+      status: 'unavailable', retirementAt: '2026-10-31',
+      source: 'https://openrouter.ai/api/v1/models', verifiedAt: '2026-12-22',
+      note: 'OpenRouter free-variant expiration_date (checked 2026-10-28). Route removed after this date.',
+    },
   },
 }
 
@@ -318,7 +407,18 @@ export function configuredModel(alias, env = {}) {
   const record = MODEL_CATALOG[alias]
   if (!record) return undefined
   const family = catalogFamily(record)
-  return record.envOverrides.map(name => env[name]).find(id => typeof id === 'string' && id.trim() && !isExcludedModel(family, id.trim()))?.trim() || record.defaultModel
+  let excludedFreeChoice = false
+  for (const name of record.envOverrides) {
+    const raw = env[name]
+    if (typeof raw !== 'string' || !raw.trim()) continue
+    const id = raw.trim()
+    if (!isExcludedModel(family, id)) return id
+    // A retired `:free` selection must never silently become a paid route:
+    // fall back to OpenRouter's free pseudo-route instead of the paid default.
+    if (family === 'openrouter' && /:free$/i.test(id)) excludedFreeChoice = true
+  }
+  if (excludedFreeChoice) return 'openrouter/free'
+  return record.defaultModel
 }
 
 export const MODEL_PRIORITIES = {
@@ -465,6 +565,19 @@ export const EMBEDDING_MODELS = { openai: "text-embedding-3-small", gemini: "gem
 // streaming-only product on /v2/listen with its own control messages and no
 // smart_format, so it is not a drop-in replacement for these ids. Do not change
 // the default here without comparative evidence against Nova-3.
+//
+// Flux evaluation (official Deepgram docs, re-checked 2026-12-22): Flux is
+// /v2/listen-only with model ids flux-general-en / flux-general-multi (55
+// languages in v1.5 multi, language_hint biasing on multi only), turn events
+// (StartOfTurn/EndOfTurn) replacing endpointing/UtteranceEnd/interim semantics,
+// 80ms chunking guidance, mono-only, and no smart_format, diarization, or
+// multichannel. MockMate's transports and gateway allowlist are built on Nova
+// semantics (smart_format, utterance_end_ms/vad_events turn profiles, optional
+// diarization, language param), so Flux would need a transport + gateway
+// protocol change and live comparative validation (latency/accuracy) before
+// adoption — not a model-id swap. Nova-3 primary / Nova-2 degraded stands
+// until that evidence exists; regional availability follows the same
+// /v1/listen surfaces MockMate already uses.
 export const SPEECH_MODELS = Object.freeze({ primary: 'nova-3', degraded: 'nova-2' })
 export const SPEECH_MODEL_IDS = Object.freeze([SPEECH_MODELS.primary, SPEECH_MODELS.degraded])
 

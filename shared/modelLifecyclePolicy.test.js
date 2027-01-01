@@ -365,3 +365,75 @@ describe('Dec 22 provider retirement and deprecation coverage', () => {
     expect(MODEL_PRIORITIES.best.openai[0]).toBe('gpt-6.3-astra')
   })
 })
+
+describe('OpenAI audio/Realtime/transcription mappings (official deprecations page)', () => {
+  it('maps each Jan 20, 2027 row to its official replacement', () => {
+    const expected = {
+      'gpt-realtime': 'gpt-realtime-2.1',
+      'gpt-realtime-2025-08-28': 'gpt-realtime-2.1',
+      'gpt-realtime-mini': 'gpt-realtime-2.1-mini',
+      'gpt-4o-realtime': 'gpt-realtime-2.1',
+      'gpt-4o-mini-realtime': 'gpt-realtime-2.1-mini',
+      'gpt-audio': 'gpt-audio-1.5',
+      'gpt-4o-audio': 'gpt-audio-1.5',
+      'gpt-audio-mini': 'gpt-audio-1.5',
+      'gpt-4o-mini-audio': 'gpt-audio-1.5',
+    }
+    for (const [id, alt] of Object.entries(expected)) {
+      expect(MODEL_LIFECYCLE.openai[id], id).toMatchObject({ suggestedAlternative: alt, retirementAt: '2027-01-20' })
+      expect(isExcludedModel('openai', id), id).toBe(true)
+    }
+  })
+
+  it('holds the conflicting Dec 2025 mini-transcribe snapshot to the earlier Jan 20 deadline', () => {
+    expect(MODEL_LIFECYCLE.openai['gpt-4o-mini-transcribe-2025-12-15']).toMatchObject({
+      retirementAt: '2027-01-20', suggestedAlternative: 'gpt-live-transcribe',
+    })
+    expect(MODEL_LIFECYCLE.openai['gpt-4o-mini-transcribe-2025-03-20']).toMatchObject({
+      retirementAt: '2027-01-20', suggestedAlternative: 'gpt-4o-mini-transcribe-2025-12-15',
+    })
+  })
+
+  it('keeps batch transcription replacements batch-compatible', () => {
+    for (const id of ['whisper-1', 'gpt-4o-transcribe', 'gpt-4o-transcribe-diarize']) {
+      expect(MODEL_LIFECYCLE.openai[id], id).toMatchObject({ suggestedAlternative: 'gpt-transcribe', retirementAt: '2027-02-26' })
+    }
+  })
+
+  it('covers image and far-future realtime/live retirements', () => {
+    expect(MODEL_LIFECYCLE.openai['gpt-image-2']).toMatchObject({ retirementAt: '2027-02-10', suggestedAlternative: 'gpt-image-2.6-sunburst' })
+    expect(isExcludedModel('openai', 'gpt-image-2')).toBe(true)
+    expect(MODEL_LIFECYCLE.openai['gpt-realtime-2']).toMatchObject({ retirementAt: '2027-06-01', suggestedAlternative: 'gpt-realtime-2.1' })
+    expect(MODEL_LIFECYCLE.openai['gpt-live-1']).toMatchObject({ retirementAt: '2027-06-01', suggestedAlternative: 'gpt-live-1.1' })
+  })
+
+  it('marks the replacement audio models themselves as supported', () => {
+    for (const id of ['gpt-audio-1.5', 'gpt-realtime-2.1', 'gpt-realtime-2.1-mini', 'gpt-transcribe', 'gpt-live-transcribe', 'gpt-live-1.1']) {
+      expect(modelLifecycleStatus('openai', id), id).toBe(LIFECYCLE_STATUSES.SUPPORTED)
+      expect(isExcludedModel('openai', id), id).toBe(false)
+    }
+  })
+
+  it('does not invent a concrete successor for the cyber preview', () => {
+    expect(MODEL_LIFECYCLE.openai['gpt-5.5-cyber-preview'].suggestedAlternative).toBeUndefined()
+    expect(isExcludedModel('openai', 'gpt-5.5-cyber-preview')).toBe(true)
+  })
+})
+
+describe('OpenRouter expiration_route entries', () => {
+  it('excludes route-expiring models with route-scoped replacements', () => {
+    expect(MODEL_LIFECYCLE.openrouter['google/gemini-3.6-flash']).toMatchObject({ retirementAt: '2027-01-28', suggestedAlternative: 'google/gemini-3.8-flash' })
+    expect(isExcludedModel('openrouter', 'google/gemini-3.6-flash')).toBe(true)
+    // Route-scoped only: the first-party Gemini model stays selectable direct.
+    expect(isExcludedModel('gemini', 'gemini-3.6-flash')).toBe(false)
+    expect(MODEL_LIFECYCLE.openrouter['moonshotai/kimi-k2.5']).toMatchObject({ retirementAt: '2027-01-26', suggestedAlternative: 'moonshotai/kimi-k2.6' })
+    expect(MODEL_LIFECYCLE.openrouter['anthropic/claude-sonnet-4.5']).toMatchObject({ retirementAt: '2027-03-30' })
+  })
+
+  it('never silently converts an expired :free selection into a paid default', () => {
+    expect(isExcludedModel('openrouter', 'poolside/laguna-s-2.1:free')).toBe(true)
+    expect(configuredModel('openrouter', { OPENROUTER_MODEL: 'poolside/laguna-s-2.1:free' })).toBe('openrouter/free')
+    // A live explicit choice still wins untouched.
+    expect(configuredModel('openrouter', { OPENROUTER_MODEL: 'some/provider-model-1' })).toBe('some/provider-model-1')
+  })
+})
