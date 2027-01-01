@@ -12,6 +12,7 @@ import { fetchWithTimeout } from './http.js'
 import { cancelResponse } from '../../shared/transport/httpCore.js'
 import { observeStreamTermination } from './streamTermination.js'
 import { getRetryAfterMs, parseRateLimitRemaining, isRateLimit, isQuotaExhausted, isTransient } from '../../shared/llm-errors.js'
+import { applyGatewayProviderPreferences } from '../../shared/policy/providerPrivacy.js'
 import { LIVE_PROVIDER_ATTEMPT_TIMEOUT_MS, LIVE_STREAM_STALL_TIMEOUT_MS, LIVE_SDK_CONNECT_TIMEOUT_MS } from '../../shared/liveTiming.js'
 import {
   MANAGED_VISION_RATE_MESSAGE,
@@ -674,6 +675,16 @@ export function getModelDiscoveryStatus(models) {
 // baseOf() returns the CATALOG key so failover/ban logic keeps working on the provider level.
 const baseOf = id => (id && id.includes('::')) ? id.slice(0, id.indexOf('::')) : id
 
+// Gateways fan a request out to third-party model providers we do not control.
+// OpenRouter's default for the free-model router is data_collection:"allow", so a
+// résumé-bearing request could land on a provider that stores and trains on it.
+// Every gateway request therefore carries a deny/zdr preference unless the
+// caller set one explicitly. Non-gateway providers never see the key.
+const GATEWAY_FAMILIES = new Set(['openrouter'])
+function withGatewayPrivacy(provId, params) {
+  return GATEWAY_FAMILIES.has(baseOf(provId)) ? applyGatewayProviderPreferences(params) : params
+}
+
 // Resolve a chosen provider id to { key, baseURL, model }, with sensible fallback.
 function resolveProvider(id, { strict = false } = {}) {
   if (id === OPENROUTER_FREE_ROUTE) {
@@ -728,20 +739,6 @@ export function completionBudget(prov, maxTokens, thinkingTokenFloor = 0) {
   return usesCompletionTokenBudget(prov.baseURL, prov.model)
     ? { max_completion_tokens: maxTokens }
     : { max_tokens: maxTokens }
-}
-
-// OpenRouter data policy (PRIV-FREE): every request routed through
-// openrouter.ai pins provider.data_collection='deny' + zdr so a
-// data-retaining (potentially training) endpoint is never eligible for
-// candidate content. Attached per attempt at dispatch time below, so
-// fallback cannot drop it; when no endpoint qualifies OpenRouter errors
-// and the existing failover surfaces that error (fail closed) — the
-// filter is never silently relaxed, and the free route's queue contains
-// only the free route, so a free request can never upgrade to paid.
-export function openRouterDataPolicy(baseURL) {
-  return /openrouter\.ai/i.test(String(baseURL || ''))
-    ? { provider: { data_collection: 'deny', zdr: true } }
-    : {}
 }
 
 // The API endpoint a provider id talks to — used to make failover jump to a DIFFERENT
@@ -1214,12 +1211,6 @@ function enqueueActiveModelRecovery(queue, currentIndex, provId, previousModel, 
 
 function createTextCompletion(llm, params, options, observation) {
   options?.signal?.throwIfAborted()
-  // PRIV-FREE: pin the OpenRouter data policy on every attempt (BYOK and
-  // managed alike — this is the single dispatch both modes share).
-  if (!params.provider && (openRouterDataPolicy(llm?.baseURL).provider
-    || baseOf(observation?.provider || '') === 'openrouter')) {
-    params = { ...params, provider: { data_collection: 'deny', zdr: true } }
-  }
   const policy = currentRequestTrace()?.managedText
   if (policy) {
     if (policy.remaining <= 0) {
@@ -1298,7 +1289,7 @@ export async function completeJSON({ messages, maxTokens = 1600, provider, prima
       for (let attempt = 0; ; attempt++) {
         try {
           signal?.throwIfAborted()
-          const params = { model, ...completionBudget(prov, maxTokens, thinkingTokenFloor), messages: msgs }
+          const params = withGatewayPrivacy(provId, { model, ...completionBudget(prov, maxTokens, thinkingTokenFloor), messages: msgs })
           if (useExtras && jsonMode) params.response_format = { type: 'json_object' }
           if (useExtras && claudeThinking) params.thinking = claudeThinking
           if (stagePolicy?.jsonStageLimit && stageStartRemaining - stagePolicy.remaining >= stagePolicy.jsonStageLimit) {
@@ -1500,7 +1491,6 @@ export async function visionComplete({
     const llm = clientFor(prov)
     const params = {
       model: prov.model, ...completionBudget(prov, maxTokens),
-      ...openRouterDataPolicy(prov.baseURL),
       messages: [{ role: 'user', content: [
         { type: 'image_url', image_url: { url: dataUrl, detail } },
         { type: 'text', text: prompt },
@@ -1609,7 +1599,6 @@ export async function completeTextQuick({ prompt, maxTokens = 1200, signal, requ
       const llm = clientFor(prov)
       const resp = await llm.chat.completions.create({
         model: prov.model, ...completionBudget(prov, maxTokens),
-        ...openRouterDataPolicy(prov.baseURL),
         messages: [{ role: 'user', content: prompt }],
       }, { ...(signal ? { signal } : {}), timeout: 15000, maxRetries: 0 })
       signal?.throwIfAborted()
@@ -1759,8 +1748,7 @@ export async function streamText({ messages, maxTokens = 700, provider, primaryO
     })
     try { onProviderEvent?.({ type: 'started', attemptId, attemptIndex, provider: provId, model }) } catch {}
     try {
-      const params = { model, ...completionBudget(prov, maxTokens, thinkingTokenFloor), messages, stream: true }
-      Object.assign(params, openRouterDataPolicy(prov.baseURL)) // PRIV-FREE: deny data-retaining endpoints on every attempt
+      const params = withGatewayPrivacy(provId, { model, ...completionBudget(prov, maxTokens, thinkingTokenFloor), messages, stream: true })
       const claudeThinking = claudeThinkingFor(prov)
       if (claudeThinking) params.thinking = claudeThinking
       if (supportsStreamUsage(prov)) params.stream_options = { include_usage: true }
@@ -1999,7 +1987,7 @@ export async function embed(input, { signal } = {}) {
     const provider = /googleapis/i.test(prov.baseURL) ? 'gemini' : 'openai'
     providerDiagnostic('embedding_started', { attemptId, provider, model: prov.model, inputCount: list.length })
     try {
-      const r = await llm.embeddings.create({ model: prov.model, ...openRouterDataPolicy(prov.baseURL), input: list.map(t => String(t).slice(0, 8000)) }, { signal })
+      const r = await llm.embeddings.create({ model: prov.model, input: list.map(t => String(t).slice(0, 8000)) }, { signal })
       const vectors = r.data.map(d => d.embedding)
       Object.defineProperties(vectors, {
         provider: { value: provider, enumerable: false },

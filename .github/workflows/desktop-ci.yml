@@ -55,6 +55,7 @@ jobs:
       - run: npm run verify:architecture
       - run: npm run verify:duplication
       - run: npm run verify:docs
+      - run: npm run verify:backend-packaging
       - name: Generate dependency SBOM and source-input record
         run: npm run provenance:sbom
         env:

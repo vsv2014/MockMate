@@ -2116,7 +2116,7 @@
       "question": "Aur agar duplicates allowed hon to?",
       "lastClassification": {
         "questionType": "dsa",
-        "classifierVersion": "classify_v5_scenario_behavioral",
+        "classifierVersion": "classify_v5_concept_taxonomy_scenario",
         "parentTopic": "Remove duplicates from a sorted array in Java",
         "parentType": null
       },
@@ -3026,7 +3026,7 @@
       "question": "And how does that handle hot partitions?",
       "lastClassification": {
         "questionType": "system_design",
-        "classifierVersion": "classify_v5_scenario_behavioral",
+        "classifierVersion": "classify_v5_concept_taxonomy_scenario",
         "parentTopic": "Design a dispatch service",
         "parentType": null
       },
@@ -3162,7 +3162,7 @@
       "question": "What about the database sharding key?",
       "lastClassification": {
         "questionType": "system_design",
-        "classifierVersion": "classify_v5_scenario_behavioral",
+        "classifierVersion": "classify_v5_concept_taxonomy_scenario",
         "parentTopic": "Design a ride-matching system",
         "parentType": null
       },
@@ -3406,7 +3406,7 @@
       "question": "Now do it in O(1) space.",
       "lastClassification": {
         "questionType": "dsa",
-        "classifierVersion": "classify_v5_scenario_behavioral",
+        "classifierVersion": "classify_v5_concept_taxonomy_scenario",
         "parentTopic": "Find the longest substring without repeating characters",
         "parentType": null
       },
@@ -3429,7 +3429,7 @@
       "question": "Make it iterative.",
       "lastClassification": {
         "questionType": "coding",
-        "classifierVersion": "classify_v5_scenario_behavioral",
+        "classifierVersion": "classify_v5_concept_taxonomy_scenario",
         "parentTopic": "Write a recursive function to compute factorial in C++",
         "parentType": null
       },
@@ -3452,7 +3452,7 @@
       "question": "What about the database?",
       "lastClassification": {
         "questionType": "system_design",
-        "classifierVersion": "classify_v5_scenario_behavioral",
+        "classifierVersion": "classify_v5_concept_taxonomy_scenario",
         "parentTopic": "Design a URL shortener",
         "parentType": null
       },
@@ -3475,7 +3475,7 @@
       "question": "And what did you learn?",
       "lastClassification": {
         "questionType": "behavioral",
-        "classifierVersion": "classify_v5_scenario_behavioral",
+        "classifierVersion": "classify_v5_concept_taxonomy_scenario",
         "parentTopic": "Tell me about a time you disagreed with your manager",
         "parentType": null
       },
@@ -3498,7 +3498,7 @@
       "question": "Forget the code, just explain the trade-offs.",
       "lastClassification": {
         "questionType": "coding",
-        "classifierVersion": "classify_v5_scenario_behavioral",
+        "classifierVersion": "classify_v5_concept_taxonomy_scenario",
         "parentTopic": "Write a function to find the maximum product subarray in Python",
         "parentType": null
       },
@@ -3521,7 +3521,7 @@
       "question": "Switching gears: tell me about yourself.",
       "lastClassification": {
         "questionType": "system_design",
-        "classifierVersion": "classify_v5_scenario_behavioral",
+        "classifierVersion": "classify_v5_concept_taxonomy_scenario",
         "parentTopic": "Design a rate limiter for a public API",
         "parentType": null
       },
@@ -3544,7 +3544,7 @@
       "question": "Why is that O(n^2)?",
       "lastClassification": {
         "questionType": "dsa",
-        "classifierVersion": "classify_v5_scenario_behavioral",
+        "classifierVersion": "classify_v5_concept_taxonomy_scenario",
         "parentTopic": "Write a function to count inversions in an array",
         "parentType": null
       },
@@ -3567,7 +3567,7 @@
       "question": "And which of those metrics matters most?",
       "lastClassification": {
         "questionType": "product_case",
-        "classifierVersion": "classify_v5_scenario_behavioral",
+        "classifierVersion": "classify_v5_concept_taxonomy_scenario",
         "parentTopic": "How would you measure success for a new feature?",
         "parentType": null
       },
@@ -3594,7 +3594,7 @@
       "question": "Can you optimize it?",
       "lastClassification": {
         "questionType": "coding",
-        "classifierVersion": "classify_v5_scenario_behavioral",
+        "classifierVersion": "classify_v5_concept_taxonomy_scenario",
         "parentTopic": "Write a function to merge two sorted lists",
         "parentType": null
       },
@@ -3617,7 +3617,7 @@
       "question": "No, I meant your individual contribution.",
       "lastClassification": {
         "questionType": "behavioral",
-        "classifierVersion": "classify_v5_scenario_behavioral",
+        "classifierVersion": "classify_v5_concept_taxonomy_scenario",
         "parentTopic": "Tell me about a time you led a project",
         "parentType": null
       },
@@ -3659,7 +3659,7 @@
       "question": "Tell me more about that.",
       "lastClassification": {
         "questionType": "coding",
-        "classifierVersion": "classify_v5_scenario_behavioral",
+        "classifierVersion": "classify_v5_concept_taxonomy_scenario",
         "parentTopic": "Write a function to debounce a callback",
         "parentType": null
       },
@@ -3682,7 +3682,7 @@
       "question": "What about the other one?",
       "lastClassification": {
         "questionType": "dsa",
-        "classifierVersion": "classify_v5_scenario_behavioral",
+        "classifierVersion": "classify_v5_concept_taxonomy_scenario",
         "parentTopic": "Reverse a linked list in Python",
         "parentType": null
       },
@@ -3705,7 +3705,7 @@
       "question": "And then?",
       "lastClassification": {
         "questionType": "system_design",
-        "classifierVersion": "classify_v5_scenario_behavioral",
+        "classifierVersion": "classify_v5_concept_taxonomy_scenario",
         "parentTopic": "Design a chat system",
         "parentType": null
       },
@@ -3728,7 +3728,7 @@
       "question": "Can you do that?",
       "lastClassification": {
         "questionType": "coding",
-        "classifierVersion": "classify_v5_scenario_behavioral",
+        "classifierVersion": "classify_v5_concept_taxonomy_scenario",
         "parentTopic": "Write a Python function to debounce a callback",
         "parentType": null
       },
@@ -3770,7 +3770,7 @@
       "question": "How does that work?",
       "lastClassification": {
         "questionType": "technical",
-        "classifierVersion": "classify_v5_scenario_behavioral",
+        "classifierVersion": "classify_v5_concept_taxonomy_scenario",
         "parentTopic": "What is CAP theorem?",
         "parentType": null
       },

@@ -13,8 +13,9 @@ export const PRICING = [
   // Current Claude generation at Anthropic list price (Haiku 5.5: prompts up to 100k tokens).
   [/claude-sonnet-5-[56]/i, 2, 10], [/claude-haiku-5-5/i, 0.1, 0.5],
   [/claude-sonnet-5/i, 3, 15], [/claude-haiku-4-5|haiku/i, 1, 5],
-  // Gemini Flash list price from 2027-01-01: gemini-3.8-flash $1.5/$7.5
-  // per 1M tokens (intro $0.75/$3.75 ended 2026-12-31; 3.6 shares the row).
+  // Gemini 3.6 Flash and 3.8 Flash: the $0.75/$3.75 introductory rate ended
+  // 2026-12-31; both list $1.50/$7.50 from 2027-01-01 (thinking tokens bill as
+  // output). Keeping one row is still correct because they share both rates.
   // Verified 2027-01-01: https://ai.google.dev/gemini-api/docs/pricing
   [/gemini-3\.(?:6|8)-flash/i, 1.5, 7.5],
   [/gemini-3\.5-flash-lite/i, 0.3, 2.5],

@@ -18,6 +18,7 @@ import composioRoutes from './src/routes/connectors.composio.js'
 import { assertHostedConfig, envFlag, isPublicBind, parseCorsOrigins } from './src/hostedConfig.js'
 import { publicCapabilityStatus, reasoningPolicy } from './src/arch.js'
 import { makeManagedSttGateway } from './src/managedSttGateway.js'
+import { createHealthRouter } from './src/health.js'
 import { registerSproutsJobsRoutes } from './src/routes/sproutsJobs.js'
 import { initPartnerStore, partnerStore, closePartnerStore } from './src/partnerStore.js'
 import { createPartnerServices, parseOriginAllowlist } from './src/partners/wiring.js'
@@ -125,12 +126,19 @@ app.use('/documents/upload', uploadLimiter)
 
 let processReady = false
 const healthy = () => processReady && storeReady()
-app.get('/health', (req, res) => res.status(healthy() ? 200 : 503).json({
-  ok: healthy(), service: 'mockmate-backend',
-  // Expose an identity for the Electron-owned loopback probe, not on hosted deployments.
-  ...(!hostedConfig?.hosted && !PUBLIC_BIND ? { pid: process.pid } : {}),
+// Liveness is deliberately independent of the datastore. A container whose Mongo
+// connection is slow or briefly unavailable must NOT be restarted by the
+// orchestrator: the process is alive and can serve requests it can serve.
+// /health and /ready remain the combined readiness signals.
+app.use(createHealthRouter({
+  isReady: healthy,
+  isProcessReady: () => processReady,
+  storeMode,
+  // The pid is exposed only for the Electron-owned loopback probe. A hosted or
+  // public deployment must not disclose the process id.
+  isHosted: () => Boolean(hostedConfig?.hosted || PUBLIC_BIND),
+  pid: () => process.pid,
 }))
-app.get('/ready', (req, res) => res.status(healthy() ? 200 : 503).json({ ok: healthy(), store: storeMode() || 'starting', hosted: Boolean(hostedConfig?.hosted) }))
 app.get('/arch/capabilities', requireAuth, (req, res) => res.json(publicCapabilityStatus({ hosted: Boolean(hostedConfig?.hosted) })))
 app.use('/auth', authRoutes)
 app.use('/me', meRoutes)

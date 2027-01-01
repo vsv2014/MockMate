@@ -1,12 +1,21 @@
 export type SessionMode = 'live' | 'solo' | 'mock' | 'coding'
 export type SessionSource = 'desktop' | 'mobile' | 'web'
 export type ResponseStyle = 'concise' | 'balanced' | 'detailed'
+export type FollowUpDepth = 'light' | 'normal' | 'deep'
+export type InterviewType =
+  | 'behavioral'
+  | 'technical'
+  | 'coding'
+  | 'system-design'
+  | 'mixed'
 
 export const SESSION_MODES: readonly SessionMode[]
 export const SESSION_SOURCES: readonly SessionSource[]
 export const RESPONSE_STYLES: readonly ResponseStyle[]
 export const TRANSCRIPT_ROLES: readonly ('interviewer' | 'candidate' | 'assistant')[]
 export const TRANSCRIPT_KINDS: readonly ('question' | 'followup' | 'answer')[]
+export const FOLLOW_UP_DEPTHS: readonly FollowUpDepth[]
+export const INTERVIEW_TYPES: readonly InterviewType[]
 export const PLAYBOOK_LIMIT: number
 export const SESSION_LIMITS: Readonly<Record<string, number>>
 
@@ -18,6 +27,14 @@ export type SessionDraft = {
   customInstructions: string
   responseStyle: ResponseStyle
   selectedDocumentIds: string[]
+  interviewType: InterviewType | ''
+  voiceStyle: string
+  followupDepth: FollowUpDepth
+  relentless: boolean
+  difficulty: string
+  yearsExp: string
+  resume: string
+  jobDescription: string
 }
 
 export type SessionPayload = Omit<SessionDraft, 'mode'> & {
