@@ -5,6 +5,7 @@ import { store, currentPeriod } from '../store.js'
 import { REHEARSAL_JSON_ATTEMPTS_PER_STAGE } from '../../../shared/rehearsal/attemptBudget.js'
 import { effectivePlan, limitFor, measureInputChars, estimateLlmUnits, rehearsalOperation, canonicalLlmPath } from '../plans.js'
 import { dispatchMeteredUsage, reserveMeteredUsage, settleMeteredUsage } from '../usageLeaseExecutor.js'
+import { CREDIT_PERIOD, legacyReleaseForReservation, reserveCreditFallback } from '../creditMeter.js'
 
 // Re-exported for existing consumers/tests; the definitions live in plans.js
 // (single source of truth — blast-radius review fix).
@@ -78,23 +79,33 @@ export async function reserveSttLease(req, res, next) {
     const plan = effectivePlan(user)
     const period = currentPeriod()
     const limit = limitFor(plan).sttSeconds
-    const reservation = await reserveMeteredUsage(backend, {
+    let reservation = await reserveMeteredUsage(backend, {
       userId: req.userId, period, kind: 'stt', limit,
       units: STT_GRANT_LEASE_SECONDS, ttlMs: REQUEST_LEASE_TTL_MS, now: Date.now(),
     }, input => backend.reserveSttUsage(input.userId, input.period, input.limit, input.units))
+    let creditReservation = null
+    if (!reservation) {
+      creditReservation = await reserveCreditFallback(backend, {
+        userId: req.userId, kind: 'stt', units: STT_GRANT_LEASE_SECONDS,
+        ttlMs: REQUEST_LEASE_TTL_MS, now: Date.now(),
+      })
+      reservation = creditReservation
+    }
     if (!reservation || (reservation.durable && reservation.state !== 'reserved')) {
       return res.status(402).json({
-        error: 'You’ve used this month’s voice-transcription allowance. It resets next billing period, or upgrade for more.',
+        error: 'You’ve used this month’s voice-transcription allowance and available credits. It resets next billing period, or upgrade for more.',
         code: 'stt_quota_exhausted',
         period,
       })
     }
     req._sttLeaseSeconds = STT_GRANT_LEASE_SECONDS
     req._sttLeaseReservation = reservation
+    req._sttCredit = Boolean(creditReservation)
     // Pin the usage period: a grant minted before midnight on month-end must
     // release its own reservation, not next month's allowance.
-    req._sttLeasePeriod = period
-    await dispatchRequestLease(req, reservation, refund => backend.releaseSttUsage(req.userId, period, refund))
+    req._sttLeasePeriod = creditReservation ? CREDIT_PERIOD : period
+    await dispatchRequestLease(req, reservation, legacyReleaseForReservation(backend, reservation,
+      refund => backend.releaseSttUsage(req.userId, req._sttLeasePeriod, refund)))
     next()
   } catch (e) {
     console.error('[meter] reserveSttLease failed (blocking):', e.message)
@@ -109,7 +120,7 @@ export async function settleSttLease(req, refundUnits, reason = 'stt_grant_close
   const backend = store()
   return settleMeteredUsage(backend, reservation, {
     refundUnits, reason,
-    legacyRelease: refund => backend.releaseSttUsage(req.userId, req._sttLeasePeriod || currentPeriod(), refund),
+    legacyRelease: legacyReleaseForReservation(backend, reservation, refund => backend.releaseSttUsage(req.userId, req._sttLeasePeriod || currentPeriod(), refund)),
   })
 }
 
@@ -131,22 +142,31 @@ export async function checkCap(req, res, next) {
     }
     const units = estimateLlmUnits(req.body, req.path)
     const period = currentPeriod()
-    const reservation = await reserveMeteredUsage(backend, {
+    let reservation = await reserveMeteredUsage(backend, {
       userId: req.userId, period, kind: 'llm', limit: limit.llmCalls,
       units, ttlMs: REQUEST_LEASE_TTL_MS, now: Date.now(),
     }, input => legacyLlmReserve(backend, input))
+    let creditReservation = null
+    if (!reservation) {
+      creditReservation = await reserveCreditFallback(backend, {
+        userId: req.userId, kind: 'llm', units, ttlMs: REQUEST_LEASE_TTL_MS, now: Date.now(),
+      })
+      reservation = creditReservation
+    }
     if (!reservation || (reservation.durable && reservation.state !== 'reserved')) {
       return res.status(402).json({
-        error: "You've reached your monthly MockMate AI limit. Upgrade to Pro for more usage, or add your own API key in Settings.",
+        error: "You've reached your monthly MockMate AI limit and available credits. Upgrade, add credits, or use your own API key in Settings.",
         code: 'limit_reached',
       })
     }
-    req._plan = plan
+    req._plan = creditReservation ? 'credit' : plan
+    req._credit = Boolean(creditReservation)
     req._llmReserved = true
     req._llmUnits = units
-    req._llmPeriod = period
+    req._llmPeriod = creditReservation ? CREDIT_PERIOD : period
     req._llmLeaseReservation = reservation
-    await dispatchRequestLease(req, reservation, refund => legacyLlmRelease(backend, reservation, refund))
+    await dispatchRequestLease(req, reservation, legacyReleaseForReservation(backend, reservation,
+      refund => legacyLlmRelease(backend, reservation, refund)))
     // Some route adapters can return before their normal metering hook. The
     // response hooks are a final refund safety net; normal hooks settle first.
     const releaseOnResponse = () => {
@@ -164,13 +184,18 @@ export async function checkCap(req, res, next) {
   }
 }
 
+function llmSettlementRelease(req, reservation) {
+  const backend = store()
+  return legacyReleaseForReservation(backend, reservation, refund => legacyLlmRelease(backend, reservation, refund))
+}
+
 export async function recordLlm(req) {
   if (req._rehearsalLlmSettled || req._llmSettled) return
   if (req._llmReserved) {
     req._llmReserved = false
     req._llmSettled = true
     const reservation = req._llmLeaseReservation
-    const rehearsal = rehearsalOperation(req.body, req.path)
+    const rehearsal = !req._credit && rehearsalOperation(req.body, req.path)
     if (rehearsal) {
       // Mark before awaiting the refund; concurrent or repeated settlement must
       // never fall through to the unreserved/local addUsage path.
@@ -180,14 +205,14 @@ export async function recordLlm(req) {
         ? Math.max(0, Math.min(req._llmUnits, policy.remaining)) : 0
       try {
         await settleRequestLease(req, reservation, unused, 'llm_consumed',
-          refund => legacyLlmRelease(store(), reservation, refund))
+          llmSettlementRelease(req, reservation))
       } catch (e) { console.error('[meter] rehearsal settlement failed:', e.message) }
     } else {
       // The counter was already incremented at reservation. A durable lease
       // still needs a zero-refund settlement; legacy accounting is complete.
       try {
         await settleRequestLease(req, reservation, 0, 'llm_consumed',
-          refund => legacyLlmRelease(store(), reservation, refund))
+          llmSettlementRelease(req, reservation))
       } catch (e) { console.error('[meter] LLM settlement failed:', e.message) }
     }
     return
@@ -204,12 +229,12 @@ export async function releaseLlm(req) {
   if (req._rehearsalLlmSettled || req._llmSettled || !req._llmReserved) return
   req._llmReserved = false
   req._llmSettled = true
-  if (rehearsalOperation(req.body, req.path)) req._rehearsalLlmSettled = true
+  if (!req._credit && rehearsalOperation(req.body, req.path)) req._rehearsalLlmSettled = true
   const reservation = req._llmLeaseReservation
   const units = Math.max(1, Number(req._llmUnits) || 1)
   try {
     await settleRequestLease(req, reservation, units, 'llm_released',
-      refund => legacyLlmRelease(store(), reservation, refund))
+      llmSettlementRelease(req, reservation))
   } catch (e) { console.error('[meter] releaseLlm failed:', e.message) }
 }
 
@@ -233,7 +258,7 @@ export function describeManagedTextRouting() {
 
 export function enforceManagedModelPolicy(req, _res, next) {
   if (!process.env.MONGO_URI) return next()
-  const allowedStrategy = req._plan === 'max' ? 'quality' : req._plan === 'pro' ? 'balanced' : 'fast'
+  const allowedStrategy = req._credit ? 'balanced' : req._plan === 'max' ? 'quality' : req._plan === 'pro' ? 'balanced' : 'fast'
   req.body = {
     ...(req.body || {}),
     provider: '',

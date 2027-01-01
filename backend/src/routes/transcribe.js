@@ -6,6 +6,7 @@ import { store, currentPeriod } from '../store.js'
 import { executeTranscription } from '../arch.js'
 import { SPEECH_MODELS } from '../../../shared/modelRegistry.js'
 import { dispatchMeteredUsage, reserveMeteredUsage, settleMeteredUsage } from '../usageLeaseExecutor.js'
+import { CREDIT_PERIOD, legacyReleaseForReservation, reserveCreditFallback } from '../creditMeter.js'
 
 const router = Router()
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024, files: 1 } })
@@ -114,13 +115,21 @@ const UPLOAD_LEASE_TTL_MS = 60_000
 const UPLOAD_DISPATCH_TTL_MS = 120_000
 const UPLOAD_HEARTBEAT_MS = 30_000
 
-async function reserveUploadReservation(backend, req, period, limit, seconds, providerAttempted = false) {
-  const reservation = await reserveMeteredUsage(backend, {
+async function reserveUploadReservation(backend, req, period, limit, seconds, providerAttempted = false, creditOnly = false) {
+  let reservation = creditOnly ? null : await reserveMeteredUsage(backend, {
     userId: req.userId, period, kind: 'stt', limit, units: seconds,
     ttlMs: UPLOAD_LEASE_TTL_MS, now: Date.now(), providerAttempted,
   }, input => backend.reserveSttUsage(input.userId, input.period, input.limit, input.units))
+  let credit = false
+  if (!reservation) {
+    reservation = await reserveCreditFallback(backend, {
+      userId: req.userId, kind: 'stt', units: seconds, ttlMs: UPLOAD_LEASE_TTL_MS,
+      now: Date.now(), providerAttempted,
+    })
+    credit = Boolean(reservation)
+  }
   if (!reservation || (reservation.durable && reservation.state !== 'reserved')) return null
-  return { userId: req.userId, seconds, period, reservation, topUps: [] }
+  return { userId: req.userId, seconds, period: credit ? CREDIT_PERIOD : period, reservation, credit, topUps: [] }
 }
 
 async function settleLease(lease, refundUnits, reason = 'upload_closed') {
@@ -128,7 +137,8 @@ async function settleLease(lease, refundUnits, reason = 'upload_closed') {
   const backend = store()
   return settleMeteredUsage(backend, lease.reservation, {
     refundUnits, reason,
-    legacyRelease: refund => backend.releaseSttUsage(lease.userId, lease.period, refund),
+    legacyRelease: legacyReleaseForReservation(backend, lease.reservation,
+      refund => backend.releaseSttUsage(lease.userId, lease.period, refund)),
   })
 }
 
@@ -266,7 +276,7 @@ router.post('/', requireAuth, upload.single('audio'), async (req, res) => {
         const extra = actual - lease.seconds
         const user = await store().findUserById(req.userId)
         const limit = user ? limitFor(effectivePlan(user)).sttSeconds : 0
-        const topUp = user && await reserveUploadReservation(store(), req, lease.period, limit, extra, true)
+        const topUp = user && await reserveUploadReservation(store(), req, lease.period, limit, extra, true, lease.credit)
         if (topUp) lease.topUps.push(topUp)
         if (!topUp) {
           // Keep the original reservation charged; never exceed the cap or

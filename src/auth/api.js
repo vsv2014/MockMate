@@ -323,6 +323,8 @@ function openUrl(url) {
   else if (typeof window !== 'undefined') window.open(url, '_blank', 'noopener')
 }
 export async function startCheckout() { const { url } = await request('/billing/checkout', { method: 'POST', auth: true }); if (url) openUrl(url); return url }
+export async function startCreditCheckout(packId, referralCode) { const data = await request('/billing/checkout/credits', { method: 'POST', auth: true, body: { pack: packId, ...(referralCode ? { referralCode } : {}) } }); if (data?.url) openUrl(data.url); return data }
+export async function getReferralDashboard() { const data = await request('/commercial/referrals', { auth: true }); return data?.referral || null }
 export async function openBillingPortal() { const { url } = await request('/billing/portal', { method: 'POST', auth: true }); if (url) openUrl(url); return url }
 export function startGoogleAuth() { openUrl(`${API_BASE}/auth/google`) }
 export async function consumeOAuthRedirectToken() {

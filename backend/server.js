@@ -14,6 +14,8 @@ import { requireAuth } from './src/middleware/auth.js'
 import { checkCap, reserveSttLease, settleSttLease, recordLlm, releaseLlm, enforceManagedModelPolicy, describeManagedTextRouting } from './src/middleware/meter.js'
 import { registerApiRoutes } from '../api/_lib/apiRoutes.js'
 import billingRoutes, { stripeWebhook } from './src/routes/billing.js'
+import commercialRoutes from './src/routes/commercial.js'
+import razorpayRoutes, { razorpayWebhook } from './src/routes/razorpay.js'
 import composioRoutes from './src/routes/connectors.composio.js'
 import { assertHostedConfig, envFlag, isPublicBind, parseCorsOrigins } from './src/hostedConfig.js'
 import { publicCapabilityStatus, reasoningPolicy } from './src/arch.js'
@@ -108,6 +110,7 @@ app.use((req, res, next) => {
 })
 
 app.post('/billing/webhook', express.raw({ type: 'application/json' }), stripeWebhook)
+app.post('/razorpay/webhook', express.raw({ type: 'application/json' }), razorpayWebhook)
 app.use(express.json({ limit: '2mb' }))
 
 const apiLimiter = rateLimit({ windowMs: 60_000, limit: 90, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many AI requests. Please slow down for a moment.' } })
@@ -129,6 +132,8 @@ app.get('/arch/capabilities', requireAuth, (req, res) => res.json(publicCapabili
 app.use('/auth', authRoutes)
 app.use('/me', meRoutes)
 app.use('/billing', billingRoutes)
+app.use('/billing/razorpay', razorpayRoutes)
+app.use('/commercial', commercialRoutes)
 // Composio Google Drive connector: server-side key, JWT-scoped userId. Disabled
 // (503) until COMPOSIO_API_KEY + COMPOSIO_GOOGLEDRIVE_AUTH_CONFIG_ID are set.
 app.use('/connectors/composio', rateLimit({ windowMs: 60_000, limit: 30, standardHeaders: true, legacyHeaders: false,
