@@ -1,11 +1,39 @@
+# Railway deployment for the MockMate hosted backend.
+#
+# Packaging: `backend/Dockerfile` builds the image from the repository root.
+# The context must be the repository root because the service imports
+# `api/_lib/` and `shared/` alongside `backend/`. See backend/Dockerfile for
+# why a backend-only image cannot work.
+#
+# The Nixpacks builder below is kept as a documented fallback. It is NOT what
+# this service builds with — a Dockerfile pins the Node version, the install
+# procedure and the layout, so the image for a given commit is reproducible.
+# Nixpacks infers all three and can drift between builds.
+#
+# Root Directory: repository root
+# Dockerfile Path: backend/Dockerfile
+
 [build]
-builder = "NIXPACKS"
-# Nixpacks already runs the root `npm ci`; repeating it fails with EBUSY on node_modules/.cache.
-buildCommand = "npm --prefix backend ci"
+builder = "DOCKERFILE"
+dockerfilePath = "backend/Dockerfile"
+# Fallback, if the Dockerfile builder is ever unavailable: switch `builder` to
+# "NIXPACKS", delete `dockerfilePath`, and set the following. Do NOT keep the
+# dockerfilePath key -- Railway rejects it under Nixpacks. Nixpacks already runs
+# the root `npm ci`, so repeating it fails with EBUSY on node_modules/.cache;
+# this only installs the backend workspace.
+#
+#   buildCommand = "npm --prefix backend ci"
+#
+# Prefer the Dockerfile: Nixpacks infers the Node version, the install procedure
+# and the tree layout, and this service's multi-tree layout (backend/ + api/ +
+# shared/) is what it infers least reliably.
 
 [deploy]
-startCommand = "npm --prefix backend start"
-healthcheckPath = "/health"
+startCommand = "node backend/server.js"
+# Liveness only. The container healthcheck must not depend on Mongo: a slow or
+# briefly unavailable database must not restart a healthy process. Use /ready
+# as the deployment readiness gate (it reports store readiness separately).
+healthcheckPath = "/livez"
 healthcheckTimeout = 120
 restartPolicyType = "ON_FAILURE"
 restartPolicyMaxRetries = 10

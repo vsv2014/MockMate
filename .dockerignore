@@ -1,0 +1,46 @@
+# Keep the Docker build context small and deterministic. The image only needs
+# the three runtime trees (backend/, api/, shared/) plus the root lockfiles.
+
+# Dependencies are installed inside the image from the lockfiles.
+node_modules
+backend/node_modules
+mobile/node_modules
+
+# Build outputs and packaged artefacts.
+dist
+release
+build
+out
+coverage
+artifacts
+*.tsbuildinfo
+
+# Local state, secrets and environment files must never enter an image.
+.env
+.env.*
+!.env.example
+backend/.env
+backend/.env.*
+!.backend/.env.example
+*.pem
+*.key
+
+# Version control and CI metadata.
+.git
+.github
+.gitignore
+
+# Editor and OS noise.
+.DS_Store
+.idea
+.vscode
+*.swp
+
+# Documentation and tests are not needed at runtime; the repository keeps them
+# but they would bloat the context.
+docs
+evals
+scripts
+*.md
+!README.md
+!LICENSE

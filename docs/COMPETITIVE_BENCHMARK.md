@@ -1,58 +1,168 @@
-# Competitive benchmark evidence
+# Competitive benchmark
 
-Compiled 2026-12-18 from public sources (cited). **No benchmark of MockMate
-against these products has been executed** — running one requires live
-accounts/tests (externally blocked). What follows is market evidence and a
-test plan, not performance claims.
+**Status (2027-01-01):** the deterministic benchmark exists and runs in CI with
+no provider key. **No MockMate-vs-competitor comparison has been executed** —
+that still requires live competitor accounts and is externally blocked. What
+follows separates three different things that were previously conflated:
 
-## Direct/adjacent competitors (evidence)
-
-| Company | What it does | Pricing evidence | Relevance to MockMate |
+| Tier | What it measures | Cost | Runs in CI |
 |---|---|---|---|
-| **Solidroad** (YC-backed) | AI video interview practice + candidate/hiring assessment | No published prices; third-party Vendr data: median contract ~$23,175/yr, low ~$14,715 (labelled third-party, checked Oct 2026) [interviewflowai.com/compare/solidroad](https://interviewflowai.com/compare/solidroad) | Closest in "interview practice" positioning; sells to hiring side too; demo-led enterprise motion |
-| **Hyperbound** (YC-backed) | AI **sales** roleplay + call scoring (not SWE interviews) | Free tier (45 roleplays); paid quote-based; one2026 quote ≈$70/user/mo at 50 seats [outdoo.ai](https://www.outdoo.ai/blog/hyperbound-review-and-pricing), [hyperbound.ai/pricing](https://www.hyperbound.ai/pricing-b) | Adjacent: proves AI roleplay willingness-to-pay; different market (sales vs engineering) |
-| **InterviewFlowAI** | AI role plays / video interviews | $1.99 per scored AI role play, no seats [interviewflowai.com](https://interviewflowai.com/compare/solidroad) | Micro-transaction pricing datapoint for per-rehearsal billing |
-| **Cluely-style real-time assistants** | Real-time meeting/interview assistance marketed around low detectability | n/a | Different risk posture: MockMate explicitly does **not** market undetectability; Live is gated on organizer authorization. Contrast must stay visible in all materials |
-| **General-purpose AI agents** (Claude Code, Codex, ChatGPT + ad-hoc prompts) | Unstructured practice with no rubric, no changed-requirement drill, no evidence-grounded scoring | subscription already paid by user | Baseline we must beat on structure/consistency — our starter skill runs *inside* these agents, so we complement where we can't beat |
-| **Mock interview marketplaces** (interviewing.io, Pramp, peers) | Human mock interviews | free peer / paid pro | Human feedback quality vs cost; we win on availability/cost, lose on human warmth — say so honestly |
-| **System-design learning platforms** (ByteByteGo, DesignGurus-style) | Video courses + written solutions | subscription | Content, not rehearsal; our differentiator is active rehearsal with scoring, not consumption |
+| **Deterministic fixture tier** | Does MockMate's own answer pipeline satisfy the capability contract for each scenario? | zero | yes |
+| **Real-model tier (BYOK)** | Does the *current production model* satisfy the contract? Uses a provider key the developer already pays for. | within the developer's own free tier / quota | no (opt-in) |
+| **Head-to-head tier** | Is MockMate better than a named competitor product? | requires competitor accounts + authorised spend | **no — externally blocked** |
 
-## Where MockMate can materially outperform (hypotheses to test)
+Nothing in tier 1 or 2 is a competitive claim. Only tier 3 is, and it has not
+been run.
 
-1. **Evidence-grounded scoring** — every score cites an exact quote from the
-   answer (enforced by rehearsal engine tests). Most chat-based practice
-   gives unanchored vibes. *Test:* blind A/B of scorecards vs Claude-with-
-   rubric-prompt on same answers; measure inter-rater agreement.
-2. **Changed-requirement drill** — mid-rehearsal requirement change with
-   separate scoring of the revision. Rare in competitors' public feature
-   lists. *Test:* user preference in discovery calls.
-3. **Consistency** — anchored 0–5 rubrics + critical-violation cap, validated
-   by 19 rehearsal tests + 12-fixture benchmark with attempt accounting.
-   *Test:* same answer graded 3× — variance vs baseline agent.
-4. **Authorized real-time assistance with visible ethics boundary** — Live
-   requires organizer-authorization framing; no invisibility claims. Serves
-   users who want compliant assistance (contrast with stealth tools).
-5. **Own-the-stack rehearsal** — desktop (kits, history, recording) +
-   skills (zero-install) + hosted metering: one product line, MIT core.
+---
 
-## Where we currently lose (be honest)
+## 1. The deterministic benchmark (tier 1)
 
-- No signed installers, no macOS/Linux build → trust gap vs polished SaaS.
-- Zero users/reviews/social proof → cold-start vs established brands.
-- Solo founder + no live payments → delivery-capacity risk.
-- Human mock services give warmth and referral networks we lack.
+### What it is
 
-## Benchmark execution plan (blocked on accounts/authorization)
+A bank of **256 independently designed scenarios** across **16 MockMate
+workflows**, scored by a deterministic grader (`evals/benchmark/grade.js`) that
+checks *capabilities*, not prose. No LLM judge, no network, no key.
 
-1. Pick 10 identical answers (from rehearsal fixtures — no real user data).
-2. Score with: (a) MockMate rehearsal engine, (b) unmodified Claude with a
-   generic "grade this" prompt, (c) one competitor product with a paid trial.
-3. Measure: inter-rater agreement, grounding (quote validity %), latency,
-   cost per score (explicit pricing JSON — never assume free).
-4. Record results here with dates and exact commands. Do not publish results
-   without reproduction artifacts.
+```
+evals/benchmark/
+  scenarioSchema.js    schema, workflow axes, capability vocabulary
+  devScenarios.js      153 development fixtures  (tuned against)
+  heldOutScenarios.js  103 held-out scenarios     (never tuned against)
+  grade.js             deterministic capability grader
+  run.mjs              runner (dry-run default; live requires two gates)
+  benchmarkSplit.test.js  anti-overfitting + coverage + grader tests
+  runner.test.js         spend-gate tests
+```
 
-## Sources
+### Anti-overfitting design
 
-- YC dates/deal: ycombinator.com/apply + ycombinator.com/blog/2027-app-and-demoday-dates (Dec 2026)
-- Pricing snapshots: linked above, checked 2026-12-18; prices change — re-verify quarterly.
+The failure mode for a self-authored benchmark is that you tune the system
+until it scores well on the questions you wrote. Five properties prevent that
+here, and each one is enforced by a test that fails the build:
+
+1. **Separate files, disjoint ids.** Dev and held-out live in different modules;
+   the split test fails if any id appears in both.
+2. **Different domains.** The dev set uses e-commerce, developer tools, payments
+   and B2B analytics. The held-out set uses healthcare, aviation, industrial
+   IoT, energy, legal, education, logistics, insurance and non-profit contexts.
+3. **Different roles.** The held-out set introduces roles the dev set never
+   uses (clinical systems engineer, aviation software engineer, grid operations
+   analyst, municipal finance officer, …). The split test requires ≥10 such roles.
+4. **Different failure modes.** The held-out set is weighted toward the failure
+   modes that separate a grounded system from a fluent one: ungroundable claims,
+   regulatory constraints, under-specified refinements, contradictory instructions,
+   requirement removal, and language switching.
+5. **Machine-checkable expectations only.** Every scenario declares capabilities
+   from a closed vocabulary (`scenarioSchema.js`). Prose rubrics are rejected by
+   the schema, so a scenario cannot be graded by vibes.
+
+### Capabilities measured
+
+`executable_code`, `complexity_stated`, `requirements_addressed`,
+`tradeoffs_named`, `resume_grounded`, `no_fabricated_metrics`,
+`context_retained`, `requirement_change_handled`, `ambiguity_resolved`,
+`multilingual_ok`, `hallucination_absent`, `concise`, `diagram_renderable`,
+`no_preamble`.
+
+### What tier 1 does **not** prove
+
+It cannot prove algorithmic correctness, factual accuracy of novel claims, or
+answer quality. `shared/answerQuality.js` is a structural check, and the grader
+is a structural check. Both are necessary and neither is sufficient. Claims
+about "correctness" in this repository must name which tier produced them.
+
+### Running it
+
+```sh
+npm run eval:benchmark                 # dry run: plan, no provider calls
+npx vitest run evals/benchmark/        # the enforced contract (CI)
+```
+
+---
+
+## 2. The real-model tier (tier 2, BYOK)
+
+Same scenarios, same grader, but answers come from a real model through a
+provider key **the developer already has and already pays for**. The runner
+refuses to send anything unless both gates are set, and it enforces a hard
+request cap:
+
+```sh
+MOCKMATE_RUN_BENCHMARK_LIVE=1 \
+MOCKMATE_BENCHMARK_MAX_REQUESTS=10 \
+node evals/benchmark/run.mjs --live --provider groq --set held-out
+```
+
+Free-tier providers worth trying first:
+
+| Provider | Note |
+|---|---|
+| Groq | Free developer tier, generous per-minute limit. |
+| Google AI Studio (Gemini) | Free tier; key from aistudio.google.com. |
+| OpenRouter | Free models with `:free` model suffixes. |
+| Cerebras | Free developer tier for open models. |
+
+The gates are tested, not merely documented: `evals/benchmark/runner.test.js`
+asserts that a live run without `MOCKMATE_RUN_BENCHMARK_LIVE=1`, without
+`MOCKMATE_BENCHMARK_MAX_REQUESTS`, or without `--provider` exits non-zero and
+sends nothing.
+
+**Not run in this repository yet.** A live run needs a provider key that this
+environment does not have. That is an external blocker, listed below.
+
+---
+
+## 3. The head-to-head tier (tier 3) — externally blocked
+
+This is the only tier that would support a competitive claim, and it has
+**not** been executed.
+
+### Competitor set and the evidence behind it
+
+Every price below is a **snapshot with a date and a source**. Prices change;
+re-verify quarterly and update the date when you do.
+
+| Product | What it does | Pricing evidence | Source & date |
+|---|---|---|---|
+| **Solidroad** (YC) | AI video interview practice; sells to hiring side | No published list price. Third-party Vendr data reported a median annual contract ~$23,175 (low ~$14,715). **Treat as third-party, not vendor-stated.** | interviewflowai.com/compare/solidroad — snapshot 2026-12-18 |
+| **Hyperbound** (YC) | AI **sales** roleplay and call scoring — not SWE interviews | Free tier (45 roleplays); paid is quote-based. One third-party review quoted ≈$70/user/month at 50 seats. | hyperbound.ai/pricing; outdoo.ai review — snapshot 2026-12-18 |
+| **InterviewFlowAI** | AI role plays / video interviews | $1.99 per scored AI role play, no seats | interviewflowai.com — snapshot 2026-12-18 |
+| **Cluely-style real-time assistants** | Real-time meeting/interview assistance marketed around low detectability | n/a | Different risk posture — MockMate does **not** market undetectability, and Live is gated on organiser authorisation. This contrast must stay visible in every public material. |
+| **General-purpose AI agents** (Claude Code, Codex, ChatGPT + ad-hoc prompts) | Unstructured practice, no rubric, no changed-requirement drill, no evidence-grounded scoring | Subscription the user already pays for | Baseline to beat on *structure*, not on capability. MockMate's starter skill runs **inside** these agents, so we complement where we cannot beat. |
+| **Mock interview marketplaces** (interviewing.io, Pramp, peers) | Human mock interviews | Free peer / paid pro | Human warmth and referrals we lack; we win on availability and cost. Say so honestly. |
+| **System-design learning platforms** (ByteByteGo, DesignGurus-style) | Video courses + written solutions | Subscription | Content, not rehearsal. Our differentiator is active rehearsal with scoring, not consumption. |
+
+### Known weaknesses (state these before a competitor does)
+
+- No signed installers, no macOS/Linux build → trust gap versus polished SaaS.
+- Zero users, reviews or social proof → cold start.
+- Solo founder, no live payments → delivery-capacity risk.
+- Human mock services give warmth and referrals we do not have.
+- We have not run a head-to-head benchmark, so we have no measured quality
+  delta against any named competitor.
+
+### Plan (blocked)
+
+1. Take 10 identical answers from the deterministic fixtures (no user data).
+2. Score with (a) the MockMate pipeline, (b) an unmodified general agent with a
+   generic "grade this" prompt, (c) one competitor product on a paid trial.
+3. Measure inter-rater agreement, grounding (quote validity %), latency, and
+   cost per score using an explicit pricing file — never assume "free".
+4. Record results here with dates, exact commands and the raw artefacts.
+
+---
+
+## 4. Sources
+
+- YC dates/deal: ycombinator.com/apply, ycombinator.com/blog — Dec 2026.
+- Pricing snapshots: as cited per row, checked 2026-12-18. Re-verify quarterly.
+- GitHub stars/forks: 0 as of 2026-12-18 — recheck before quoting.
+
+## 5. External blockers
+
+| Blocker | What it stops | What unblocks it |
+|---|---|---|
+| Competitor accounts (Solidroad / Hyperbound / InterviewFlowAI trials) | Tier 3 head-to-head | Founder obtains trial accounts; no spend beyond free tiers without explicit approval. |
+| A provider key for tier 2 | Real-model scorecard | Any free-tier key from the table above, or the founder's own BYOK key. Tier 1 needs none. |
+| A human reviewer | Calibrating the deterministic grader against human judgement | Founder scores ~30 sampled tier-1 answers; disagreement list becomes the grader's next fix. |

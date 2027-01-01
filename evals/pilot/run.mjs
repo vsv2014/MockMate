@@ -344,14 +344,25 @@ function economics(det) {
   }
 }
 
-function armManifest(det) {
+async function armManifest(det) {
   const privacy = []
   const coreSource = readFileSync(resolve(HERE, '..', '..', 'api', '_lib', 'core.js'), 'utf8')
+  // Assert the wiring, not the presence of a word. A string search for
+  // "data_collection" passes on a comment and fails on a correct refactor, so
+  // this checks the two things that actually matter: the policy module returns
+  // a deny/zdr body fragment, and core.js applies it to gateway families while
+  // leaving direct providers alone.
+  const privacyPolicy = await import('../../shared/policy/providerPrivacy.js')
+  const policyFragment = privacyPolicy.applyGatewayProviderPreferences({})
+  const privacyPolicyWired = Boolean(policyFragment.provider?.data_collection === 'deny')
+    && policyFragment.provider?.zdr === true
+  const coreAppliesPolicy = /withGatewayPrivacy\(/.test(coreSource)
+    && /applyGatewayProviderPreferences/.test(coreSource)
   privacy.push({
     id: 'openrouter-free-route-data-policy',
     check: 'OpenRouter free route pins a data-collection policy in the request body',
-    passed: /data_collection|zdr/.test(coreSource),
-    evidence: 'api/_lib/core.js resolveProvider/getFallbackProviders for OPENROUTER_FREE_ROUTE; OpenRouter defaults data_collection to "allow"',
+    passed: privacyPolicyWired && coreAppliesPolicy,
+    evidence: `shared/policy/providerPrivacy.js returns ${JSON.stringify(policyFragment.provider ?? null)}; api/_lib/core.js applies it via withGatewayPrivacy() to gateway families only`,
     source: 'https://openrouter.ai/docs/guides/routing/provider-selection',
     severity: 'P1',
     detail: 'MockMate sends resume, JD, transcript and screen text on this route (src/Solo.jsx freeModels, api/_lib/core.js). Without provider.data_collection="deny" (or zdr:true) a free endpoint that stores data and may train on it is eligible.',
@@ -368,8 +379,16 @@ function armManifest(det) {
   privacy.push({
     id: 'gemini-price-step',
     check: 'session cost gauge reflects post-2027-01-01 Gemini Flash pricing',
-    passed: /gemini-3\.(?:6|8)-flash[^0-9]*\b1\.5\b/.test(readFileSync(resolve(HERE, '..', '..', 'src', 'cost.js'), 'utf8')),
-    evidence: 'src/cost.js PRICING rows',
+    // Evaluate the gauge instead of grepping the file: the PRICING table is a
+    // list of regex literals, so a text search for "1.5" matches a comment and
+    // misses a correct edit. What matters is what the function charges.
+    passed: await (async () => {
+      const { estimateCost } = await import('../../src/cost.js')
+      return estimateCost('gemini-3.8-flash', 1e6, 0) === 1.5
+        && estimateCost('gemini-3.8-flash', 0, 1e6) === 7.5
+        && estimateCost('gemini-3.6-flash', 1e6, 1e6) === 9
+    })(),
+    evidence: 'src/cost.js estimateCost("gemini-3.8-flash", 1e6, 0) === 1.5 and (0, 1e6) === 7.5',
     source: 'https://ai.google.dev/gemini-api/docs/pricing',
     severity: 'P2',
     detail: 'Gemini 3.6/3.8 Flash moved from $0.75/$3.75 to $1.50/$7.50 per million tokens on 2027-01-01. The gauge still holds the intro row, so Managed/BYOK spend display understates Gemini by 2x from today.',
@@ -423,7 +442,7 @@ const result = {
   deterministic: det,
   summary: summarize(det),
   economics: economics(det),
-  arms: armManifest(det),
+  arms: await armManifest(det),
   liveArmsBlocked: {
     reason: 'No provider credentials are present in this environment and the phase budget is zero. Scoring answers with a judge model would also require an explicit key budget approval.',
     requiredToComplete: [

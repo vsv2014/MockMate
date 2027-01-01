@@ -1,5 +1,28 @@
 # MockMate AI competitiveness assessment — 2027-01-01
 
+> **Status addendum (2027-01-01, PR #217).** This document is a dated research record and is
+> kept as written. Three of its §7 findings have since been implemented and verified, so their
+> "open gap" wording above is now historical rather than current:
+>
+> - **P1-1 (privacy, the only P1 in the report) — FIXED.** `provider: {data_collection:'deny',
+>   zdr:true}` is now merged into every gateway request in `api/_lib/core.js` via
+>   `shared/policy/providerPrivacy.js`, exactly as recommended below. Direct providers are
+>   deliberately exempt (OpenAI rejects unknown top-level params). Asserted at the wire level in
+>   `api/_lib/providerTest.test.js`, not just as a unit.
+> - **P2-3 (Gemini price doubled on 2027-01-01) — FIXED.** `src/cost.js` now charges
+>   $1.50/$7.50, with a dated guard in `src/cost.test.js`.
+> - **P2-4 (Cerebras "free tiers" copy) — FIXED.** `src/ApiKeys.jsx` now states the $5 /
+>   30-day / payment-method trial, and the dangling "Gemini privacy note above" reference was
+>   replaced with an explicit per-provider data-use disclosure.
+>
+> Independently re-verified against primary sources before acting (OpenRouter provider-routing
+> docs, Google's Gemini deprecation and pricing pages, Cerebras rate-limit docs). Finding 20 in
+> §5 and the §7 P1-1/P2-3/P2-4 entries should be read as *"identified here, fixed in #217"*.
+> Two claims worth correcting for future readers: the report's implication that native audio is
+> unavailable is not right — `gemini-3.8-live` is GA and is Google's named replacement for every
+> retired native-audio ID. The reason not to adopt it is grading, not availability; see
+> `docs/NATIVE_VOICE_DECISION.md`. Everything else here stands.
+
 Independent research, comparison and benchmarking of MockMate's AI architecture against the
 public reference implementation at `github.com/mockmate-app/mockmate` and against published
 research. **No production code was changed. Nothing was pushed. No PR was opened.**
