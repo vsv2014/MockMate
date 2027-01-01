@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -56,6 +56,20 @@ describe('durable usage lease accounting', () => {
     expect(disk.usage[0].leases[0].ownerId).toBe('owner-1')
   })
 
+  it('rolls back a failed file write without leaving phantom quota or lease state', async () => {
+    const write = vi.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => {
+      throw new Error('simulated lease write failure')
+    })
+    try {
+      await expect(store().reserveUsageLease(baseLease)).rejects.toThrow('simulated lease write failure')
+    } finally { write.mockRestore() }
+    const usage = await store().getUsage('u1', '2027-01')
+    expect(usage.sttSeconds).toBe(0)
+    expect(usage.leases || []).toHaveLength(0)
+    await expect(store().reserveUsageLease(baseLease)).resolves.toMatchObject({ state: 'reserved' })
+    expect((await store().getUsage('u1', '2027-01')).sttSeconds).toBe(30)
+  })
+
   it('allows only the owning executor to dispatch before the reservation expires', async () => {
     await store().reserveUsageLease(baseLease)
     await expect(store().markUsageLeaseDispatched({
@@ -67,6 +81,39 @@ describe('durable usage lease accounting', () => {
     await expect(store().markUsageLeaseDispatched({
       userId: 'u1', period: '2027-01', leaseId: 'lease-1', ownerId: 'owner-1', now: 1_050,
     })).resolves.toBeNull()
+  })
+
+  it('extends only live dispatched leases and never revives expired or settled leases', async () => {
+    await store().reserveUsageLease(baseLease)
+    const identity = {
+      userId: 'u1', period: '2027-01', leaseId: 'lease-1', ownerId: 'owner-1',
+    }
+    await expect(store().heartbeatUsageLease({
+      ...identity, now: 1_050, ttlMs: 100,
+    })).resolves.toBeNull()
+    await store().markUsageLeaseDispatched({
+      ...identity, now: 1_050, expiresAt: 1_200,
+    })
+    await expect(store().heartbeatUsageLease({
+      ...identity, ownerId: 'owner-2', now: 1_100, ttlMs: 500,
+    })).resolves.toBeNull()
+    await expect(store().heartbeatUsageLease({
+      ...identity, now: 1_100, ttlMs: 500,
+    })).resolves.toMatchObject({ state: 'dispatched', expiresAt: 1_600 })
+    await expect(store().heartbeatUsageLease({
+      ...identity, now: 1_101, ttlMs: 1,
+    })).resolves.toMatchObject({ state: 'dispatched', expiresAt: 1_600 })
+    await expect(store().heartbeatUsageLease({
+      ...identity, now: 1_600, ttlMs: 500,
+    })).resolves.toBeNull()
+
+    await store().reconcileUsageLeases({ now: 1_601 })
+    await expect(store().heartbeatUsageLease({
+      ...identity, now: 1_602, ttlMs: 500,
+    })).resolves.toBeNull()
+    expect((await store().getUsage('u1', '2027-01')).leases[0]).toMatchObject({
+      state: 'settled', refundedUnits: 0, consumedUnits: 30,
+    })
   })
 
   it('refunds an expired undispatched reservation exactly once after restart and concurrent reconciliation', async () => {
@@ -103,10 +150,45 @@ describe('durable usage lease accounting', () => {
     expect((await store().getUsage('u1', '2027-01')).leases[0].state).toBe('closing')
   })
 
+  it('recovers a stale dispatched lease without refunding possible provider spend', async () => {
+    await store().reserveUsageLease(baseLease)
+    await store().markUsageLeaseDispatched({
+      userId: 'u1', period: '2027-01', leaseId: 'lease-1', ownerId: 'owner-1',
+      now: 1_050, expiresAt: 1_100,
+    })
+    const reconciled = await store().reconcileUsageLeases({ now: 1_101 })
+    expect(reconciled).toMatchObject({ requested: 1, settled: 1, errors: 0 })
+    const usage = await store().getUsage('u1', '2027-01')
+    expect(usage.sttSeconds).toBe(30)
+    expect(usage.leases[0]).toMatchObject({
+      state: 'settled', refundedUnits: 0, consumedUnits: 30, reason: 'expired_dispatched',
+    })
+
+    await expect(store().requestUsageLeaseSettlement({
+      userId: 'u1', period: '2027-01', leaseId: 'lease-1', ownerId: 'owner-1',
+      refundUnits: 30, now: 1_102,
+    })).rejects.toMatchObject({ code: 'USAGE_LEASE_CONFLICT' })
+    expect((await store().getUsage('u1', '2027-01')).sttSeconds).toBe(30)
+  })
+
+  it('caps individual lease candidates rather than usage rows', async () => {
+    await store().reserveUsageLease(baseLease)
+    await store().reserveUsageLease({
+      ...baseLease, leaseId: 'lease-2', ownerId: 'owner-2', now: 1_000,
+    })
+    const first = await store().reconcileUsageLeases({ now: 1_101, maxCandidates: 1 })
+    expect(first).toMatchObject({ candidates: 1, settled: 1, errors: 0 })
+    expect((await store().getUsage('u1', '2027-01')).sttSeconds).toBe(30)
+    const second = await store().reconcileUsageLeases({ now: 1_102, maxCandidates: 1 })
+    expect(second).toMatchObject({ candidates: 1, settled: 1, errors: 0 })
+    expect((await store().getUsage('u1', '2027-01')).sttSeconds).toBe(0)
+  })
+
   it('keeps dispatched work charged during reconciliation and settles a requested refund once', async () => {
     await store().reserveUsageLease(baseLease)
     await store().markUsageLeaseDispatched({
       userId: 'u1', period: '2027-01', leaseId: 'lease-1', ownerId: 'owner-1', now: 1_050,
+      expiresAt: 10_000,
     })
     const reconciled = await store().reconcileUsageLeases({ now: 5_000 })
     expect(reconciled.settled).toBe(0)

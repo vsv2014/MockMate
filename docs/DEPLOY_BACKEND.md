@@ -98,8 +98,9 @@ The backend is authoritative for plan enforcement:
   a startup reconciliation pass and a watchdog (`USAGE_LEASE_RECONCILE_MS`,
   default 60000 ms; `0` disables only the periodic pass). Only expired
   undispatched reservations and recorded refund intents are auto-refunded;
-  uncertain dispatched usage remains charged until authoritative evidence.
-- Exact provider-reported usage reconciliation, real-Mongo multi-instance
+  expired dispatched leases are conservatively settled with no refund, because
+  provider usage is uncertain. No automatic dispatched-work refund is made.
+- Exact provider-reported usage reconciliation, hosted real-Mongo multi-instance
   acceptance, settled-lease retention, and migration of uploaded transcription
   and managed LLM paths remain launch gates for managed billing. A bounded live
   connection or a passing unit test does not close those gates.

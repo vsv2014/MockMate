@@ -134,7 +134,9 @@ describeMongo('real Mongo managed STT ticket contract', () => {
         userId: user.id, period, kind: 'stt', limit: 100, units: 30,
         leaseId, ownerId, ttlMs: 60_000, now: Date.now(),
       })
-      await store().markUsageLeaseDispatched({ userId: user.id, period, leaseId, ownerId, now: Date.now() })
+      await store().markUsageLeaseDispatched({
+        userId: user.id, period, leaseId, ownerId, now: Date.now(), expiresAt: Date.now() + 300_000,
+      })
       const reconciled = await store().reconcileUsageLeases({ now: Date.now() + 120_000 })
       expect(reconciled.settled).toBe(0)
       expect((await store().getUsage(user.id, period)).sttSeconds).toBe(30)
@@ -150,6 +152,93 @@ describeMongo('real Mongo managed STT ticket contract', () => {
       expect(row.sttSeconds).toBe(20)
       expect(row.leases.find(item => item.leaseId === leaseId)).toMatchObject({
         state: 'settled', refundedUnits: 10, consumedUnits: 20,
+      })
+    } finally { await store().deleteUser(user.id) }
+  })
+
+  it('recovers stale dispatched Mongo leases without refunding possible spend', async () => {
+    const user = await store().createUser({ email: `lease-stale-${crypto.randomUUID()}@mongo-integration.invalid` })
+    const period = '2027-01'
+    const leaseId = `lease-${crypto.randomUUID()}`
+    const ownerId = `owner-${crypto.randomUUID()}`
+    const now = Date.now()
+    try {
+      await store().reserveUsageLease({
+        userId: user.id, period, kind: 'stt', limit: 100, units: 30,
+        leaseId, ownerId, ttlMs: 100, now: now - 20,
+      })
+      await store().markUsageLeaseDispatched({
+        userId: user.id, period, leaseId, ownerId, now: now - 10, expiresAt: now - 5,
+      })
+      const reconciled = await store().reconcileUsageLeases({ now })
+      expect(reconciled).toMatchObject({ requested: 1, settled: 1, errors: 0 })
+      const row = await mongoose.models.Usage.findOne({ userId: user.id, period }).lean()
+      expect(row.sttSeconds).toBe(30)
+      expect(row.leases.find(item => item.leaseId === leaseId)).toMatchObject({
+        state: 'settled', refundedUnits: 0, consumedUnits: 30, reason: 'expired_dispatched',
+      })
+      await expect(store().requestUsageLeaseSettlement({
+        userId: user.id, period, leaseId, ownerId, refundUnits: 30, now: now + 1,
+      })).rejects.toMatchObject({ code: 'USAGE_LEASE_CONFLICT' })
+    } finally { await store().deleteUser(user.id) }
+  })
+
+  it('bounds Mongo reconciliation by lease candidates within one usage row', async () => {
+    const user = await store().createUser({ email: `lease-cap-${crypto.randomUUID()}@mongo-integration.invalid` })
+    const period = '2027-01'
+    const now = Date.now()
+    const reserve = suffix => store().reserveUsageLease({
+      userId: user.id, period, kind: 'stt', limit: 100, units: 30,
+      leaseId: `lease-${suffix}-${crypto.randomUUID()}`, ownerId: `owner-${suffix}-${crypto.randomUUID()}`,
+      ttlMs: 1, now: now - 10,
+    })
+    try {
+      const firstLease = await reserve('first')
+      const secondLease = await reserve('second')
+      const first = await store().reconcileUsageLeases({ userId: user.id, period, now, maxCandidates: 1 })
+      expect(first).toMatchObject({ candidates: 1, settled: 1, errors: 0 })
+      expect((await store().getUsage(user.id, period)).sttSeconds).toBe(30)
+      const second = await store().reconcileUsageLeases({ userId: user.id, period, now: now + 1, maxCandidates: 1 })
+      expect(second).toMatchObject({ candidates: 1, settled: 1, errors: 0 })
+      const row = await mongoose.models.Usage.findOne({ userId: user.id, period }).lean()
+      expect(row.sttSeconds).toBe(0)
+      expect(row.leases.find(item => item.leaseId === firstLease.leaseId).state).toBe('settled')
+      expect(row.leases.find(item => item.leaseId === secondLease.leaseId).state).toBe('settled')
+    } finally { await store().deleteUser(user.id) }
+  })
+
+  it('extends only an owned live dispatched Mongo lease', async () => {
+    const user = await store().createUser({ email: `lease-heartbeat-${crypto.randomUUID()}@mongo-integration.invalid` })
+    const period = '2027-01'
+    const leaseId = `lease-${crypto.randomUUID()}`
+    const ownerId = `owner-${crypto.randomUUID()}`
+    const identity = { userId: user.id, period, leaseId, ownerId }
+    const now = Date.now()
+    try {
+      await store().reserveUsageLease({
+        ...identity, kind: 'stt', limit: 100, units: 30, ttlMs: 100, now,
+      })
+      await expect(store().heartbeatUsageLease({
+        ...identity, now: now + 10, ttlMs: 500,
+      })).resolves.toBeNull()
+      await store().markUsageLeaseDispatched({
+        ...identity, now: now + 10, expiresAt: now + 100,
+      })
+      await expect(store().heartbeatUsageLease({
+        ...identity, ownerId: 'wrong-owner', now: now + 20, ttlMs: 500,
+      })).resolves.toBeNull()
+      await expect(store().heartbeatUsageLease({
+        ...identity, now: now + 20, ttlMs: 500,
+      })).resolves.toMatchObject({ state: 'dispatched', expiresAt: now + 520 })
+      await expect(store().heartbeatUsageLease({
+        ...identity, now: now + 21, ttlMs: 1,
+      })).resolves.toMatchObject({ state: 'dispatched', expiresAt: now + 520 })
+      await expect(store().heartbeatUsageLease({
+        ...identity, now: now + 520, ttlMs: 500,
+      })).resolves.toBeNull()
+      await store().reconcileUsageLeases({ userId: user.id, period, now: now + 521 })
+      expect((await store().getUsage(user.id, period)).leases[0]).toMatchObject({
+        state: 'settled', refundedUnits: 0, consumedUnits: 30,
       })
     } finally { await store().deleteUser(user.id) }
   })

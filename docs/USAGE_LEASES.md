@@ -1,6 +1,6 @@
 # Durable usage leases
 
-Status: implemented for the managed streaming-STT gateway and covered by file-store/gateway regression tests. Real Mongo multi-instance and provider-invoice acceptance remain external evidence gates.
+Status: implemented for the managed streaming-STT gateway and covered by file-store/gateway regression tests, real-Mongo integration tests, and a local two-process crash/watchdog rehearsal. Hosted multi-instance deployment and provider-invoice acceptance remain external evidence gates.
 
 ## Contract
 
@@ -12,15 +12,17 @@ A reservation has a caller-generated `leaseId` and an unguessable `ownerId` for 
 reserved --owner + unexpired dispatch--> dispatched
 reserved/dispatched --refund intent--> closing --atomic refund--> settled
 reserved(expired) ------------------------> closing ------------------> settled
+dispatched(expired) ---------------------> closing (zero refund) ------> settled
 ```
 
 - `reserveUsageLease` atomically checks the existing plan cap, increments the appropriate counter, and persists the lease. Reusing the same lease ID with the same reservation is idempotent; conflicting reuse is rejected.
-- `markUsageLeaseDispatched` requires the owning executor and an unexpired `reserved` lease. It is written **before** any provider connection. A crash after this write remains charged; a crash before it can be refunded safely.
+- `markUsageLeaseDispatched` requires the owning executor and an unexpired `reserved` lease. It is written **before** any provider connection. The gateway extends the dispatched lease through the permitted stream plus a grace period. A crash after dispatch is therefore settled conservatively as fully consumed after that deadline; a crash before dispatch can be refunded safely.
+- `heartbeatUsageLease` extends only an owned, live `dispatched` lease and never shortens its deadline. It cannot revive a pre-dispatch, expired, closing, or settled lease.
 - `requestUsageLeaseSettlement` durably records the refund amount before `settleUsageLease` applies it. If the process stops between those writes, reconciliation can finish the same refund once.
 - `settleUsageLease` is idempotent. Concurrent callers cannot decrement the counter twice. Zero-refund settlement is also recorded so full consumption does not remain active forever.
-- `reconcileUsageLeases` refunds only expired `reserved` leases and due `closing` leases. It never guesses usage for a `dispatched` lease. Provider-reported usage or another authoritative settlement is required for that case.
+- `reconcileUsageLeases` refunds expired `reserved` leases and due `closing` leases. An expired `dispatched` lease is closed with a zero refund and recorded as fully consumed; it is never automatically refunded because provider usage is uncertain. Any other outcome requires a separate authoritative provider reconciliation process; this automatic path does not perform one.
 
-The backend runs one reconciliation pass at startup and a watchdog every `USAGE_LEASE_RECONCILE_MS` milliseconds (default `60000`; `0` disables only the periodic pass). Reconciliation is bounded to 100 candidate rows per pass. Settlement failures are counted and logged without logging account content or credentials.
+The backend runs one reconciliation pass at startup and a watchdog every `USAGE_LEASE_RECONCILE_MS` milliseconds (default `60000`; `0` disables only the periodic pass). Reconciliation is bounded to 100 individual lease candidates per pass in both backends; multiple leases in one usage document do not reduce the cap. Settlement failures are counted and logged without logging account content or credentials.
 
 ## Migration and compatibility
 
@@ -38,11 +40,15 @@ npm run verify:architecture
 npm run verify:duplication -- --base origin/main
 ```
 
-The regression suite covers persistence, idempotent reservation, ownership-checked dispatch, restart plus concurrent reconciliation, exactly-once refunds, dispatched-work conservation, and provider-spend prevention after lease expiry. `backend/src/store.mongo.integration.test.js` contains the corresponding real-Mongo cases; they skip unless `MOCKMATE_MONGO_INTEGRATION_URI` is supplied.
+The regression suite covers persistence, idempotent reservation, write-failure rollback, ownership-checked dispatch, dispatched-only monotonic heartbeats, restart plus concurrent reconciliation, exactly-once refunds, stale dispatched-lease recovery, per-lease candidate caps, and provider-spend prevention after lease expiry. `backend/src/store.mongo.integration.test.js` contains the corresponding real-Mongo cases; they skip unless `MOCKMATE_MONGO_INTEGRATION_URI` is supplied. The isolated MongoDB 7.0.14 run for this milestone passed all 15 integration tests; this is not a hosted deployment certification.
+
+## Local crash and two-instance rehearsal
+
+On 2027-01-01, a scratch runner outside the repository used temporary MongoDB 7.0.14 and the real backend server. A lease-owner process was killed with `SIGKILL` while holding one expired reserved lease and one expired dispatched lease. Two backend processes then started against the same temporary MongoDB; startup reconciliation settled the reserved lease with a 30-unit refund and the dispatched lease with a zero refund. A third reservation, still live at startup, was subsequently settled by the periodic two-instance watchdog. The final counter was 30, both lease reasons were recorded, and both servers drained cleanly with `SIGTERM`. This verifies local crash recovery and concurrent server reconciliation; it does not verify hosted MongoDB, production index migration, or provider invoices.
 
 ## Remaining acceptance gates
 
-- Run the real-Mongo cases against a multi-instance deployment, including index creation on existing data and concurrent reconcilers.
+- Repeat the real-Mongo cases and crash/two-instance rehearsal against hosted MongoDB, including index creation or migration on existing production data and concurrent reconcilers. The local temporary-MongoDB evidence does not close this gate.
 - Reconcile provider invoices/usage with settled leases; never automatically refund uncertain dispatched work.
 - Define settled-lease retention/pruning and audit retention before high-volume deployment.
 - Migrate uploaded transcription and managed LLM paths to the same lease contract, including top-up and retry ownership.

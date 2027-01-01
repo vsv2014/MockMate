@@ -546,8 +546,14 @@ export function makeManagedSttGateway({
           // Dispatch intent is durable BEFORE any provider connection. A crash
           // after this write remains charged; a crash before it can be refunded
           // safely by the expired-reservation reconciler.
+          const dispatchedAt = now()
           const dispatched = await getStore().markUsageLeaseDispatched({
-            userId, period, leaseId: reservation.leaseId, ownerId: reservation.ownerId, now: now(),
+            userId, period, leaseId: reservation.leaseId, ownerId: reservation.ownerId,
+            now: dispatchedAt,
+            // Keep the lease alive for the entire permitted stream plus a
+            // grace period. A crashed owner is then conservatively settled as
+            // fully consumed; an active owner can close and refund normally.
+            expiresAt: dispatchedAt + reservedSeconds * 1000 + leaseTtlMs,
           })
           if (!dispatched) {
             try { await settleQuota(reservedSeconds, 'dispatch_rejected') }

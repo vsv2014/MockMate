@@ -89,7 +89,8 @@ async function testRig({ maxSeconds = STT_LEASE_SECONDS, originAllowed = () => t
       const lease = leases.get(input.leaseId)
       if (!lease || lease.ownerId !== input.ownerId || lease.state !== 'reserved' || lease.expiresAt <= input.now) return null
       lease.state = 'dispatched'
-      calls.dispatches.push({ leaseId: input.leaseId, ownerId: input.ownerId })
+      lease.expiresAt = input.expiresAt ?? lease.expiresAt
+      calls.dispatches.push({ leaseId: input.leaseId, ownerId: input.ownerId, expiresAt: input.expiresAt })
       return lease
     }
     fakeStore.requestUsageLeaseSettlement = async input => {
@@ -232,6 +233,7 @@ describe('managed streaming WebSocket policy', () => {
       expect(rig.calls.reserves).toHaveLength(1)
       expect(rig.calls.reserves[0]).toMatchObject({ seconds: STT_LEASE_SECONDS, leaseId: expect.any(String), ownerId: expect.any(String) })
       expect(rig.calls.dispatches).toHaveLength(1)
+      expect(rig.calls.dispatches[0].expiresAt).toBe(1_000 + STT_LEASE_SECONDS * 1000 + 60_000)
       const leaseId = rig.calls.reserves[0].leaseId
       ws.close()
       await sleep(60)
