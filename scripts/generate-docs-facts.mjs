@@ -138,14 +138,18 @@ export function applyInlineFact(markdown, name, value) {
 }
 
 export function updateMarkdown(markdown, { blocks = {}, inlines = {} } = {}) {
-  let updated = String(markdown)
+  // Docs checked out on Windows carry CRLF; normalize to LF for matching,
+  // then restore the file's own line-ending style so an in-sync CRLF file
+  // compares byte-identical (no phantom drift, no whole-file churn).
+  const eol = String(markdown).includes('\r\n') ? '\r\n' : '\n'
+  let updated = String(markdown).replace(/\r\n/g, '\n')
   for (const [name, inner] of Object.entries(blocks)) {
     updated = applyGeneratedBlock(updated, name, inner)
   }
   for (const [name, value] of Object.entries(inlines)) {
     updated = applyInlineFact(updated, name, value)
   }
-  return updated
+  return eol === '\r\n' ? updated.replace(/\n/g, '\r\n') : updated
 }
 
 /** Paths whose rendered content differs from what is on disk. */

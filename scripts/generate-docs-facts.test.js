@@ -5,7 +5,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   applyGeneratedBlock, applyInlineFact, buildDocUpdates, collectDrift, computeRepoFacts,
-  numberWord, renderRepoFactsBlock, renderSkillsIndexBlock,
+  numberWord, renderRepoFactsBlock, renderSkillsIndexBlock, updateMarkdown,
 } from './generate-docs-facts.mjs'
 import { checkArchitectureBoundaries } from './verify-architecture-boundaries.mjs'
 
@@ -44,6 +44,15 @@ describe('generated-block replacement', () => {
     expect(applyInlineFact(md, 'count-word', 'Ten'))
       .toBe('There are <!-- generated:count-word -->Ten<!-- /generated:count-word --> skills.')
     expect(() => applyInlineFact(md, 'missing', 'x')).toThrow(/exactly one/)
+  })
+
+  it('round-trips CRLF docs (Windows autocrlf checkout) without phantom drift', () => {
+    const crlf = 'before\r\n<!-- BEGIN GENERATED: facts -->\r\nold\r\n<!-- END GENERATED: facts -->\r\nafter\r\n'
+    const updated = updateMarkdown(crlf, { blocks: { facts: 'new\nlines' } })
+    expect(updated).toBe(
+      'before\r\n<!-- BEGIN GENERATED: facts -->\r\nnew\r\nlines\r\n<!-- END GENERATED: facts -->\r\nafter\r\n',
+    )
+    expect(updateMarkdown(updated, { blocks: { facts: 'new\nlines' } })).toBe(updated)
   })
 })
 
