@@ -93,6 +93,12 @@ async function testRig({ maxSeconds = STT_LEASE_SECONDS, originAllowed = () => t
       calls.dispatches.push({ leaseId: input.leaseId, ownerId: input.ownerId, expiresAt: input.expiresAt })
       return lease
     }
+    fakeStore.heartbeatUsageLease = async input => {
+      const lease = leases.get(input.leaseId)
+      if (!lease || lease.ownerId !== input.ownerId || lease.state !== 'dispatched' || lease.expiresAt <= input.now) return null
+      lease.expiresAt = Math.max(lease.expiresAt, input.now + input.ttlMs)
+      return lease
+    }
     fakeStore.requestUsageLeaseSettlement = async input => {
       const lease = leases.get(input.leaseId)
       if (!lease || lease.ownerId !== input.ownerId) return null

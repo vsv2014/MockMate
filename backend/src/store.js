@@ -277,6 +277,11 @@ function makeFileBackend() {
       const lease = findUsageLease(row, identity.leaseId)
       if (!lease || lease.ownerId !== identity.ownerId) return null
       const refund = normalizeRefundUnits(input.refundUnits, lease.reservedUnits)
+      if (lease.providerAttempted && refund !== 0) {
+        const error = new Error('Provider-attempted leases cannot be refunded')
+        error.code = 'USAGE_LEASE_ACCOUNTING_CONFLICT'
+        throw error
+      }
       if (lease.state === 'settled') {
         if (Number(lease.refundedUnits ?? lease.refundUnits ?? 0) !== refund) {
           const error = new Error('Usage lease was already settled with a different refund')
@@ -357,8 +362,10 @@ function makeFileBackend() {
             current = await backend.requestUsageLeaseSettlement({
               userId: String(row.userId), period: row.period,
               leaseId: lease.leaseId, ownerId: lease.ownerId,
-              refundUnits: lease.state === 'reserved' ? lease.reservedUnits : 0,
-              now: at, reason: lease.state === 'reserved' ? 'expired_undispatched' : 'expired_dispatched',
+              refundUnits: lease.state === 'reserved' && !lease.providerAttempted ? lease.reservedUnits : 0,
+              now: at, reason: lease.state === 'reserved'
+                ? (lease.providerAttempted ? 'expired_provider_attempted' : 'expired_undispatched')
+                : 'expired_dispatched',
             })
             if (!current) { result.skipped += 1; continue }
             result.requested += 1
@@ -450,6 +457,7 @@ async function makeMongoBackend() {
     refundUnits: { type: Number, default: 0 },
     settledAt: { type: Number, default: null },
     reason: { type: String, default: null },
+    providerAttempted: { type: Boolean, default: false },
   }, { _id: false })
   const usageSchema = new mongoose.Schema({
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true }, period: { type: String, required: true },
@@ -693,6 +701,11 @@ async function makeMongoBackend() {
       const existing = mongoLeaseFromDocument(existingDocument, identity.leaseId)
       if (!existing || existing.ownerId !== identity.ownerId) return null
       const refund = normalizeRefundUnits(input.refundUnits, existing.reservedUnits)
+      if (existing.providerAttempted && refund !== 0) {
+        const error = new Error('Provider-attempted leases cannot be refunded')
+        error.code = 'USAGE_LEASE_ACCOUNTING_CONFLICT'
+        throw error
+      }
       if (existing.state === 'settled') {
         if (Number(existing.refundedUnits ?? existing.refundUnits ?? 0) !== refund) {
           const error = new Error('Usage lease was already settled with a different refund')
@@ -839,8 +852,10 @@ async function makeMongoBackend() {
             current = await backend.requestUsageLeaseSettlement({
               userId: String(row.userId), period: row.period,
               leaseId: lease.leaseId, ownerId: lease.ownerId,
-              refundUnits: lease.state === 'reserved' ? lease.reservedUnits : 0,
-              now: at, reason: lease.state === 'reserved' ? 'expired_undispatched' : 'expired_dispatched',
+              refundUnits: lease.state === 'reserved' && !lease.providerAttempted ? lease.reservedUnits : 0,
+              now: at, reason: lease.state === 'reserved'
+                ? (lease.providerAttempted ? 'expired_provider_attempted' : 'expired_undispatched')
+                : 'expired_dispatched',
             })
             if (!current) { result.skipped += 1; continue }
             result.requested += 1

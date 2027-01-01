@@ -12,6 +12,7 @@ import crypto from 'node:crypto'
 import { store, currentPeriod } from './store.js'
 import { SPEECH_MODEL_IDS } from '../../shared/modelRegistry.js'
 import { effectivePlan, limitFor } from './plans.js'
+import { reserveMeteredUsage, settleMeteredUsage } from './usageLeaseExecutor.js'
 
 export const STT_LEASE_SECONDS = 300
 export const STT_PCM_BYTES_PER_SECOND = 32_000
@@ -368,31 +369,15 @@ export function makeManagedSttGateway({
 
     async function reserveQuota(seconds, limit) {
       const backend = getStore()
-      if (typeof backend.reserveUsageLease === 'function') {
-        const required = ['markUsageLeaseDispatched', 'requestUsageLeaseSettlement', 'settleUsageLease']
-        if (required.some(method => typeof backend[method] !== 'function')) {
-          throw new Error('Incomplete durable usage lease store contract')
-        }
-        const lease = await backend.reserveUsageLease({
-          userId, period, kind: 'stt', limit, units: seconds,
-          leaseId: crypto.randomUUID(), ownerId: crypto.randomUUID(),
-          ttlMs: leaseTtlMs, now: now(),
-        })
-        if (!lease || lease.state !== 'reserved') return false
-        reservation = { ...lease, durable: true }
-        reserved = true
-        reservedSeconds = Number(lease.reservedUnits)
-        return true
-      }
-      // Compatibility for local/test stores that predate durable leases. The
-      // production Mongo/file stores always take the durable path above.
-      const accepted = Boolean(await backend.reserveSttUsage(userId, period, limit, seconds))
-      if (accepted) {
-        reservation = { legacy: true }
-        reserved = true
-        reservedSeconds = seconds
-      }
-      return accepted
+      const lease = await reserveMeteredUsage(backend, {
+        userId, period, kind: 'stt', limit, units: seconds,
+        ttlMs: leaseTtlMs, now: now(),
+      }, input => backend.reserveSttUsage(input.userId, input.period, input.limit, input.units))
+      if (!lease || (lease.durable && lease.state !== 'reserved')) return false
+      reservation = lease
+      reserved = true
+      reservedSeconds = Number(lease.reservedUnits)
+      return true
     }
 
     function settleQuota(refund, reason) {
@@ -400,23 +385,13 @@ export function makeManagedSttGateway({
       settled = true
       if (!reservation) return Promise.resolve(null)
       const backend = getStore()
-      if (!reservation.durable) {
-        if (refund <= 0) return Promise.resolve(null)
-        return Promise.resolve().then(() => backend.releaseSttUsage(userId, period, refund))
-      }
-      return (async () => {
-        // Persist the refund intent before applying it. If this process crashes
-        // between these writes, reconciliation can finish the same refund once.
-        await backend.requestUsageLeaseSettlement({
-          userId, period, leaseId: reservation.leaseId, ownerId: reservation.ownerId,
-          refundUnits: refund, now: now(), reason,
-        })
-        const result = await backend.settleUsageLease({
-          userId, period, leaseId: reservation.leaseId, ownerId: reservation.ownerId, now: now(),
-        })
-        if (!result) throw new Error('Usage lease settlement was not accepted')
-        return result
-      })()
+      // The durable helper persists refund intent before applying it. If this
+      // process crashes between those writes, reconciliation finishes the same
+      // refund once. Legacy stores retain their counter-only compatibility.
+      return settleMeteredUsage(backend, reservation, {
+        refundUnits: refund, reason, now,
+        legacyRelease: seconds => backend.releaseSttUsage(userId, period, seconds),
+      })
     }
 
     function trackQuotaSettlement(refund, reason) {

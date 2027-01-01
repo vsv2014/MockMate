@@ -7,11 +7,11 @@ import crypto from 'crypto'
 import express from 'express'
 import cors from 'cors'
 import { rateLimit } from 'express-rate-limit'
-import { initStore, storeMode, storeReady, closeStore, store, currentPeriod } from './src/store.js'
+import { initStore, storeMode, storeReady, closeStore, store } from './src/store.js'
 import authRoutes from './src/routes/auth.js'
 import meRoutes from './src/routes/me.js'
 import { requireAuth } from './src/middleware/auth.js'
-import { checkCap, reserveSttLease, recordLlm, releaseLlm, enforceManagedModelPolicy, describeManagedTextRouting } from './src/middleware/meter.js'
+import { checkCap, reserveSttLease, settleSttLease, recordLlm, releaseLlm, enforceManagedModelPolicy, describeManagedTextRouting } from './src/middleware/meter.js'
 import { registerApiRoutes } from '../api/_lib/apiRoutes.js'
 import billingRoutes, { stripeWebhook } from './src/routes/billing.js'
 import { assertHostedConfig, envFlag, isPublicBind, parseCorsOrigins } from './src/hostedConfig.js'
@@ -131,9 +131,8 @@ registerApiRoutes(app, {
   // the read-only pre-check plus actual-duration accounting.
   sttGuard: [reserveSttLease],
   issueManagedSttTicket: process.env.MONGO_URI ? req => managedSttGateway.issueTicket(req) : null,
-  onSttRelease: req => (req._sttLeaseSeconds
-    ? store().releaseSttUsage(req.userId, req._sttLeasePeriod || currentPeriod(), req._sttLeaseSeconds)
-    : Promise.resolve()),
+  onSttConsume: req => settleSttLease(req, 0, 'stt_grant_minted'),
+  onSttRelease: req => settleSttLease(req, req._sttLeaseSeconds || 0, 'stt_grant_mint_failed'),
   onLlm: recordLlm,
   onLlmFailure: releaseLlm,
   reasoningPolicy,

@@ -184,6 +184,24 @@ describe('durable usage lease accounting', () => {
     expect((await store().getUsage('u1', '2027-01')).sttSeconds).toBe(0)
   })
 
+  it('does not refund an expired provider-attempted top-up as untouched work', async () => {
+    await store().reserveUsageLease({
+      ...baseLease, leaseId: 'topup-1', ownerId: 'owner-topup', providerAttempted: true,
+    })
+    await expect(store().requestUsageLeaseSettlement({
+      userId: 'u1', period: '2027-01', leaseId: 'topup-1', ownerId: 'owner-topup',
+      refundUnits: 30, now: 1_050,
+    })).rejects.toMatchObject({ code: 'USAGE_LEASE_ACCOUNTING_CONFLICT' })
+    const reconciled = await store().reconcileUsageLeases({ now: 1_101 })
+    expect(reconciled).toMatchObject({ requested: 1, settled: 1, errors: 0 })
+    const usage = await store().getUsage('u1', '2027-01')
+    expect(usage.sttSeconds).toBe(30)
+    expect(usage.leases[0]).toMatchObject({
+      state: 'settled', refundedUnits: 0, consumedUnits: 30,
+      reason: 'expired_provider_attempted', providerAttempted: true,
+    })
+  })
+
   it('keeps dispatched work charged during reconciliation and settles a requested refund once', async () => {
     await store().reserveUsageLease(baseLease)
     await store().markUsageLeaseDispatched({

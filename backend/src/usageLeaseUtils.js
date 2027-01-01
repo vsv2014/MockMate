@@ -41,6 +41,9 @@ export function normalizeUsageLeaseReservation(input = {}) {
     ownerId: requiredString(input.ownerId, 'ownerId'),
     now,
     expiresAt: now + ttlMs,
+    // Post-provider top-ups are marked here so crash reconciliation never
+    // mistakes possible paid work for an untouched reservation.
+    providerAttempted: input.providerAttempted === true,
   }
 }
 
@@ -61,6 +64,7 @@ export function makeUsageLease(spec) {
     refundUnits: 0,
     settledAt: null,
     reason: null,
+    providerAttempted: Boolean(spec.providerAttempted),
   }
 }
 
@@ -86,6 +90,7 @@ export function sameLeaseReservation(lease, spec) {
   return lease.ownerId === spec.ownerId
     && lease.kind === spec.kind
     && Number(lease.reservedUnits) === spec.units
+    && Boolean(lease.providerAttempted) === Boolean(spec.providerAttempted)
 }
 
 export function findUsageLease(usage, leaseId) {
