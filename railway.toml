@@ -16,6 +16,17 @@
 [build]
 builder = "DOCKERFILE"
 dockerfilePath = "backend/Dockerfile"
+# Fallback, if the Dockerfile builder is ever unavailable: switch `builder` to
+# "NIXPACKS", delete `dockerfilePath`, and set the following. Do NOT keep the
+# dockerfilePath key -- Railway rejects it under Nixpacks. Nixpacks already runs
+# the root `npm ci`, so repeating it fails with EBUSY on node_modules/.cache;
+# this only installs the backend workspace.
+#
+#   buildCommand = "npm --prefix backend ci"
+#
+# Prefer the Dockerfile: Nixpacks infers the Node version, the install procedure
+# and the tree layout, and this service's multi-tree layout (backend/ + api/ +
+# shared/) is what it infers least reliably.
 
 [deploy]
 startCommand = "node backend/server.js"

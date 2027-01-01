@@ -9,7 +9,7 @@ MockMate supports two runtime shapes:
 - **Desktop/local BYOK** — Electron can use the local backend and locally stored provider keys.
 - **Hosted Managed AI** — the Express backend provides accounts, Mongo-backed state, billing, managed LLM/STT usage and shared APIs. Vercel hosts selected serverless/web endpoints.
 
-Deploy from the repository root on Node.js 24. The Express service imports `api/_lib/` and `shared/` modules, and the root and backend each have a lockfile. These commands match the [Railway configuration](../railway.toml).
+Deploy from the repository root on Node.js 24. The Express service imports `api/_lib/` and `shared/` modules, and the root and backend each have a lockfile. These commands match the [Railway configuration](../railway.toml). Nixpacks installs the root dependencies itself (`npm ci`) before the build command; on another host, run that first.
 
 ```text
 Root Directory:   repository root
@@ -19,6 +19,11 @@ Start Command:    node backend/server.js
 Liveness Check:   /livez
 Readiness Check:  /ready
 ```
+
+The Nixpacks shape (`Build Command: npm --prefix backend ci`,
+`Start Command: npm --prefix backend start`) still works and is documented as a
+fallback in [`railway.toml`](../railway.toml), but it does not pin the Node
+version, the install procedure or the tree layout, so prefer the Dockerfile.
 
 The image is built from `backend/Dockerfile`, which pins the Node version, the
 `npm ci` install procedure and the three-tree layout, so the image for a given

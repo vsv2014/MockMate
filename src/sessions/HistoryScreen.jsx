@@ -4,6 +4,7 @@ import { T } from '../auth/tokens'
 import { getScopedItem } from '../lib/accountScope'
 import { downloadTextFile } from '../lib/clipboard'
 import { canRetrySavedEvaluation } from '../lib/evaluationRecovery'
+import { scoreProgress } from '../../shared/scoreProgress.js'
 import SoloFeedback from '../SoloFeedback'
 import { SessionsTable } from './SessionsTable'
 import { LocalRecordingsLibrary } from './LocalRecordingsLibrary.jsx'
@@ -13,6 +14,7 @@ export default function HistoryScreen({ history, shellHeader }) {
     sessions, historyHasMore, historyBusy, historyError, openSession, evaluationRetryId,
     runSavedEvaluation, refreshSessions, openHistory, openSavedSession, deleteSavedSession,
   } = history
+  const progress = scoreProgress(sessions)
   return (
     <div style={{ maxWidth: 900, margin: '0 auto' }}>
       {openSession ? (
@@ -34,6 +36,13 @@ export default function HistoryScreen({ history, shellHeader }) {
           <h1 style={shellHeader}>Sessions</h1>
           <LocalRecordingsLibrary sessions={sessions} />
           {historyError && <div role="alert">{historyError}<button type="button" disabled={historyBusy} onClick={() => refreshSessions()}>Retry History</button><button onClick={() => downloadTextFile('mockmate-legacy-history.json', getScopedItem('mm-sessions','[]'),'application/json')}>Export legacy data</button></div>}
+          {progress.length > 0 && <section aria-label="Practice score progress" style={{ border: `1px solid ${T.border}`, background: T.surface1, borderRadius: T.rCard, padding: '12px 14px', marginBottom: 12, fontSize: 13, color: T.text2 }}>
+            <strong style={{ color: T.text1 }}>Your practice scores</strong>
+            {progress.map(({ label, scores, change }) => <div key={label} style={{ marginTop: 6, overflowWrap: 'anywhere' }}>
+              {label}: {scores.map(score => (score / 10).toFixed(1)).join(' → ')} ({change > 0 ? '+' : ''}{(change / 10).toFixed(1)})
+            </div>)}
+            <div style={{ marginTop: 6, fontSize: 11, color: T.text3 }}>AI scores on varying questions. Treat them as a rough guide.</div>
+          </section>}
           <div aria-busy={historyBusy}>
             {historyBusy && !sessions.length
               ? <p role="status">Loading sessions…</p>

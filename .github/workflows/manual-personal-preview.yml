@@ -4,7 +4,7 @@ name: Build Isolated Windows Test Preview
 # Never publishes GitHub Releases or updater metadata. Stable release gates are separate.
 on:
   push:
-    branches: ['release/test-v1.7.1', 'release/test-v1.7.1-no-recording']
+    branches: ['release/test-v*']
   workflow_dispatch:
     inputs:
       recording_disabled:
@@ -35,7 +35,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 165
     env:
-      RECORDING_DISABLED: ${{ inputs.recording_disabled == true || github.ref == 'refs/heads/release/test-v1.7.1-no-recording' }}
+      RECORDING_DISABLED: ${{ inputs.recording_disabled == true || endsWith(github.ref, '-no-recording') }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v6
