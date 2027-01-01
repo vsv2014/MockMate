@@ -8,7 +8,7 @@ export function buildRoleRehearsalStarter(input) {
       input.approvedPublicInput !== true) throw new Error('Only explicitly approved public role/JD input is supported.')
   const { publicRole, publicJobDescription } = input
   if (typeof publicRole !== 'string' || !publicRole.trim() || publicRole.length > 160 ||
-      typeof publicJobDescription !== 'string' || publicJobDescription.length > 8000)
+      typeof publicJobDescription !== 'string' || !publicJobDescription.trim() || publicJobDescription.length > 8000)
     throw new Error('Provide a bounded public role and public job description.')
   const scenario=selectScenario({targetRole:publicRole,jobDescription:publicJobDescription})
   return {
