@@ -14,6 +14,11 @@ research. **No production code was changed. Nothing was pushed. No PR was opened
   requirements, all valid, evidence present**; `npm run verify:public-boundary` → passed.
 - Budget: **₹0 / $0. Zero provider calls were made.** Live model arms are declared `not_run` with
   their preconditions; **no benchmark number below is simulated or inferred from a model.**
+- **Status update on this same branch (PR #216):** the four evidence-gated fixes in §7 Phase 0/1 and
+  P2-1 were subsequently implemented (`0daf1fc`, `ab695be`, `701b41e`, `b9ecfe3`) and the pilot now
+  reports **0 checks failing on main**. See §7.4 for what changed and what is still unverified. The
+  rest of this document is the assessment as made against `ff21720` and is deliberately not
+  rewritten to pretend the defects were never there.
 - New artifacts (development evidence only, never imported by runtime code):
   `evals/pilot/{cases.json,run.mjs,armB.js,README.md,pilot.test.mjs}`; generated evidence in the
   git-ignored `evals/pilot/out/`. Guard suite passes: 4/4.
@@ -180,7 +185,7 @@ choice is excluded, `shared/modelRegistry.js:425-431`; six lifecycle/routing tes
 
 ## 5. Pilot benchmark — measured results (offline, zero cost)
 
-`node evals/pilot/run.mjs`, head `ff21720`, 32 held-out synthetic cases across coding, debugging,
+`node evals/pilot/run.mjs` **as run against `ff21720`** (the assessed head), 32 held-out synthetic cases across coding, debugging,
 algorithms, system design, behavioural, résumé grounding, Hinglish, screenshots, adaptive-question
 policy, transcript/feedback quality, skip filtering, injection shape and a 40-turn long session. The
 harness imports the production functions; it does not re-implement a single prompt.
@@ -202,6 +207,11 @@ harness imports the production functions; it does not re-implement a single prom
 | Adaptive interviewer prompt contract (`GROUNDING (mandatory`, one-question-at-a-time, follow-up reaction rule, filler ban) | **0 missing clauses** | Verified as **shipped source text** in `api/_lib/interview.js:260-305`, because `buildPrompt` is module-private and only reaches the wire through `interviewerTurn` with a credential. Labelled `prompt_contract_source` in the artifact — it is not an assembled-request measurement |
 | Live-session input (documented measurements) | 1 280–1 550 system; ≈2 100 first turn; ≈4 300 mid; ≈5 600 coding follow-up | Groq-free feasible rate: **3 → 1 → 1 answers/minute** as history grows |
 | 60-question session vs OpenRouter free | 60 RPD needed vs **50 RPD** cap | The free route cannot carry a long session alone; our provider ordering absorbs it — say so in the docs |
+
+At `ff21720` the harness reported **3 checks failing on main** (`openrouter-free-route-data-policy` P1, `cerebras-free-claim` P2,
+`gemini-price-step` P2) and skip detection **26/28**. All four are closed by the commits recorded in
+§7.4; the re-run at `b9ecfe3` reports **0 failing checks** and **28/28**. The rows above are kept as
+the baseline they were measured against.
 
 **Not measured, and why:** arms C, E, G-retry, F-semantics, TTFT, end-of-turn→first-audio, judge
 agreement and cost reconciliation all need either provider credentials or consented audio under a
@@ -247,7 +257,7 @@ agent.** Every item is an extension of an existing owner.
 
 ### Phase 0 — correctness of claims and privacy posture (same week, ₹0, no keys needed)
 
-**P0-1 / P1 · OpenRouter free route: pin the data policy.** `IMPROVE EXISTING`
+**P0-1 / P1 · OpenRouter free route: pin the data policy.** `IMPROVE EXISTING` — **implemented `0daf1fc`**
 - File: `api/_lib/core.js` — where the OpenAI-compatible client is built for `baseOf(id) ===
   'https://openrouter.ai/api/v1'` (`resolveProvider:679-683`, request construction in
   `completeJSON:1243` / `streamText:1711`), plus `createTextCompletion:1201`.
@@ -266,7 +276,7 @@ agent.** Every item is an extension of an existing owner.
 - Dependency: none. (An account-wide privacy-setting alternative exists but is per-account and
   unverifiable from the client, so the request parameter is the enforceable one.)
 
-**P0-2 · Fix two stale public claims.** `IMPROVE EXISTING`
+**P0-2 · Fix two stale public claims.** `IMPROVE EXISTING` — **implemented `ab695be`**
 - Files: `src/cost.js:20` (Gemini 3.6/3.8 Flash → `$1.50/$7.50`, keep the intro row commented with
   its expiry), `src/ApiKeys.jsx:598` (Cerebras is a $5/30-day trial, not a standing free tier).
 - Acceptance: pilot check `gemini-price-step` and `cerebras-free-claim` both pass; a unit assertion
@@ -276,7 +286,7 @@ agent.** Every item is an extension of an existing owner.
 
 ### Phase 1 — free-tier throughput and latency, no new spend
 
-**P1-1 · Order the packed context so the stable prefix stays cached.** `IMPROVE EXISTING`
+**P1-1 · Order the packed context so the stable prefix stays cached.** `IMPROVE EXISTING` — **implemented `701b41e`**
 - File: `api/_lib/interview.js:217-226` — in the `hasRag && extra` branch, retrieved documents are
   pushed **before** the résumé fact card and JD block. Retrieval results change per turn, so every
   change invalidates the résumé/JD prefix for OpenAI-style prefix caching and Anthropic breakpoints,
@@ -296,7 +306,7 @@ agent.** Every item is an extension of an existing owner.
 
 ### Phase 2 — close the measured control-plane holes
 
-**P2-1 · `isLogisticalCheck` coverage.** `IMPROVE EXISTING` — anchored patterns miss trailing
+**P2-1 · `isLogisticalCheck` coverage.** `IMPROVE EXISTING` — **implemented `b9ecfe3`** — anchored patterns miss trailing
 politeness and prefixed apologies. Relax the trailing anchor to allow a short tail
 (`\s*[?.!]?\s*(?:okay|ok|alright|right|there|now)?`) and allow a leading
 `(?:sorry|oops|um|uh)[,\s]+`; keep the "Okay, can you write the code?" case actionable (that
@@ -316,6 +326,30 @@ when keys are supplied; ~$0.20 for the 16-question set. Effort: ~3 h.
 rows to `evals/models/benchmark.mjs` summaries so any future routing change is falsifiable
 (llmrouterbench methodology). Cost $0 offline; live run needs the same `--live` gates already in
 that harness. Effort: ~2 h.
+
+### 7.4 Remediation implemented on this branch (PR #216)
+
+Four commits, each red-first, no new dependency, no new service, no agent, ₹0 spend, zero provider
+calls. Every claim below is backed by a named test that failed before the change.
+
+| Commit | Requirement (`EXECUTION_CHECKLIST.md`) | What changed | Failing-before → passing-after evidence |
+| --- | --- | --- | --- |
+| `0daf1fc` | `PRIV-FREE-ROUTE` | `openRouterDataPolicy` / `withOpenRouterDataPolicy` in `api/_lib/core.js`, applied at all five OpenRouter request sites; transport-detected so `LLM_BASE_URL`/`VISION_BASE_URL` overrides are covered; fail-closed documented | `api/_lib/openRouterPolicy.test.js` 6/7 red → **7/7**; pilot `openrouter-free-route-data-policy` now passes |
+| `ab695be` | `CLAIM-ACCURACY` | `src/cost.js` Gemini 3.6/3.8 Flash → $1.50/$7.50 (2027-01-01 step) + exported table; `src/ApiKeys.jsx` Cerebras line → $5/30-day trial credit | `src/cost.test.js` + `src/ApiKeys.render.test.js` 3 red → **12/12**; pilot `gemini-price-step`, `cerebras-free-claim` pass |
+| `701b41e` | `CTX-CACHE-PREFIX` | `packCandidateContext` emits identity → résumé → JD → retrieved docs in both branches, so per-turn retrieval no longer invalidates the stable head | `api/_lib/interview.test.js` stable-head red (head stopped at retrieval) → green; **Arm A bytes unchanged** (mean 1,213 est tokens, p50 1,206 / p95 1,413) — a cache-hit change, explicitly **not** reported as a cost saving |
+| `b9ecfe3` | `SKIP-COVERAGE` | `classify_v4_logistics_wrapped`: fully anchored chunk composition, so hesitation prefixes and politeness tails no longer defeat the filter | `shared/interviewClassify.test.js` 9 red → **59/59**; pilot skip detection **26/28 → 28/28**, now pinned by a CI floor in `evals/pilot/pilot.test.mjs` |
+
+Harness correction in the same branch: the pilot's `gemini-price-step` check grepped `src/cost.js` for
+the literal text `gemini-3.6-flash`, which the file cannot contain (the row is a regex literal), so the
+check could never pass even once the price was fixed — it now asserts against the exported `PRICING`
+table behaviorally, and `openrouter-free-route-data-policy` calls the shipped helper instead of
+grepping for the word. Lesson recorded: a source-grep assertion is a smoke test, not a check.
+
+**Still not verified by these commits** (unchanged from §9): provider-side cache-hit ratio and Groq's
+cached-token rate-limit exemption (needs a live replay), whether any OpenRouter free endpoint fails the
+`deny` filter in practice (needs one authorized probe of `GET /api/v1/endpoints/zdr` plus a live
+request), real end-of-turn/voice latency, and any answer-quality comparison against the competitor.
+No live-model or physical-device gate was run, and none of these commits is release evidence.
 
 ### Phase 3 — experiments that need explicit authorization first
 

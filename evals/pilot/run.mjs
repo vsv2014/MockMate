@@ -33,6 +33,8 @@ import { evaluateScreenRelevance, buildScreenContextBlock, SCREEN_CONTEXT_VERSIO
 import { analyze, BANNED_WORDS } from '../../shared/delivery.js'
 import { groundingBlock, lexicalTopK, hasRetrievedDocuments } from '../../shared/retrieval.js'
 import { OPENROUTER_FREE_ROUTE } from '../../shared/modelRegistry.js'
+import { openRouterDataPolicy } from '../../api/_lib/core.js'
+import { estimateCost } from '../../src/cost.js'
 import { assembleArmB, ARM_B_PROPERTIES } from './armB.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -350,8 +352,11 @@ function armManifest(det) {
   privacy.push({
     id: 'openrouter-free-route-data-policy',
     check: 'OpenRouter free route pins a data-collection policy in the request body',
-    passed: /data_collection|zdr/.test(coreSource),
-    evidence: 'api/_lib/core.js resolveProvider/getFallbackProviders for OPENROUTER_FREE_ROUTE; OpenRouter defaults data_collection to "allow"',
+    // Behavioral, not a grep: call the same helper the request sites use.
+    passed: openRouterDataPolicy({ id: 'openrouter', baseURL: 'https://openrouter.ai/api/v1' }).provider?.data_collection === 'deny'
+      && openRouterDataPolicy({ id: 'groq', baseURL: 'https://api.groq.com/openai/v1' }).provider === undefined
+      && openRouterDataPolicy({ id: 'custom_vision', baseURL: 'https://openrouter.ai/api/v1' }).provider?.data_collection === 'deny',
+    evidence: 'api/_lib/core.js openRouterDataPolicy applied at all five request sites; tests in api/_lib/openRouterPolicy.test.js',
     source: 'https://openrouter.ai/docs/guides/routing/provider-selection',
     severity: 'P1',
     detail: 'MockMate sends resume, JD, transcript and screen text on this route (src/Solo.jsx freeModels, api/_lib/core.js). Without provider.data_collection="deny" (or zdr:true) a free endpoint that stores data and may train on it is eligible.',
@@ -368,7 +373,10 @@ function armManifest(det) {
   privacy.push({
     id: 'gemini-price-step',
     check: 'session cost gauge reflects post-2027-01-01 Gemini Flash pricing',
-    passed: /gemini-3\.(?:6|8)-flash[^0-9]*\b1\.5\b/.test(readFileSync(resolve(HERE, '..', '..', 'src', 'cost.js'), 'utf8')),
+    // Behavioral: read the table the gauge actually uses. The previous form grepped src/cost.js
+    // for "gemini-3.6-flash", which the file cannot contain (the row is a regex literal), so the
+    // check could never pass even after the pricing was corrected — a harness bug, now fixed.
+    passed: estimateCost('gemini-3.8-flash', 1e6, 0) === 1.5 && estimateCost('gemini-3.6-flash', 0, 1e6) === 7.5,
     evidence: 'src/cost.js PRICING rows',
     source: 'https://ai.google.dev/gemini-api/docs/pricing',
     severity: 'P2',
