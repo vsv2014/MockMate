@@ -63,6 +63,16 @@ describe('ApiKeysPanel (bring your own key)', () => {
     expect(html).toContain('id="mm-key-deepgram"')
   })
 
+  it('states free tiers accurately (Cerebras is an expiring trial credit)', () => {
+    // Cerebras publishes a $5 trial credit that requires a payment method, expires in 30 days and
+    // is documented as "not intended for production" — there is no standing free tier
+    // (https://inference-docs.cerebras.ai/support/rate-limits). Advertising one costs a user the
+    // surprise of a dead key mid-interview.
+    const source = readFileSync(new URL('./ApiKeys.jsx', import.meta.url), 'utf8')
+    expect(source).not.toMatch(/Gemini \/ Cerebras free tiers/)
+    expect(source).toMatch(/Cerebras<\/strong>[^]{0,400}?trial credit[^]{0,200}?30 days/i)
+  })
+
   it('lays the panel out with the shared design-system container, not Tailwind utilities', () => {
     const html = renderToString(React.createElement(ApiKeysPanel))
     expect(html).toContain('class="mm-content-medium"')
