@@ -40,9 +40,8 @@ Regenerate after editing a guide: `npm run docs:build`. How the cleanup is organ
 | Connectors and professional evidence | [Native account connection and sync](TRACK_B_CONNECTED_ACCOUNTS_OAUTH.md) · [ARCH design and acceptance](PROFESSIONAL_MODEL.md) |
 | Structured design rehearsal | [Implementation ownership](ARCHITECTURE.md#structured-design-rehearsal-source-only-after-december-3-preview) · [Merged PR #185](https://github.com/vsv2014/MockMate/pull/185) · [Pending acceptance](ROADMAP.md) |
 | Agent Skills and distribution | [Skill index and install](../skills/README.md) · [Ecosystem plan and compatibility matrix](SKILLS_ECOSYSTEM.md) · [Distribution registry](DISTRIBUTION_REGISTRY.md) |
-| Commercial, growth and fundraising | [Pricing hypotheses](COMMERCIAL_PRICING.md) · [Analytics baseline](ANALYTICS_BASELINE.md) · [GTM and pipeline](GTM_PIPELINE.md) · [Competitive evidence](COMPETITIVE_BENCHMARK.md) · [Legal/security checklist](LEGAL_SECURITY_CHECKLIST.md) · [YC and investor drafts](fundraising/YC_APPLICATION_DRAFT.md) |
 | Mobile | [Private-beta setup and device gates](MOBILE_BETA.md) |
-| Media and automation | [Marketing assets](../marketing/README.md) · [PR template](../.github/PULL_REQUEST_TEMPLATE.md) |
+| Media and automation | [PR template](../.github/PULL_REQUEST_TEMPLATE.md) |
 
 ## Proposals and research
 

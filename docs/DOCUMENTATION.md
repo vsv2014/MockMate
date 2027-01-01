@@ -8,7 +8,7 @@ This file is the record of the documentation cleanup: what exists, what is publi
 
 ## The problem this solves
 
-Before this cleanup the repository had grown to **182 Markdown files** with no visual identity and no publishing boundary. The cleanup added 13 guide sources and this file, then deleted 44 superseded historical files, leaving **153 Markdown files**. Before the cleanup, user guides, engineering decisions, dated audits, release notes, fundraising drafts, and skill references all sat side by side as plain `.md`. Readers on GitHub saw raw text; there was no branded, searchable site.
+Before this cleanup the repository had grown to **182 Markdown files** with no visual identity and no publishing boundary. The cleanup added 13 guide sources and this file, then deleted 44 superseded historical files and, in a second pass, 20 internal/business Markdown files (plus one marketing text file), leaving **133 Markdown files**. Before the cleanup, user guides, engineering decisions, dated audits, release notes, fundraising drafts, and skill references all sat side by side as plain `.md`. Readers on GitHub saw raw text; there was no branded, searchable site.
 
 ## The model now
 
@@ -34,7 +34,8 @@ The site (`public/docs/assets/docs.css`) reuses MockMate's existing identity —
 
 - Deleted: dated one-off reviews/audits/decisions (Dec 2026 series), superseded release notes (v1.5.2\u2013v1.6.12), audit/migration snapshots whose only references were each other or unlinkable mentions in living docs, `DEBRIS_AUDIT.md`, the duplicate `docs/EXECUTION_CHECKLIST.md`, and the stale `docs/PROGRESS.md` snapshot. Living docs that linked to them (README, ROADMAP, ARCHITECTURE, DIAGNOSTICS, VALIDATION_STATUS, CHANGELOG, TRACK_B guide, OWNERSHIP_MAP) had those link mentions removed/unlinkified — verified by a full-repo Markdown link check (0 broken before and after).
 - Kept deliberately: everything referenced by code, scripts, workflows, public pages, or the app — current guides, `docs/evidence/VALIDATION_STATUS.md` + dry-run template, the v1.7.0 release notes and v1.7.1 test-release guide, skills/evals references, and the script-consumed root `EXECUTION_CHECKLIST.md` ledger (with the dated execution ledger it references). Surviving paths are unchanged, so existing GitHub links to them keep working.
-- Internal planning (`docs/fundraising/`, `marketing/`, commercial docs) is organized in its own directories and retained for now; it is not published on the docs site. A future cleanup can delete or move it with the same reference-audit method.
+- Second pass deleted the internal business set from the public tree: commercial/pricing/GTM/analytics/competitive docs, the legal/security checklist (the public `SECURITY.md` policy remains), marketing prompts/plans and the `marketing/` directory, `docs/fundraising/` drafts, `docs/COMPLETION_MATRIX.md` snapshot, and `docs/engineering/gstack-pilot.md`. Living references were fixed in `docs/README.md`, `public/pricing.html`, `public/trust.html`, `public/changelog.html`, `tools/gstack/README.md`, and `docs/DISTRIBUTION_REGISTRY.md`. Remaining backtick mentions exist only inside the retained dated execution ledger and one dated validation bullet, which describe actions taken while those files existed — historical statements, not links.
+- Retained after both passes because living records cite them as evidence: the dated execution ledger (`docs/EXECUTION_LEDGER_2026-12-22.md`, cited by `AGENTS.md` and the root ledger checklist), `docs/PARTNER_ACCEPTANCE.md`, and `docs/MANAGED_E2E_VERIFICATION.md`; and the Composio spike under `spikes/` (functional code + tests, marked superseded-but-kept in the root ledger). Deleting any of these would require rewriting the script-verified root ledger, which this cleanup does not do.
 
 Cleanup therefore means: **one curated public site, one index (`docs/README.md`), one inventory (below), explicit categories, and no superseded snapshot clutter in `docs/`**.
 
@@ -63,7 +64,7 @@ Re-walk the tree for `*.md`, classify by the category rules above (site source �
 
 ## Appendix — inventory of every Markdown file
 
-Total: **153 files** after the cleanup deletion (see “Cleanup decisions”). Categories: **A** docs-site source (published), **B** current guides and current evidence/release records (maintained, linked from `docs/README.md`; never rewritten), **C** product/eval references (`skills/`, `evals/`, `tools/`, `spikes/`), **current evidence/release records counted under B**, **E** remaining historical/dated record still referenced by living docs, **F** internal planning (fundraising/marketing). Paths of surviving files are preserved; only the deleted historical set is gone from HEAD (recoverable from git history).
+Total: **133 files** after both cleanup passes (see “Cleanup decisions”). Categories: **A** docs-site source (published), **B** current guides and current evidence/release records (maintained, linked from `docs/README.md`; never rewritten), **C** product/eval references (`skills/`, `evals/`, `tools/`, `spikes/`), **E** remaining historical/dated record still referenced by living docs, **F** the retained dated execution ledger (referenced by `AGENTS.md` and the root ledger checklist). Paths of surviving files are preserved; deleted historical/internal files are recoverable from git history.
 
 ### A · Docs-site source (13)
 
@@ -83,7 +84,7 @@ Total: **153 files** after the cleanup deletion (see “Cleanup decisions”). C
 | [docs/guide/solo-practice.md](guide/solo-practice.md) | 31 | Solo practice |
 | [docs/guide/troubleshooting.md](guide/troubleshooting.md) | 31 | Troubleshooting & diagnostics |
 
-### B · Current guide (56)
+### B · Current guide (50)
 
 | File | Lines | First heading |
 | --- | ---: | --- |
@@ -93,24 +94,18 @@ Total: **153 files** after the cleanup deletion (see “Cleanup decisions”). C
 | [README.md](../README.md) | 119 | MockMate |
 | [SECURITY.md](../SECURITY.md) | 33 | Security policy |
 | [SIGNING.md](../SIGNING.md) | 119 | Code Signing (Windows + macOS) |
-| [docs/ANALYTICS_BASELINE.md](ANALYTICS_BASELINE.md) | 74 | Product analytics baseline & metric definitions |
 | [docs/ARCHITECTURE.md](ARCHITECTURE.md) | 224 | MockMate architecture |
 | [docs/ASSET_PROVENANCE.md](ASSET_PROVENANCE.md) | 32 | Public asset provenance and redistribution review |
 | [docs/CAPABILITY_INVENTORY.md](CAPABILITY_INVENTORY.md) | 60 | Capability inventory (2026-12-18) |
-| [docs/COMMERCIAL_PRICING.md](COMMERCIAL_PRICING.md) | 59 | Commercial offer & pricing hypotheses |
-| [docs/COMPETITIVE_BENCHMARK.md](COMPETITIVE_BENCHMARK.md) | 58 | Competitive benchmark evidence |
-| [docs/COMPLETION_MATRIX.md](COMPLETION_MATRIX.md) | 48 | Phase Zero — Evidence-based completion matrix (2026-12-18) |
 | [docs/COMPOSIO_SETUP.md](COMPOSIO_SETUP.md) | 104 | Composio Google Drive connector — setup |
 | [docs/DEPENDENCY_PROVENANCE.md](DEPENDENCY_PROVENANCE.md) | 39 | Dependency provenance and license review |
 | [docs/DEPLOY_BACKEND.md](DEPLOY_BACKEND.md) | 215 | Deploying MockMate's hosted backend |
 | [docs/DESKTOP_SQLITE_PILOT.md](DESKTOP_SQLITE_PILOT.md) | 43 | Desktop SQLite pilot |
 | [docs/DIAGNOSTICS.md](DIAGNOSTICS.md) | 96 | Production diagnostics |
 | [docs/DISTRIBUTION_REGISTRY.md](DISTRIBUTION_REGISTRY.md) | 68 | Distribution registry — Agent Skills channels |
-| [docs/DOCUMENTATION.md](DOCUMENTATION.md) | 294 | Documentation cleanup & publishing guide |
+| [docs/DOCUMENTATION.md](DOCUMENTATION.md) | 244 | Documentation cleanup & publishing guide |
 | [docs/EVALS.md](EVALS.md) | 74 | Offline evals / CI gate |
-| [docs/GTM_PIPELINE.md](GTM_PIPELINE.md) | 87 | Global customer acquisition, discovery & sales pipeline |
 | [docs/INTERRUPTION_MATRIX.md](INTERRUPTION_MATRIX.md) | 67 | Real-session interruption / recovery matrix |
-| [docs/LEGAL_SECURITY_CHECKLIST.md](LEGAL_SECURITY_CHECKLIST.md) | 82 | Legal & security readiness checklist |
 | [docs/LIVE_60_MIN_ACCEPTANCE.md](LIVE_60_MIN_ACCEPTANCE.md) | 96 | MockMate — supervised 60-minute Windows Live acceptance |
 | [docs/LOCAL_SESSION_RECORDING.md](LOCAL_SESSION_RECORDING.md) | 43 | Local session recording (P0) |
 | [docs/MANAGED_E2E_VERIFICATION.md](MANAGED_E2E_VERIFICATION.md) | 105 | Managed (hosted, paid) AI — End-to-End Verification |
@@ -120,7 +115,7 @@ Total: **153 files** after the cleanup deletion (see “Cleanup decisions”). C
 | [docs/PROFESSIONAL_MODEL.md](PROFESSIONAL_MODEL.md) | 222 | ARCH professional model (Professional State Graph) |
 | [docs/PUBLIC_CORE_COMMERCIAL_BOUNDARY.md](PUBLIC_CORE_COMMERCIAL_BOUNDARY.md) | 33 | Public core and commercial-skill boundary |
 | [docs/READABLE_DESKTOP_UI.md](READABLE_DESKTOP_UI.md) | 58 | Readable desktop UI and window access |
-| [docs/README.md](README.md) | 60 | MockMate documentation |
+| [docs/README.md](README.md) | 59 | MockMate documentation |
 | [docs/RECORDING_ROADMAP.md](RECORDING_ROADMAP.md) | 107 | MockMate recording roadmap |
 | [docs/RELEASE.md](RELEASE.md) | 55 | MockMate desktop release guide |
 | [docs/RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) | 195 | MockMate release checklist |
@@ -209,36 +204,22 @@ Total: **153 files** after the cleanup deletion (see “Cleanup decisions”). C
 | [skills/mockmate-tech-communication/references/communication-rubric.md](../skills/mockmate-tech-communication/references/communication-rubric.md) | 62 | Communication assessment rubric (v1.0.0) |
 | [skills/mockmate-tech-communication/references/privacy-and-use.md](../skills/mockmate-tech-communication/references/privacy-and-use.md) | 31 | Privacy and responsible use |
 | [spikes/composio-compat/README.md](../spikes/composio-compat/README.md) | 27 | Composio compatibility spike — offline preview policy |
-| [tools/gstack/README.md](../tools/gstack/README.md) | 47 | gstack portable development integration |
+| [tools/gstack/README.md](../tools/gstack/README.md) | 46 | gstack portable development integration |
 | [tools/gstack/vendor/agents-digest/gstack-AGENTS.md](../tools/gstack/vendor/agents-digest/gstack-AGENTS.md) | 36 | gstack digest v1.113.1.0 — regenerate/re-copy after upgrading gstack |
 | [tools/gstack/vendor/review/checklist.md](../tools/gstack/vendor/review/checklist.md) | 268 | Pre-Landing Review Checklist |
 | [tools/gstack/vendor/review/references/blocker-gate.md](../tools/gstack/vendor/review/references/blocker-gate.md) | 53 | Blocker Gate & Calibration Reference |
 | [tools/intent-revision/README.md](../tools/intent-revision/README.md) | 62 | Intent revision replay lab |
 
-### E · Historical / dated record (5)
+### E · Historical / dated record (3)
 
 | File | Lines | First heading |
 | --- | ---: | --- |
 | [.github/PULL_REQUEST_TEMPLATE.md](../.github/PULL_REQUEST_TEMPLATE.md) | 21 | — |
 | [EXECUTION_CHECKLIST.md](../EXECUTION_CHECKLIST.md) | 82 | MockMate Execution Checklist (persistent ledger) |
 | [PULL_REQUEST_TEMPLATE.md](../PULL_REQUEST_TEMPLATE.md) | 40 | — |
-| [docs/MEDIA_PRODUCTION_PLAN.md](MEDIA_PRODUCTION_PLAN.md) | 95 | MockMate Media Production Plan |
-| [docs/engineering/gstack-pilot.md](engineering/gstack-pilot.md) | 82 | Optional gstack workflow pilot |
 
-### F · Internal planning (13)
+### F · Retained execution ledger (1)
 
 | File | Lines | First heading |
 | --- | ---: | --- |
 | [docs/EXECUTION_LEDGER_2026-12-22.md](EXECUTION_LEDGER_2026-12-22.md) | 42 | MockMate Execution Ledger — December 22, 2026 |
-| [docs/MARKETING_CONTENT_PROMPT.md](MARKETING_CONTENT_PROMPT.md) | 86 | MockMate Promotional Content Research & Production Prompt |
-| [docs/fundraising/DEMO_SCRIPT.md](fundraising/DEMO_SCRIPT.md) | 66 | Working product demo — script & verification |
-| [docs/fundraising/DUE_DILIGENCE_CHECKLIST.md](fundraising/DUE_DILIGENCE_CHECKLIST.md) | 86 | Private due-diligence checklist (investor readiness) |
-| [docs/fundraising/FOUNDER_QUESTIONNAIRE.md](fundraising/FOUNDER_QUESTIONNAIRE.md) | 105 | Founder questionnaire — single source for every fundraising [FILL] |
-| [docs/fundraising/FOUNDER_VIDEO_OUTLINE.md](fundraising/FOUNDER_VIDEO_OUTLINE.md) | 46 | One-minute founder video — bullet outline |
-| [docs/fundraising/FUNDING_TRACKER.md](fundraising/FUNDING_TRACKER.md) | 40 | Funding & accelerator opportunity tracker |
-| [docs/fundraising/INVESTOR_DECK.md](fundraising/INVESTOR_DECK.md) | 44 | Investor pitch deck — outline (slide-by-slide) |
-| [docs/fundraising/INVESTOR_DISCOVERY.md](fundraising/INVESTOR_DISCOVERY.md) | 91 | Investor & partner discovery (Phase 11) — researched 2026-12-18 |
-| [docs/fundraising/YC_APPLICATION_DRAFT.md](fundraising/YC_APPLICATION_DRAFT.md) | 127 | YC application draft — Spring 2027 (X27) |
-| [marketing/README.md](../marketing/README.md) | 28 | MockMate marketing |
-| [marketing/agensi-submission.md](../marketing/agensi-submission.md) | 189 | Agensi submission copy — all 9 skills (free listings) |
-| [marketing/discovery-log.md](../marketing/discovery-log.md) | 30 | Customer discovery log |
