@@ -1,6 +1,7 @@
 import { OPENROUTER_FREE_ROUTE } from '../shared/modelRegistry.js'
 import { workspaceTextSize } from './lib/typography.js'
 import React, { useState, useRef, useEffect, useMemo, useId } from 'react'
+import { COMMON_HR_QUESTIONS } from '../shared/commonQuestions.js'
 import { apiFetch } from './lib/apiClient'
 import { useDeepgram } from './useDeepgram'
 import { analyze, liveNudge } from '../shared/delivery.js'
@@ -74,13 +75,6 @@ function Chips({ label, options, value, onChange }) {
     </div>
   )
 }
-const COMMON_HR_QUESTIONS = [
-  'Tell me about yourself.',
-  'Why do you want this role?',
-  'Tell me about a project you are proud of.',
-  'What is a weakness you are working on?',
-  'Tell me about a time you disagreed with a teammate.',
-]
 const textInput = { width: '100%', boxSizing: 'border-box', padding: '10px 12px', background: T.surface2, border: `1px solid ${T.border}`, borderRadius: T.rCtrl, color: T.text1, fontSize: workspaceTextSize(13), fontFamily: T.font }
 
 // Honest listening indicator — soft pulse when active, static dim when not. No fake dancing bars.

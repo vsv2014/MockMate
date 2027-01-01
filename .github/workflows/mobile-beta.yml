@@ -131,11 +131,11 @@ jobs:
           if [ "$SUBMIT_TESTFLIGHT" = true ]; then args+=(--auto-submit-with-profile production); fi
           eas "${args[@]}"
 
-  # Dedicated test PR only, no Apple credentials or publication. Signed device
+  # Same-repository PRs only, no Apple credentials or publication. Signed device
   # builds continue through the separately authorized EAS workflow above.
   ios-simulator:
     needs: verify
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'release/test-v1.7.1'
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: macos-26
     timeout-minutes: 60
     env:

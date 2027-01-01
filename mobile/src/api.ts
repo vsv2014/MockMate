@@ -33,6 +33,8 @@ export type Account = {
   limits: { llmCalls: number | null; sttSeconds: number | null }
 }
 
+export type PracticeReport = { overallScore?: number; summary?: string; improvements?: string[] }
+
 export type SyncedSession = {
   _id: string
   mode: 'live' | 'solo' | 'mock' | 'coding'
@@ -44,7 +46,7 @@ export type SyncedSession = {
   responseStyle?: 'concise' | 'balanced' | 'detailed'
   selectedDocumentIds?: string[]
   createdAt: string
-  score?: Record<string, unknown> | null
+  score?: PracticeReport | null
 }
 
 export type HostedDocument = {
@@ -329,6 +331,12 @@ export const api = {
   endCompanion: (id: string) => request<{ ok: boolean }>(`/companion/${encodeURIComponent(id)}`, { method: 'DELETE', auth: true }),
   createSession: (draft: { mode: string; company: string; role: string; objective: string; title: string; customInstructions: string; responseStyle: string; selectedDocumentIds: string[] }) =>
     request<{ session: SyncedSession }>('/sessions', { method: 'POST', auth: true, body: JSON.stringify({ ...draft, source: 'mobile' }) }),
+  evaluate: (body: Record<string, unknown>) => request<{ report: PracticeReport }>('/api/evaluate', {
+    method: 'POST', auth: true, body: JSON.stringify(body), timeoutMs: 90_000,
+  }),
+  saveScore: (id: string, score: PracticeReport) => request<{ session: SyncedSession }>(`/sessions/${encodeURIComponent(id)}`, {
+    method: 'PATCH', auth: true, body: JSON.stringify({ score }),
+  }),
   updateSession: (id: string, transcript: TranscriptTurn[]) => request<{ session: SyncedSession }>(`/sessions/${encodeURIComponent(id)}`, {
     method: 'PATCH', auth: true, body: JSON.stringify({ transcript }),
   }),

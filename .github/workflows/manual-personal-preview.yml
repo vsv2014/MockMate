@@ -4,7 +4,7 @@ name: Build Isolated Windows Test Preview
 # Never publishes GitHub Releases or updater metadata. Stable release gates are separate.
 on:
   push:
-    branches: ['release/test-v1.7.1']
+    branches: ['release/test-v*']
   workflow_dispatch:
     inputs:
       allow_known_advisories:

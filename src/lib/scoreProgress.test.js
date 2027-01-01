@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { scoreProgress } from './scoreProgress.js'
+import { scoreProgress } from '../../shared/scoreProgress.js'
 
 const row = (ts, score, extra = {}) => ({ id: `s_${ts}`, ts, score, mode: 'solo', label: 'SDE', ...extra })
 
