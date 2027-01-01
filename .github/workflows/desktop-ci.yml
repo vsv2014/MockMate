@@ -54,6 +54,7 @@ jobs:
       - run: npm ci
       - run: npm run verify:architecture
       - run: npm run verify:duplication
+      - run: npm run verify:docs
       - name: Generate dependency SBOM and source-input record
         run: npm run provenance:sbom
         env:
@@ -160,6 +161,7 @@ jobs:
       - run: npm ci
       - run: npm run verify:architecture
       - run: npm run verify:duplication
+      - run: npm run verify:docs
       - name: Verify installed Windows FFmpeg version, codecs, license sidecar and digest
         run: node scripts/verify-recording-ffmpeg.mjs
       - run: npm --prefix backend ci
