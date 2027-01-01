@@ -221,7 +221,7 @@ export default function Jobs({ onHome, noProviders, onSettings, onOpenCareer, on
     return savedJobs.filter(j => (j.status || 'interested') === savedStatusFilter)
   }, [savedJobs, savedStatusFilter])
 
-  const patch = p => { const next = { ...profile, ...p }; setProfile(next); saveProfile(next) }
+  const patch = p => { const next = { ...profile, ...p }; if (!saveProfile(next)) return false; setProfile(next); return true }
 
   const toggleSave = useCallback(job => {
     const list = savedSet.has(savedKeyOf(job)) ? removeSavedJob(job) : saveJob(job)
