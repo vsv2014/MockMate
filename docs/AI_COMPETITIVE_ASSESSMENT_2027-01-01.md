@@ -247,7 +247,7 @@ Classifications: **BETTER** ours is better — preserve · **DONE** already impl
 | 18 | Evaluation harnesses | 6 harnesses: `evals/run.mjs`, `evals/models`, `evals/promptfoo` (real `streamHint`), `evals/rehearsal`, `evals/voice`, `evals/operationsReplay` + new `evals/pilot` | **None** | RAGAS/Inspect/Promptfoo conventions | 4/4 pilot guards; 2307 tests | **Ours is better** by an order of magnitude | No committed answer-quality baseline; live arms unrun | **IMPROVE** (§7 P2-5) |
 | 19 | RAG / memory / isolation | `shared/retrieval.js` chunking + hybrid + diversity rerank + `groundingBlock` with untrusted-data wrapping; lexical fallback; account/Kit scoping; embedding-space guard | Server-side résumé storage; no retrieval; no isolation | SMMBench (register: DEFER); 2612.26750 silent-failure evidence | `shared/retrieval.test.js`, `src/lib/docs.test.js`, `docs.accountIsolation.test.js`, `embeddingCancellation.test.js` | **Ours is better** | Semantic sufficiency unmeasured | **BETTER + EXTERNAL** |
 | 20 | Privacy of free routes | No ZDR/`data_collection` pinning on OpenRouter; Gemini free-tier training note ships in onboarding | Prompts/resumes/audio stored in Firestore/GCS on paid Vertex (no training use, but retained) | OpenRouter docs: default `data_collection:"allow"`; unknown policies assumed retaining | `arms.privacyChecks` in `evals/pilot/out/latest.json` (3 failing) | **Theirs is arguably safer on retention, ours is safer on key custody** | Yes — one request-body parameter | **IMPROVE** (§7 P1-1) |
-| 21 | Multilingual / Hinglish | 11 interview languages (`src/lib/languages.js`), `language` plumbed to prompts and STT | 22 *accent* styles; transcription language env pin `en-US`; a whole commit devoted to ignoring foreign-script ASR artifacts in feedback | — | `api/_lib/languageContract.test.js` | Mixed: ours is language-selection breadth, theirs is accent performance; **they explicitly penalize nothing for ASR artifacts — we must not copy that** | Hinglish code-switching not on main (PR #211) | **EXTERNAL** (§7 P3-4) |
+| 21 | Multilingual / Hinglish | 12 interview languages incl. **Hinglish on main since PR #211 (merged 2027-01-01, after this assessment's baseline head `ff21720`)**: `src/lib/languages.js` maps it to Deepgram `language=multi` + `en-IN` TTS, `src/lib/hinglish.test.js`; `language` plumbed to prompts and STT | 22 *accent* styles; transcription language env pin `en-US`; a whole commit devoted to ignoring foreign-script ASR artifacts in feedback | — | `api/_lib/languageContract.test.js` | Mixed: ours is language-selection breadth, theirs is accent performance; **they explicitly penalize nothing for ASR artifacts — we must not copy that** Hinglish is code-complete on main; its **live-audio acceptance is still open** (PR #211 records Metro/native/API-smoke not run) | **EXTERNAL** (§7 P3-4) |
 
 ## 7. Ranked improvement plan
 
@@ -345,6 +345,15 @@ check could never pass even once the price was fixed — it now asserts against 
 table behaviorally, and `openrouter-free-route-data-policy` calls the shipped helper instead of
 grepping for the word. Lesson recorded: a source-grep assertion is a smoke test, not a check.
 
+**Base moved during review.** The assessment and §5 measurements were taken at `ff21720`. While this
+work was under review `main` advanced (#213 partner pilots, **#211 Hinglish**, #218 skill discovery,
+#219 pricing/distribution doc clarification), so the branch was merged forward to `origin/main`
+before the fixes were opened as their own PR. Re-checked against the new base: the `src/cost.js`
+Gemini row and the Cerebras copy were still stale there, the Hinglish capability is no longer a
+source gap (row 21 and P3-4 updated), and the full suite plus `verify:architecture` /
+`verify:duplication` / `verify:execution-ledger` / `smoke:api` / `build` were re-run — results in the
+PR body.
+
 **Still not verified by these commits** (unchanged from §9): provider-side cache-hit ratio and Groq's
 cached-token rate-limit exemption (needs a live replay), whether any OpenRouter free endpoint fails the
 `deny` filter in practice (needs one authorized probe of `GET /api/v1/endpoints/zdr` plus a live
@@ -390,10 +399,13 @@ deserves measurement, not imitation. Protocol, all inside existing owners:
    synthetic audio only; no customer recordings to any provider outside an authorized environment.
    Decision rule and non-transferability claims recorded in the same file as the numbers.
 
-**P3-4 · Hinglish / code-switching.** `EXTERNAL ACCEPTANCE REQUIRED` — the change exists on
-**open PR #211** (Deepgram `language=multi`, `en-IN` TTS, Roman-script prompt contract, mobile map,
-per-role progress). It needs real audio with a live key and the Devanagari-in-transcript check its
-own body flags. Do not re-implement it here; do not merge it on doc reading alone.
+**P3-4 · Hinglish / code-switching.** `EXTERNAL ACCEPTANCE REQUIRED` — **status changed after the
+baseline head:** PR #211 (Deepgram `language=multi`, `en-IN` TTS, Roman-script prompt contract,
+mobile map, per-role progress) **merged to `main` on 2027-01-01**, so the code path and its unit
+coverage (`src/lib/hinglish.test.js`) are now in the shipped source. What is still missing is exactly
+what that PR declared unrun: real audio with a live key, the Devanagari-in-transcript check, and the
+Metro/native/API-smoke gates. The measurement requirement stands; only the "not on main" framing was
+superseded.
 
 ## 8. Explicitly rejected, with reasons
 

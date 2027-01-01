@@ -729,13 +729,13 @@
   "coverageGaps": [
     {
       "id": "hinglish-code-switching",
-      "state": "not on main",
-      "evidence": "src/lib/languages.js offers Hindi but no Roman-script code-switching STT mapping; open PR #211 adds Deepgram language=multi + en-IN TTS + Hinglish prompt contract",
+      "state": "shipped on main, live-audio acceptance open",
+      "evidence": "PR #211 merged 2027-01-01: src/lib/languages.js now maps Hinglish (Deepgram language=multi, TTS en-IN) and ships src/lib/hinglish.test.js. The PR body itself records that Metro/native/API-smoke runs were NOT executed, so the audio path is source-verified only.",
       "cases": [
         "multi-01",
         "multi-02"
       ],
-      "note": "multi-01 still routes correctly (follow_up) because the classifier is token-based, not language-based. The gap is transcription and spoken-language prompting, not routing."
+      "note": "multi-01/multi-02 route correctly (the classifier is token-based, not language-based). What remains unmeasured is transcription and spoken-language prompting behaviour on real Hinglish audio, not routing."
     }
   ]
 }
