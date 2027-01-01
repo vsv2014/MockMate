@@ -5,5 +5,8 @@
   "description": "Create a practice scenario starter from an explicitly approved public role and job description.",
   "version": "0.1",
   "input": "./input_schema.json",
-  "dockerfile": "../Dockerfile"
+  "dockerfile": "../Dockerfile",
+  "storages": {
+    "dataset": "./dataset_schema.json"
+  }
 }

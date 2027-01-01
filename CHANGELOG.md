@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.8.0 source — unreleased
+
+- Hinglish interview language (desktop, web, mobile) and company name as a speech keyterm.
+- Desktop/web: Solo score progress and common HR starter questions.
+- Desktop, web metadata and mobile versions aligned at 1.8.0. No 1.8.0 native builds or signed releases exist; the published v1.7.0 installer is unchanged.
+
 ## v1.7.1 source test candidate — unreleased
 
 - Align desktop, web source metadata and mobile app/package/lock versions for coordinated personal QA. Separate test artifacts from public distribution; the published v1.7.0 installer remains unchanged.

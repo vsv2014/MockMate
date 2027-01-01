@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { COMMON_HR_QUESTIONS } from '../../../shared/commonQuestions.js'
 import { Alert, AppState, ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioPlayer, useAudioPlayerStatus, useAudioRecorder, useAudioRecorderState } from 'expo-audio'
 import { api, type SyncedSession, type TranscriptTurn, type User } from '../api'
@@ -316,7 +317,28 @@ export function InterviewSession({ session, draft, user, onEnd }: {
       return
     }
     setBusy(true); setError('')
-    try { onEnd((await api.updateSession(session._id, turnsRef.current)).session) }
+    try {
+      let saved = (await api.updateSession(session._id, turnsRef.current)).session
+      if (mockMode && turnsRef.current.some(turn => turn.role === 'candidate')) {
+        // The transcript is already saved; a scoring failure must not trap the user here.
+        try {
+          const { report } = await api.evaluate({
+            config: { domainLabel: draft.role || 'General practice', roundLabel: 'Mobile practice' },
+            transcript: turnsRef.current,
+            profile,
+          })
+          if (typeof report?.overallScore !== 'number') throw new Error('No score returned.')
+          saved = (await api.saveScore(session._id, {
+            overallScore: report.overallScore,
+            summary: String(report.summary || '').slice(0, 2000),
+            improvements: (Array.isArray(report.improvements) ? report.improvements : []).slice(0, 3).map(item => String(item).slice(0, 500)),
+          })).session
+        } catch (cause) {
+          Alert.alert('Saved without a score', cause instanceof Error ? cause.message : 'Scoring is unavailable.')
+        }
+      }
+      onEnd(saved)
+    }
     catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save this session.') }
     finally { setBusy(false) }
   }
@@ -347,6 +369,14 @@ export function InterviewSession({ session, draft, user, onEnd }: {
             </>
           )}
         </View>
+        {!turns.some(turn => turn.role === 'candidate') && !sessionBusy && <View style={{ gap: 8 }}>
+          <Text style={styles.muted}>Or answer a common HR question:</Text>
+          {COMMON_HR_QUESTIONS.map(text => <Pressable key={text} accessibilityRole="button" style={styles.localAction}
+            onPress={() => { setError(''); setTranscript([{ role: 'interviewer', text, kind: 'question', ts: Date.now() }]) }}>
+            <Text style={styles.localActionText}>{text}</Text>
+          </Pressable>)}
+        </View>}
+        <Text style={styles.muted}>When you end practice, your transcript is sent for AI scoring and counts toward your plan.</Text>
         {turns.filter(turn => turn.role === 'candidate').length > 0 && <Text style={styles.progress}>{turns.filter(turn => turn.role === 'candidate').length} answers completed</Text>}
       </> : <>
         <Text style={styles.intro}>Record or type the exact question you heard. MockMate applies this attempt’s playbook and only the documents you selected.</Text>
