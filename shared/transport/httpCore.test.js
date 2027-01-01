@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, httpError } from './errors.js'
-import { cancelResponse, fetchWithDeadline, readLimitedResponseBytes, releaseResponse } from './httpCore.js'
+import { cancelResponse, fetchWithDeadline, readLimitedResponseBytes, releaseResponse, readBoundedJSON } from './httpCore.js'
 import { createStalledResponse } from '../../scripts/test-utils/stalledResponse.js'
 
 afterEach(() => {
@@ -205,5 +205,21 @@ describe('response-lifetime fetch deadlines', () => {
     // A released deadline must not later abort an already-cancelled request.
     await vi.advanceTimersByTimeAsync(5000)
     expect(requestSignal.aborted).toBe(false)
+  })
+})
+
+
+describe('bounded JSON response reader', () => {
+  it('decodes multibyte text split across chunks, rejects malformed UTF-8/JSON without returning raw data', async () => {
+    const bytes=new TextEncoder().encode(JSON.stringify({word:'résumé'}))
+    const stream=new ReadableStream({start(controller){
+      for(const value of bytes) controller.enqueue(Uint8Array.of(value))
+      controller.close()
+    }})
+    await expect(readBoundedJSON(new Response(stream),128)).resolves.toEqual({word:'résumé'})
+    await expect(readBoundedJSON(new Response('SYNTHETIC_UNAPPROVED_CONTENT'),128))
+      .rejects.toMatchObject({message:'Invalid JSON response.',code:'invalid_json'})
+    await expect(readBoundedJSON(new Response(Uint8Array.of(0xff)),128))
+      .rejects.toMatchObject({code:'invalid_json'})
   })
 })

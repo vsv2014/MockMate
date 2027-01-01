@@ -40,6 +40,16 @@ scaling AI spend. No proprietary employer code or confidential information.
 | RELEASE-MOBILE | Published Android/iOS builds | Blocked — external | Offline Expo exports + `mobile:verify` green (ledger DIST-AND/DIST-IOS) | EAS project link, Android keystore, Apple Developer identity — supplied via secret stores, never chat |
 | MANAGED-LIVE | Live-provider compatibility (hosted auth, Managed AI/STT, connectors with real credentials) | Blocked — external | Contract/fixture tests only by design; see `docs/MANAGED_E2E_VERIFICATION.md` exit codes | Dedicated provider credentials + Mongo in a non-sandbox environment |
 
+| PARTNER-AGENSI | Portable role-kit and rehearsal skill pilot | Blocked — external | Existing role kit and feedback; package regression and independent local manual ZIP install; see docs/PARTNER_ACCEPTANCE.md | Authorized independent agent and participant pilot, consent and acceptance |
+| PARTNER-ANG | ANG Skills compatibility and publication | Blocked — external | Canonical manifest/package and local install checks | Authorized publisher account, real platform install, eligibility/payout and marketplace moderation |
+| PARTNER-RESUME | Reactive Resume interoperability and mobile import | Implemented | Shared parser, desktop/mobile preview-confirm tests, omission of hidden/private fields | Authorized interoperability/fidelity acceptance, physical mobile QA; no external sync/export claims |
+| PARTNER-AGENTCALL | Duo/Room voice, transcription and feedback pilot | Implemented | Unrouted consent- and owner-scoped server contracts; voice/lifecycle and feedback fixture tests | Durable reservation/reconciliation and revocation, trusted route/UI integration, approved provider access/spend/retention and physical meeting QA |
+| PARTNER-SPROUTS | Managed optional Jobs intelligence | Implemented | Shared aggregate contract, authenticated hosted-only route, Jobs pilot and synthetic accounting fixtures; disabled by default | Approved data rights and schema, durable entitlement/ledger/reconciliation, approved provider access/spend and hosted acceptance |
+| PARTNER-UNSTOP | Institutional practice cohorts and reporting | Implemented | Unrouted tenant-scoped in-memory pilot and synthetic demo, small-cohort privacy and learner consent/erasure tests | Durable account-aware storage, authenticated routes/UI, trusted grade and role revocation, privacy review and institutional approval |
+| PARTNER-APIFY | Public-role Actor and MCP distribution | Blocked — external | Staged local INPUT/OUTPUT and default dataset schema tests; narrow file boundary | Authorized hosted container build, MCP installation/readback, rights/economics and marketplace acceptance |
+| PARTNER-ASE | Agent Skill Exchange installation/listing | Blocked — external | Nine canonical skill packages independently extracted and byte-verified in local disposable directory | Authorized external agent install/execute/remove and publisher listing approval |
+| PARTNER-HIREPRISE | HackCulture/HirePrise commercial-scope validation | Blocked — external | Public research only, no asserted relationship | Authorized counterpart and confirmed scope, consent and contractual approval |
+
 ## Implemented but not used
 
 | Item | Where | Disposition |
@@ -52,6 +62,10 @@ scaling AI spend. No proprietary employer code or confidential information.
 | Local recording feature code | `electron/recording-*.cjs` | Implemented in source, intentionally absent from the published installer pending RECORDING blockers |
 | Eval harnesses | `evals/` | Development evidence tooling (benchmarks/replays), not runtime code — by design |
 
+| AgentCall vendor adapters and pilot lifecycle | backend/src/partners/agentCall*.js | Dev-only, unrouted until durable entitlement/settlement, revocation, consent interface and approved live-provider acceptance |
+| Institutional pilot | backend/src/institutionalPilot.js, scripts/institutional-pilot-demo.mjs | Dev-only synthetic fixture; unrouted until authenticated durable tenant storage and institutional approval |
+| Managed Sprouts Jobs pilot | backend/src/routes/sproutsJobs.js, backend/src/partners/sproutsJobsService.js, src/SproutsJobsPilot.jsx | Route and UI wired; fail-closed without real durable entitlement and accounting, not a production provider connector |
+
 ## Genuine external blockers
 
 - **Composio live trial (CONN-COMPOSIO):** account owner creates the Composio
@@ -63,6 +77,8 @@ scaling AI spend. No proprietary employer code or confidential information.
   determination, Authenticode certificate, physical-device QA.
 - **Mobile release identity (RELEASE-MOBILE):** EAS project, Android keystore,
   Apple Developer enrollment — via secret stores only.
+
+- **Partner opportunities:** per-partner blockers, consent/rights/accounting requirements and independent acceptance runbook in docs/PARTNER_ACCEPTANCE.md; no hosted, provider, physical, publication, marketplace or commercial acceptance inferred from local fixtures.
 
 ## Deterministic checks
 
@@ -79,4 +95,4 @@ scaling AI spend. No proprietary employer code or confidential information.
 | Composio local readiness | `npm run check:composio` | Server env present (local only; exit 2 = not configured) |
 | Exact-head PR CI | `verify`, `verify-desktop`, `windows-tests`, Vercel preview | Everything above on the candidate commit |
 
-Last updated: 2026-12-22, PR #210 (see branch git log for the latest commit).
+Last updated: partner-opportunity integration atop main after PR #212 (see branch git log for the latest commit).

@@ -32,24 +32,39 @@ const sections = {
   education: ['Education', ['degree', 'studyType', 'area', 'institution', 'school', 'grade', 'score', 'location']],
   projects: ['Projects', ['name', 'title']],
   skills: ['Skills', ['name', 'level']],
-  certifications: ['Certifications', ['name', 'issuer']],
+  certifications: ['Certifications', ['title', 'name', 'issuer']],
   awards: ['Awards', ['title', 'awarder']],
-  publications: ['Publications', ['name', 'publisher']],
+  publications: ['Publications', ['title', 'name', 'publisher']],
   volunteer: ['Volunteer', ['position', 'organization', 'location']],
   languages: ['Languages', ['language', 'name', 'fluency', 'level']],
   interests: ['Interests', ['name']],
 };
+const legacyCustom = ['Additional experience', ['name', 'location']];
+// Legacy custom sections have no semantic type. Import only clear career
+// headings, not arbitrary custom text that may contain contact/letter data.
+const legacyCareerHeadings = new Set([
+  'training', 'courses', 'coursework', 'professional development', 'work experience',
+  'additional experience', 'volunteer experience', ...Object.values(sections).map(([title]) => title.toLowerCase()),
+]);
+const isCareerType = type => typeof type === 'string' && (type === 'summary' || Object.hasOwn(sections, type));
+const sectionTitle = (section, fallback) => plain(section.title) || plain(section.name) || fallback.toUpperCase();
+const levelLabel = row => Number.isInteger(row.level) && row.level >= 1 && row.level <= 5 ? 'Level ' + row.level + '/5' : '';
 
-function sectionRows(section, name) {
+function sectionRows(section, name, schema = sections[name]) {
   if (!visible(section)) return [];
   const rows = section.items;
   if (!Array.isArray(rows)) return [];
   if (rows.length > 1000) throw new Error('Too many résumé entries. Export a smaller résumé.');
-  const [fallback, fields] = sections[name];
+  const [fallback, fields] = schema;
   const result = [];
   for (const row of rows) {
     if (!visible(row)) continue;
-    const heading = joined([...fields.map(k => row[k]), dates(row)]);
+    if (name === 'summary') {
+      const content = plain(row.content);
+      if (content) result.push(content);
+      continue;
+    }
+    const heading = joined([...fields.map(k => row[k]), dates(row), ...(name === 'skills' || name === 'languages' ? [levelLabel(row)] : [])]);
     const details = [plain(row.description), plain(row.summary), plain(row.companyDescription), list(row.keywords), list(row.highlights)];
     if (Array.isArray(row.roles)) {
       if (row.roles.length > 1000) throw new Error('Too many résumé roles. Export a smaller résumé.');
@@ -58,7 +73,7 @@ function sectionRows(section, name) {
     const item = [heading, ...details.filter(Boolean)].filter(Boolean).join('\n');
     if (item) result.push(item);
   }
-  return result.length ? [plain(section.title) || plain(section.name) || fallback.toUpperCase(), ...result] : [];
+  return result.length ? [sectionTitle(section, fallback), ...result] : [];
 }
 
 /** Returns career text, not a full visual/template round-trip. The preview must
@@ -71,14 +86,36 @@ export function parseReactiveResumeJSON(raw) {
   catch { throw new Error('Choose a valid Reactive Resume JSON export.'); }
   const data = object(decoded?.data) ? decoded.data : decoded;
   if (!object(data) || !object(data.basics) || !object(data.sections)
-      || !Object.keys(sections).some(key => object(data.sections[key])))
+      || !(Object.keys(sections).some(key => object(data.sections[key]))
+        || object(data.sections.summary) || object(data.summary)
+        || object(data.sections.custom)
+        || (Array.isArray(data.customSections) && data.customSections.some(s => object(s) && isCareerType(s.type)))))
     throw new Error('Unsupported résumé JSON. Export a Reactive Resume document as JSON.');
   const base = data.basics;
-  const blocks = [joined([base.name, base.headline, typeof base.location === 'string' ? base.location : ''])];
+  const blocks = visible(base)
+    ? [joined([base.name, base.headline, typeof base.location === 'string' ? base.location : ''])]
+    : [];
   const summary = data.summary ?? data.sections.summary;
-  if (visible(summary) && plain(summary.content)) blocks.push(['SUMMARY', plain(summary.content)].join('\n'));
+  if (visible(summary) && plain(summary.content)) blocks.push([sectionTitle(summary, 'Summary'), plain(summary.content)].join('\n'));
   for (const key of Object.keys(sections)) {
     const rows = sectionRows(data.sections[key], key);
+    if (rows.length) blocks.push(rows.join('\n\n'));
+  }
+  // Current exports have typed custom sections; v4 has a map of generic
+  // custom entries. Keep known career fields only and never import contacts,
+  // references, cover letters, links, or arbitrary custom metadata.
+  const olderCustom = object(data.sections.custom) ? Object.values(data.sections.custom) : [];
+  const currentCustom = Array.isArray(data.customSections) ? data.customSections : [];
+  if (olderCustom.length + currentCustom.length > 1000) throw new Error('Too many résumé sections. Export a smaller résumé.');
+  for (const section of olderCustom) {
+    if (!object(section) || !legacyCareerHeadings.has(plain(section.name || section.title).toLowerCase())) continue;
+    const rows = sectionRows(section, 'legacy-custom', legacyCustom);
+    if (rows.length) blocks.push(rows.join('\n\n'));
+  }
+  for (const section of currentCustom) {
+    if (!object(section) || !isCareerType(section.type)) continue;
+    const schema = section.type === 'summary' ? ['Summary', []] : sections[section.type];
+    const rows = sectionRows(section, section.type, schema);
     if (rows.length) blocks.push(rows.join('\n\n'));
   }
   const text = blocks.filter(Boolean).join('\n\n').trim();

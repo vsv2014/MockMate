@@ -8,7 +8,7 @@
 //   node scripts/skill-package.mjs validate [skill-dir]
 //   node scripts/skill-package.mjs build [skill-dir]
 //   node scripts/skill-package.mjs package [skill-dir] [out-dir]
-import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, lstatSync, writeFileSync, mkdirSync, rmSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -21,6 +21,14 @@ const DEFAULT_DIST_DIR = join(DEFAULT_SKILLS_DIR, 'dist')
 const ZIP_EPOCH = { time: 0, date: 0x21 }
 
 const ALLOWED_URL_HOSTS = new Set(['github.com', 'agentskills.io', 'skills.sh'])
+const PUBLIC_ROOT_FILES = new Set(['SKILL.md', 'README.md', 'LICENSE'])
+function isPublicSkillFile(rel) {
+  if (PUBLIC_ROOT_FILES.has(rel)) return true
+  const parts = rel.split('/')
+  return parts.length >= 2 && ['references', 'assets', 'scripts'].includes(parts[0])
+    && parts.every(part => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(part))
+    && /\.(md|txt|json|mjs|js|py|sh)$/.test(rel)
+}
 const NETWORK_PATTERNS = [
   /\bfetch\s*\(/,
   /\bXMLHttpRequest\b/,
@@ -39,7 +47,7 @@ export function parseFrontmatter(content) {
   if (end === -1) throw new Error('SKILL.md frontmatter is not closed.')
   const raw = content.slice(3, end)
   const body = content.slice(end + 4).replace(/^\r?\n/, '')
-  const data = {}
+  const data = Object.create(null)
   let currentMap = null
   for (const line of raw.split(/\r?\n/)) {
     if (!line.trim() || line.trim().startsWith('#')) continue
@@ -49,10 +57,10 @@ export function parseFrontmatter(content) {
       continue
     }
     const kv = line.match(/^([A-Za-z0-9_-]+):\s*(.*)$/)
-    if (!kv) throw new Error(`Invalid frontmatter line: ${line}`)
+    if (!kv) throw new Error('Invalid frontmatter line.')
     const [, key, value] = kv
     if (value === '') {
-      data[key] = {}
+      data[key] = Object.create(null)
       currentMap = key
     } else {
       data[key] = unquote(value)
@@ -84,8 +92,16 @@ export function validateSkill(skillDir) {
   const errors = []
   const dir = resolve(skillDir)
   const dirName = basename(dir)
+  const invalid = errors => ({ errors, name: null, version: null, license: null, files: [] })
+  if (!existsSync(dir)) return invalid(['Missing skill directory'])
+  if (lstatSync(dir).isSymbolicLink()) return invalid(['Unsupported symlink skill directory.'])
+  if (!lstatSync(dir).isDirectory()) return invalid(['Skill directory required.'])
+  const symlinks = []
+  const files = listFiles(dir, dir, symlinks)
+  if (symlinks.length) return invalid(symlinks.map(rel =>
+    `Unsupported symlink: ${rel} (skills must contain regular files only).`))
   const skillMdPath = join(dir, 'SKILL.md')
-  if (!existsSync(skillMdPath)) return { errors: ['Missing SKILL.md'], name: null, version: null, license: null, files: [] }
+  if (!files.includes('SKILL.md')) return invalid(['Missing SKILL.md'])
   const content = readFileSync(skillMdPath, 'utf8')
   let data, body
   try {
@@ -98,7 +114,7 @@ export function validateSkill(skillDir) {
   if (typeof name !== 'string' || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(name) || name.length > 64 || name.includes('--')) {
     errors.push('name must be 1-64 chars, lowercase letters/numbers/hyphens, no leading/trailing or consecutive hyphens.')
   }
-  if (name !== dirName) errors.push(`name "${name}" must match parent directory "${dirName}".`)
+  if (name !== dirName) errors.push('name must match parent directory.')
 
   const description = data.description
   if (typeof description !== 'string' || description.length === 0 || description.length > 1024) {
@@ -106,7 +122,7 @@ export function validateSkill(skillDir) {
   }
   if (!data.license || typeof data.license !== 'string') errors.push('license is required (explicit license).')
   else if (data.license !== 'MIT') {
-    errors.push(`license must be "MIT" (declared "${data.license}"); the skill LICENSE file and repository core are MIT.`)
+    errors.push('license must be "MIT"; the skill LICENSE file and repository core are MIT.')
   }
   if (data.compatibility !== undefined && (typeof data.compatibility !== 'string' || data.compatibility.length > 500)) {
     errors.push('compatibility must be 1-500 characters when present.')
@@ -125,17 +141,17 @@ export function validateSkill(skillDir) {
 
   // Referenced files must exist (one level deep from skill root per spec).
   const refPattern = /\]\((references\/[^)\s]+|assets\/[^)\s]+|scripts\/[^)\s]+)\)/g
-  for (const match of body.matchAll(refPattern)) {
-    const rel = match[1]
-    if (!existsSync(join(dir, rel))) errors.push(`Referenced file missing: ${rel}`)
-  }
+  const references = [...body.matchAll(refPattern)].map(match => match[1])
 
-  // No symlinks: they are unsupported in skill packages and can leak
-  // arbitrary filesystem content when zipped.
-  const symlinks = []
-  const files = listFiles(dir, dir, symlinks)
-  for (const rel of symlinks) errors.push(`Unsupported symlink: ${rel} (skills must contain regular files only).`)
+  for (const rel of references) {
+    if (!files.includes(rel) || !isPublicSkillFile(rel))
+      errors.push(`Referenced file missing or not a public package file: ${rel}`)
+  }
   for (const rel of files) {
+    if (!isPublicSkillFile(rel)) {
+      errors.push(`Unexpected public skill file: ${rel} (only documented portable resources are packaged).`)
+      continue
+    }
     if (!/\.(md|txt|json|mjs|js|py|sh)$/.test(rel)) continue
     const text = readFileSync(join(dir, rel), 'utf8')
     for (const pattern of NETWORK_PATTERNS) {
@@ -144,7 +160,7 @@ export function validateSkill(skillDir) {
     if (/\.\.\//.test(text) && rel === 'SKILL.md') errors.push('SKILL.md must not reference parent directories.')
   }
 
-  if (!existsSync(join(dir, 'LICENSE'))) errors.push('Missing LICENSE file (explicit license required).')
+  if (!files.includes('LICENSE')) errors.push('Missing LICENSE file (explicit license required).')
   else if (!/MIT License/i.test(readFileSync(join(dir, 'LICENSE'), 'utf8').slice(0, 200))) {
     errors.push('LICENSE must be the MIT license text.')
   }
