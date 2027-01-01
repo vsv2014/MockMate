@@ -5,6 +5,7 @@ import { api, type SyncedSession, type TranscriptTurn, type User } from '../api'
 import { LOCAL_RECORDING_LIMITS, type LocalRecording, type LocalRecordingPurpose } from '../domain/localRecordings'
 import { discardTemporaryRecording, localRecordingStore } from '../domain/localRecordingAdapter'
 import { isGuidedPracticeMode, sttLanguage, type SessionDraft } from '../domain/session'
+import { buildNextFocus } from '../../../shared/contracts/nextFocus.js'
 import { theme as T } from '../theme'
 
 type PendingRecording = { uri: string; durationSeconds: number; purpose: LocalRecordingPurpose }
@@ -158,8 +159,25 @@ export function InterviewSession({ session, draft, user, onEnd }: {
     try {
       const query = [...current].reverse().find(turn => turn.role === 'interviewer')?.text || `${draft.company} ${draft.role} ${draft.objective}`
       const extraContext = await contextFor(query)
+      // The canonical interviewer-turn config lives in shared/contracts/nextFocus.js
+      // so mobile and desktop ask for the same interviewer behaviour on one account.
+      const config = buildNextFocus({
+        targetRole: draft.role,
+        targetCompany: draft.company,
+        objective: draft.objective,
+        interviewType: draft.interviewType,
+        voiceStyle: draft.voiceStyle,
+        yearsExp: draft.yearsExp,
+        hasResume: !!draft.resume,
+        hasJobDescription: !!draft.jobDescription,
+        followupDepth: draft.followupDepth,
+        relentless: draft.relentless,
+        difficulty: draft.difficulty,
+        domainLabel: draft.role || 'General practice',
+        roundLabel: draft.mode === 'solo' ? 'Mobile solo' : 'Mobile mock',
+      })
       const { turn } = await api.nextInterviewTurn({
-        config: { domainLabel: draft.role || 'General practice', roundLabel: draft.mode === 'solo' ? 'Mobile solo' : 'Mobile mock', focus: draft.objective, followupDepth: 'normal', relentless: false },
+        config,
         transcript: current,
         profile,
         language: interviewLanguage,

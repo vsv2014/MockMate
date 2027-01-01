@@ -15,6 +15,7 @@ import { activeAccountScope } from './lib/accountScope'
 import { createSessionId, createGeneration, hasEnoughAnswerLength } from './lib/sessionGen'
 import { retrieveContext, warmDocs, addDoc, getSelectedDocIds, getKitSelectedDocIds } from './lib/docs'
 import { buildInterviewConfig, CUSTOM_INSTRUCTIONS_STORE_MAX, CUSTOM_INSTRUCTIONS_PACK_MAX } from './lib/interviewConfig'
+import { buildNextFocus } from '../shared/contracts/nextFocus.js'
 import Documents from './Documents'
 import CustomPromptStudio from './components/CustomPromptStudio'
 import { extractPdfText } from './pdf'
@@ -217,15 +218,25 @@ export default function Solo({ onHome, noProviders, initialProfile, kitId, kitNa
 
   // Fold the setup choices into the interview config. `focus` is the freeform steer the
   // engine already understands, so type + company + JD/resume cues actually change questions.
-  const focusText = [
-    `${interviewType} interview`,
-    profile.targetCompany ? `for ${profile.targetCompany}` : '',
-    voiceStyle ? `interviewer tone: ${voiceStyle}` : '',
-    profile.yearsExp ? `seniority: ${profile.yearsExp}` : '',
-    profile.jobDescription ? 'ground questions in the pasted job description' : '',
-    profile.resume ? 'ground questions in the candidate resume projects' : '',
-  ].filter(Boolean).join(' — ')
-  const config = { domainLabel: profile.targetRole || 'General', roundLabel: 'Interview', focus: focusText, followupDepth, relentless, interviewType, difficulty: followupDepth, voiceStyle }
+  // The canonical shape lives in shared/contracts/nextFocus.js so desktop and mobile
+  // ask for the same interviewer behaviour on the same account.
+  const config = buildNextFocus({
+    targetRole: profile.targetRole,
+    targetCompany: profile.targetCompany,
+    // The Kit's focus notes (or the candidate's custom prompt) are the candidate's
+    // own steer on what to be asked about.
+    objective: profile.customPrompt,
+    interviewType,
+    voiceStyle,
+    yearsExp: profile.yearsExp,
+    hasResume: !!profile.resume,
+    hasJobDescription: !!profile.jobDescription,
+    followupDepth,
+    relentless,
+    difficulty: followupDepth,
+    domainLabel: profile.targetRole || 'General',
+    roundLabel: 'Interview',
+  })
 
   function cancelAutoSubmit() {
     clearTimeout(silenceTimer.current)
