@@ -137,6 +137,34 @@ describe('Composio gateway connector', () => {
     assert.deepEqual(gateway.state('account-a').accounts, [])
   })
 
+  it('survives transient poll failures while the user completes browser authorization', async () => {
+    let failures = 0
+    adapter.getConnection = async () => {
+      failures += 1
+      if (failures <= 2) throw new Error('Composio connector request failed (HTTP 502)')
+      return { status: 'ACTIVE', connectedAccountId: 'conn_fixture_1' }
+    }
+    const { flowId } = await gateway.startComposio('account-a')
+    assert.equal((await gateway.pollFlow('account-a', flowId)).status, 'pending')
+    assert.equal((await gateway.pollFlow('account-a', flowId)).status, 'pending')
+    const connected = await gateway.pollFlow('account-a', flowId)
+    assert.equal(connected.status, 'connected')
+    assert.equal(connected.account.provider, 'composio')
+  })
+
+  it('ends the flow on terminal poll failures instead of polling forever', async () => {
+    adapter.getConnection = async () => { throw new Error('Composio connector is not configured on this server') }
+    const { flowId } = await gateway.startComposio('account-a')
+    await assert.rejects(gateway.pollFlow('account-a', flowId), /not configured/)
+    await assert.rejects(gateway.pollFlow('account-a', flowId), /not found/)
+  })
+
+  it('rejects an overlong authorization link instead of silently truncating it', async () => {
+    adapter.link = async () => ({ connectionId: 'conn_fixture_1', redirectUrl: 'https://connect.example/' + 'x'.repeat(2100) })
+    await assert.rejects(gateway.startComposio('account-a'), /usable authorization link/)
+    assert.deepEqual(opened, [])
+  })
+
   it('fails closed when no server adapter is configured', async () => {
     gateway.close()
     rmSync(dir, { recursive: true, force: true })

@@ -41,6 +41,18 @@ describe('desktop Composio backend transport', () => {
     await expect(adapter.link({ userId: 'owner-a' })).rejects.toThrow(/not configured/)
   })
 
+  it('turns a missing/failed session-token read into a sign-in error, never a raw fs error', async () => {
+    const fetchImpl = vi.fn()
+    const adapter = createComposioBackendAdapter({
+      baseUrl: 'http://localhost:4000',
+      getToken: async () => { throw new Error("ENOENT: no such file or directory, open 'auth-token.bin'") },
+      fetchImpl,
+    })
+    await expect(adapter.link({ userId: 'owner-a' })).rejects.toThrow(/Sign in/)
+    await expect(adapter.link({ userId: 'owner-a' })).rejects.not.toThrow(/ENOENT/)
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
   it('fails before any network call when signed out', async () => {
     const fetchImpl = vi.fn()
     const adapter = createComposioBackendAdapter({ baseUrl: 'http://localhost:4000', getToken: async () => null, fetchImpl })

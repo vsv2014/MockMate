@@ -79,4 +79,4 @@ scaling AI spend. No proprietary employer code or confidential information.
 | Composio local readiness | `npm run check:composio` | Server env present (local only; exit 2 = not configured) |
 | Exact-head PR CI | `verify`, `verify-desktop`, `windows-tests`, Vercel preview | Everything above on the candidate commit |
 
-Last updated: PR #210 (`792b5c4`), 2026-12-22.
+Last updated: 2026-12-22, PR #210 (see branch git log for the latest commit).

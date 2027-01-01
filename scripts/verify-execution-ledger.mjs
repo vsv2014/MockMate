@@ -25,14 +25,23 @@ export function evaluateLedger(markdown) {
     if (!text.includes(section)) problems.push(`missing required section: ${section}`)
   }
   const rows = []
-  let inRequirements = false
+  const unusedRows = []
+  let section = null
   for (const line of text.split('\n')) {
     const trimmed = line.trim()
-    if (trimmed.startsWith('## ')) { inRequirements = trimmed === '## Requirements'; continue }
-    if (!inRequirements || !trimmed.startsWith('|')) continue
+    if (trimmed.startsWith('## ')) { section = trimmed; continue }
+    if (!trimmed.startsWith('|')) continue
     const cells = trimmed.split('|').slice(1, -1).map(cell => cell.trim().replace(/`/g, ''))
-    if (!cells.length || cells[0] === 'ID' || cells.every(cell => /^:?-{2,}:?$/.test(cell))) continue
-    rows.push(cells)
+    if (!cells.length || cells[0] === 'ID' || cells[0] === 'Item' || cells.every(cell => /^:?-{2,}:?$/.test(cell))) continue
+    if (section === '## Requirements') rows.push(cells)
+    else if (section === '## Implemented but not used') unusedRows.push(cells)
+  }
+  if (text.includes('## Implemented but not used')) {
+    if (!unusedRows.length) problems.push('Implemented-but-not-used register has no rows')
+    for (const cells of unusedRows) {
+      if (!cells[1] || cells[1] === '—')
+        problems.push(`${cells[0] || '(unnamed)'}: register rows must carry a disposition`)
+    }
   }
   if (!rows.length) problems.push('no requirement rows found')
   const seen = new Set()

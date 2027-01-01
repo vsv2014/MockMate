@@ -6,7 +6,7 @@ const NOTES_ID = 'notesFile99'
 const jdText = 'Senior Frontend Engineer JD: Angular, accessibility, Hyderabad hybrid.'
 const notesText = 'Project notes: led the design-system migration to Angular signals.'
 
-function fakeClient({ status = 'ACTIVE', owner = 'owner-a', failWith = null } = {}) {
+function fakeClient({ status = 'ACTIVE', owner = 'owner-a', failWith = null, downloadData = null } = {}) {
   const calls = []
   const files = {
     [JD_ID]: { id: JD_ID, name: 'Senior Frontend Engineer JD', mimeType: 'application/vnd.google-apps.document', modifiedTime: '2026-12-01T00:00:00Z' },
@@ -44,7 +44,7 @@ function fakeClient({ status = 'ACTIVE', owner = 'owner-a', failWith = null } = 
           return { successful: true, error: null, data: { content: jdText } }
         }
         if (slug === DRIVE_READ_ONLY_TOOLS.downloadFile) {
-          return { successful: true, error: null, data: { file: { download_url: 'https://staging.example/fixture-notes' } } }
+          return { successful: true, error: null, data: downloadData ?? { file: { download_url: 'https://staging.example/fixture-notes' } } }
         }
         if (slug === DRIVE_READ_ONLY_TOOLS.about) {
           return { successful: true, error: null, data: { user: { emailAddress: 'owner@example.com' } } }
@@ -107,6 +107,16 @@ describe('Composio Drive server adapter', () => {
     const source = await adapter.readSource({ userId: 'owner-a', connectedAccountId: 'conn_1', sourceId: NOTES_ID })
     expect(source.text).toBe(notesText)
     expect(fetchImpl).toHaveBeenCalledWith('https://staging.example/fixture-notes', expect.objectContaining({ redirect: 'error' }))
+  })
+
+  it('never fetches a generic page URL (e.g. webViewLink) as if it were document text', async () => {
+    const fetchImpl = vi.fn(async () => new Response('<html>drive page</html>'))
+    const adapter = adapterWith(fakeClient({
+      downloadData: { file: { webViewLink: 'https://drive.google.com/file/view/notes' } },
+    }), { fetchImpl })
+    await expect(adapter.readSource({ userId: 'owner-a', connectedAccountId: 'conn_1', sourceId: NOTES_ID }))
+      .rejects.toThrow(/no readable text/)
+    expect(fetchImpl).not.toHaveBeenCalled()
   })
 
   it('uses the known-revision fast path without downloading content', async () => {

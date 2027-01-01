@@ -40,6 +40,12 @@ describe('evaluateLedger', () => {
     expect(problems.join(' ')).toMatch(/CONN-1.*Verified/)
   })
 
+  it('requires a disposition on every implemented-but-not-used register row', () => {
+    const broken = valid.replace('| spike | superseded |', '| spike | — |')
+    const { problems } = evaluateLedger(broken)
+    expect(problems.join(' ')).toMatch(/spike.*disposition/)
+  })
+
   it('rejects Blocked rows without a named blocker', () => {
     const broken = valid.replace('Dedicated Composio + Google account from account owner', '—')
     const { problems } = evaluateLedger(broken)

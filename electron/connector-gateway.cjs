@@ -355,9 +355,12 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
     ensureEncryption()
     const adapter = requireComposioAdapter()
     const link = await adapter.link({ userId: owner })
-    const redirectUrl = clean(link?.redirectUrl, 2000)
-    const connectionId = clean(link?.connectionId, 200)
-    if (!redirectUrl || !connectionId) fail('Composio did not return an authorization link')
+    // Never silently truncate: a shortened redirect URL or connection id
+    // would authorize a different (or broken) connection than the server made.
+    const redirectUrl = String(link?.redirectUrl ?? '')
+    const connectionId = String(link?.connectionId ?? '')
+    if (!redirectUrl || redirectUrl.length > 2000 || !connectionId || connectionId.length > 200)
+      fail('Composio did not return a usable authorization link')
     const id = newFlow(owner, 'composio', { status: 'pending', connectionId })
     try {
       await openExternal(redirectUrl)
@@ -395,9 +398,22 @@ function createConnectorGateway({ userData, safeStorage, openExternal, currentOw
     if (flow.provider === 'composio') {
       if (flow.polling) return { status: 'pending' }
       flow.polling = true
-      try { return await pollComposio(owner, id, flow) }
-      catch (error) { flows.delete(id); throw error }
-      finally { flow.polling = false }
+      try {
+        const result = await pollComposio(owner, id, flow)
+        flow.pollFailures = 0
+        return result
+      } catch (error) {
+        // A transient account-server/network failure must not kill a browser
+        // authorization the user may still be completing. Terminal failures
+        // (auth, owner change, not configured) end the flow immediately;
+        // transient ones are bounded so polling cannot spin forever.
+        const message = String(error?.message || '')
+        const terminal = /not configured|authorization|account changed|401|403|sign in|different/i.test(message)
+        flow.pollFailures = (flow.pollFailures || 0) + 1
+        if (!terminal && flow.pollFailures <= 20) return { status: 'pending', retryAfterMs: 5500 }
+        flows.delete(id)
+        throw error
+      } finally { flow.polling = false }
     }
     if (flow.provider !== 'github') return { status: 'pending' }
     // A renderer tick can arrive after the poll interval while the previous

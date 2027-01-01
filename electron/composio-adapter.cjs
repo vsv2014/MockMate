@@ -16,7 +16,8 @@ function createComposioBackendAdapter({ baseUrl, getToken, fetchImpl = fetch, ti
   if (typeof getToken !== 'function') fail('Composio connector requires the signed-in MockMate session')
   const base = String(baseUrl).replace(/\/+$/, '')
   async function request(path, { method = 'GET', body } = {}) {
-    const token = await getToken()
+    let token = null
+    try { token = await getToken() } catch { token = null }
     if (!token) fail('Sign in to a MockMate account before using Composio connectors')
     const response = await fetchImpl(base + path, {
       method,

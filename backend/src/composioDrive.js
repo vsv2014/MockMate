@@ -136,9 +136,10 @@ export function createComposioDriveAdapter({
     if (typeof data === 'string' && data.trim()) return data
     const inline = firstStringDeep(data, ['content', 'text', 'plain_text', 'plainText'])
     if (inline && inline.length <= MAX_DRIVE_TEXT_BYTES * 4) return inline
+    // Only download-specific locations: a generic page URL (e.g. a Drive
+    // webViewLink) must never be fetched and mistaken for document text.
     const url = firstStringDeep(data, ['download_url', 'downloadUrl', 'presigned_url', 'presignedUrl', 'download_link'])
       || firstStringDeep(data?.file || {}, ['url'])
-      || firstStringDeep(data, ['url'])
     if (url) return fetchTextFromUrl(url)
     throw failure('Selected Drive source has no readable text content')
   }
