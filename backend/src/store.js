@@ -674,7 +674,11 @@ async function makeMongoBackend() {
         User.deleteOne({ _id: id }, { session }),
         Usage.deleteMany({ userId: id }, { session }),
         SttTicket.deleteMany({ userId: id }, { session }),
-        SttStreamRegistry.updateOne({ _id: streamRegistryId }, { $pull: { claims: { userId: String(id) } } }),
+        SttStreamRegistry.updateOne(
+          { _id: streamRegistryId },
+          { $pull: { claims: { userId: String(id) } } },
+          { session },
+        ),
       ])
       return result.deletedCount === 1
     },

@@ -8,6 +8,17 @@ import {
 const listen = 'model=nova-3&encoding=linear16&sample_rate=16000&channels=1&interim_results=true&smart_format=true&punctuate=true&utterance_end_ms=1200&vad_events=true&endpointing=300&language=en-US'
 const url = '/api/stt-stream?' + listen
 const sleep = ms => new Promise(r => setTimeout(r, ms))
+const waitFor = async (predicate, timeoutMs = 1_000) => {
+  const deadline = Date.now() + timeoutMs
+  while (!predicate()) {
+    if (Date.now() >= deadline) throw new Error('Timed out waiting for test condition')
+    await sleep(1)
+  }
+}
+const closeOutcome = (ws, timeoutMs = 250) => Promise.race([
+  new Promise(resolve => ws.addEventListener('close', event => resolve(event.code), { once: true })),
+  sleep(timeoutMs).then(() => 'timeout'),
+])
 
 function maskedFrame(opcode, payload, { fin = true } = {}) {
   const data = Buffer.isBuffer(payload) ? payload : Buffer.from(payload)
@@ -26,8 +37,10 @@ class StubProvider extends EventTarget {
   bufferedAmount = 0
   sent = []
   closed = false
+  closeCalls = 0
   send(frame) { this.sent.push(frame) }
   close() {
+    this.closeCalls += 1
     if (this.closed) return
     this.closed = true
     const e = new Event('close')
@@ -38,9 +51,10 @@ class StubProvider extends EventTarget {
   emitText(text) { this.dispatchEvent(new MessageEvent('message', { data: text })) }
 }
 
-async function testRig({ maxSeconds = STT_LEASE_SECONDS, originAllowed = () => true, limit = 5000, reserveSucceeds = true, reserveDelayMs = 0, providerOpenDelayMs = 0, initialUsage = 0, refundDelayMs = 0, refundFails = false, ticketRegistry = new Map(), streamClaimRegistry = new Map(), ticketConsumeFails = false, ticketConsumeGate = null, ticketIssueGate = null, now = Date.now, maxPendingTicketLookups, ticketLookupTimeoutMs, maxTicketLookupsPerSource, durableLeases = false, dispatchGate = null, leaseTtlMs = 60_000, maxStreamsPerUser = 2, maxGlobalStreams = 256, streamClaimTtlMs = 30_000, streamHeartbeatIntervalMs = 10_000 } = {}) {
-  const calls = { reserves: [], refunds: [], provider: [], sends: [], ticketIssues: [], ticketConsumes: [], dispatches: [] }
+async function testRig({ maxSeconds = STT_LEASE_SECONDS, originAllowed = () => true, limit = 5000, reserveSucceeds = true, reserveDelayMs = 0, providerOpenDelayMs = 0, providerConstructGate = null, initialUsage = 0, refundDelayMs = 0, refundFails = false, ticketRegistry = new Map(), streamClaimRegistry = new Map(), ticketConsumeFails = false, ticketConsumeGate = null, ticketIssueGate = null, identityGate = null, streamHeartbeatGate = null, sharedAccount = null, now = Date.now, maxPendingTicketLookups, ticketLookupTimeoutMs, maxTicketLookupsPerSource, durableLeases = false, dispatchGate = null, leaseTtlMs = 60_000, maxStreamsPerUser = 2, maxGlobalStreams = 256, streamClaimTtlMs = 30_000, streamHeartbeatIntervalMs = 10_000 } = {}) {
+  const calls = { reserves: [], refunds: [], provider: [], sends: [], ticketIssues: [], ticketConsumes: [], dispatches: [], identities: [], heartbeats: [] }
   let balance = initialUsage
+  const account = sharedAccount || { exists: true }
   const fakeStore = {
     async issueSttTicket(tokenHash, userId, expiresAt) {
       calls.ticketIssues.push({ tokenHash, userId, expiresAt })
@@ -56,7 +70,42 @@ async function testRig({ maxSeconds = STT_LEASE_SECONDS, originAllowed = () => t
       return record && record.expiresAt > at ? record : null
     },
     async getUsage(userId, period) { return { userId, period, sttSeconds: balance } },
-    async findUserById(id) { return id === 'u1' ? { plan: 'free' } : null },
+    async findUserById(id) {
+      calls.identities.push(id)
+      // Capture the identity before the gate, as a database query can do when
+      // account deletion races the lookup's response.
+      const identity = account.exists && id === 'u1' ? { plan: 'free' } : null
+      if (identityGate) await identityGate
+      return identity
+    },
+    async deleteUser(id) {
+      if (String(id) !== 'u1') return false
+      account.exists = false
+      for (const [key, claim] of streamClaims) {
+        if (claim.userId === id) streamClaims.delete(key)
+      }
+      return true
+    },
+    async revokeStreamClaims(userId) {
+      let revoked = false
+      for (const [key, claim] of streamClaims) {
+        if (claim.userId === userId) {
+          streamClaims.delete(key)
+          revoked = true
+        }
+      }
+      return revoked
+    },
+    async expireStreamClaims(userId) {
+      let expired = false
+      for (const claim of streamClaims.values()) {
+        if (claim.userId === userId) {
+          claim.expiresAt = 0
+          expired = true
+        }
+      }
+      return expired
+    },
     async reserveSttUsage(userId, period, cap, seconds) {
       if (reserveDelayMs) await sleep(reserveDelayMs)
       calls.reserves.push({ userId, period, cap, seconds })
@@ -87,14 +136,25 @@ async function testRig({ maxSeconds = STT_LEASE_SECONDS, originAllowed = () => t
     }
     const userClaims = [...streamClaims.values()].filter(claim => claim.userId === input.userId)
     if (userClaims.length >= input.maxStreams || streamClaims.size >= input.globalMaxStreams) return null
-    const claim = { ...input }
+    const claim = { ...input, expiresAt: input.expiresAt ?? input.now + input.ttlMs }
     streamClaims.set(input.streamId, claim)
     return claim
   }
   fakeStore.heartbeatSttStream = async input => {
+    calls.heartbeats.push(input)
     const claim = streamClaims.get(input.streamId)
-    if (!claim || claim.userId !== input.userId || claim.ownerId !== input.ownerId
-        || claim.expiresAt <= input.now) return null
+    const current = claim && claim.userId === input.userId && claim.ownerId === input.ownerId
+      && claim.expiresAt > input.now ? claim : null
+    // Capture the database result before the gate so a deletion can race a
+    // stale heartbeat response just as it can race a real Mongo response.
+    if (streamHeartbeatGate) await streamHeartbeatGate
+    // If the row still exists, expiry and ownership are checked at commit
+    // time. A deleted row retains the captured response to model an in-flight
+    // stale read; the following account/claim check must revalidate it.
+    const latest = streamClaims.get(input.streamId)
+    if (latest && (latest.userId !== input.userId || latest.ownerId !== input.ownerId
+        || latest.expiresAt <= input.now)) return null
+    if (!current) return null
     claim.expiresAt = Math.max(claim.expiresAt, input.now + input.ttlMs)
     return claim
   }
@@ -184,10 +244,13 @@ async function testRig({ maxSeconds = STT_LEASE_SECONDS, originAllowed = () => t
     ...(maxTicketLookupsPerSource == null ? {} : { maxTicketLookupsPerSource }),
     connectProvider: (addr, key) => {
       calls.provider.push({ addr, key })
-      provider = new StubProvider()
-      if (providerOpenDelayMs) setTimeout(() => provider.open(), providerOpenDelayMs)
-      else queueMicrotask(() => provider.open())
-      return provider
+      const construct = () => {
+        provider = new StubProvider()
+        if (providerOpenDelayMs) setTimeout(() => provider.open(), providerOpenDelayMs)
+        else queueMicrotask(() => provider.open())
+        return provider
+      }
+      return providerConstructGate ? providerConstructGate.then(construct) : construct()
     },
   })
   const server = createServer((_req, res) => res.end('ok'))
@@ -698,6 +761,157 @@ describe('managed streaming WebSocket policy', () => {
       await expect(rig.gateway.closeAll()).rejects.toThrow('usage settlement failed')
     } finally {
       try { await rig.close() } catch {} // expected fake Mongo failure
+    }
+  })
+
+  it.each([false, true])('does not start a provider when account deletion races startup identity lookup (durable leases: %s)', async durableLeases => {
+    let releaseIdentity
+    const identityGate = new Promise(resolve => { releaseIdentity = resolve })
+    const rig = await testRig({ identityGate, durableLeases })
+    try {
+      const ws = await rig.open()
+      while (!rig.calls.identities.length) await sleep(1)
+      expect(await rig.fakeStore.deleteUser('u1')).toBe(true)
+      const closed = new Promise(resolve => ws.addEventListener('close', event => resolve(event.code), { once: true }))
+      releaseIdentity()
+      const outcome = await Promise.race([closed, sleep(120).then(() => 'timeout')])
+      expect(outcome).toBe(4001)
+      expect(rig.calls.provider).toHaveLength(0)
+      await sleep(20)
+      expect(rig.calls.refunds).toHaveLength(1)
+    } finally {
+      releaseIdentity()
+      await rig.close()
+    }
+  })
+
+  it.each([false, true])('rejects startup when the account was deleted before identity lookup (durable leases: %s)', async durableLeases => {
+    const rig = await testRig({ durableLeases })
+    try {
+      const ticket = await rig.gateway.issueTicket({ userId: 'u1' })
+      expect(await rig.fakeStore.deleteUser('u1')).toBe(true)
+      const ws = await rig.open({ ticket: ticket.gateway_ticket })
+      expect(await closeOutcome(ws)).toBe(4001)
+      await rig.gateway.closeAll()
+      expect(rig.calls.provider).toHaveLength(0)
+      expect(rig.calls.refunds).toHaveLength(0)
+    } finally { await rig.close() }
+  })
+
+  it.each([false, true])('closes and refunds once when deletion races the final claim check (durable leases: %s)', async durableLeases => {
+    let releaseHeartbeat
+    const streamHeartbeatGate = new Promise(resolve => { releaseHeartbeat = resolve })
+    const rig = await testRig({ streamHeartbeatGate, streamHeartbeatIntervalMs: 60_000, durableLeases })
+    try {
+      const ws = await rig.open()
+      await waitFor(() => rig.calls.heartbeats.length === 1)
+      const closed = closeOutcome(ws)
+      expect(await rig.fakeStore.deleteUser('u1')).toBe(true)
+      releaseHeartbeat()
+      expect(await closed).toBe(4001)
+      await rig.gateway.closeAll()
+      expect(rig.calls.provider).toHaveLength(1)
+      expect(rig.provider.closed).toBe(true)
+      expect(rig.provider.closeCalls).toBe(1)
+      expect(rig.calls.refunds).toHaveLength(1)
+    } finally {
+      releaseHeartbeat()
+      await rig.close()
+    }
+  })
+
+  it.each([false, true])('closes and refunds once when deletion races asynchronous provider construction (durable leases: %s)', async durableLeases => {
+    let releaseConstruction
+    const providerConstructGate = new Promise(resolve => { releaseConstruction = resolve })
+    const rig = await testRig({ providerConstructGate, streamHeartbeatIntervalMs: 60_000, durableLeases })
+    try {
+      const ws = await rig.open()
+      ws.send(new Uint8Array([9, 8, 7]))
+      await waitFor(() => rig.calls.provider.length === 1)
+      const closed = closeOutcome(ws)
+      expect(await rig.fakeStore.deleteUser('u1')).toBe(true)
+      releaseConstruction()
+      expect(await closed).toBe(4001)
+      await rig.gateway.closeAll()
+      expect(rig.provider.closed).toBe(true)
+      expect(rig.provider.closeCalls).toBe(1)
+      expect(rig.provider.sent).toHaveLength(0)
+      expect(rig.calls.refunds).toHaveLength(1)
+    } finally {
+      releaseConstruction()
+      await rig.close()
+    }
+  })
+
+  it.each([false, true])('revokes an already-active stream and cleans up its provider once (durable leases: %s)', async durableLeases => {
+    const rig = await testRig({ durableLeases, streamHeartbeatIntervalMs: 10 })
+    try {
+      const ws = await rig.open()
+      await waitFor(() => rig.calls.provider.length === 1 && rig.provider)
+      const closed = closeOutcome(ws, 500)
+      expect(await rig.fakeStore.deleteUser('u1')).toBe(true)
+      expect(await closed).toBe(4001)
+      await rig.gateway.closeAll()
+      expect(rig.provider.closed).toBe(true)
+      expect(rig.provider.closeCalls).toBe(1)
+      expect(rig.calls.refunds).toHaveLength(1)
+    } finally { await rig.close() }
+  })
+
+  it.each([false, true])('revokes an active stream through a second gateway instance (durable leases: %s)', async durableLeases => {
+    const sharedAccount = { exists: true }
+    const streamClaimRegistry = new Map()
+    const first = await testRig({ sharedAccount, streamClaimRegistry, durableLeases, streamHeartbeatIntervalMs: 60_000 })
+    const second = await testRig({ sharedAccount, streamClaimRegistry, durableLeases, streamHeartbeatIntervalMs: 10 })
+    try {
+      const ws = await second.open()
+      await waitFor(() => second.calls.provider.length === 1 && second.provider)
+      const closed = closeOutcome(ws, 500)
+      expect(await first.fakeStore.deleteUser('u1')).toBe(true)
+      expect(await closed).toBe(4001)
+      await second.gateway.closeAll()
+      expect(second.provider.closed).toBe(true)
+      expect(second.provider.closeCalls).toBe(1)
+      expect(second.calls.refunds).toHaveLength(1)
+      expect(first.calls.refunds).toHaveLength(0)
+    } finally {
+      await first.close()
+      await second.close()
+    }
+  })
+
+  it.each([false, true])('closes an active stream with 1013 when only its claim is removed (durable leases: %s)', async durableLeases => {
+    const rig = await testRig({ durableLeases, streamHeartbeatIntervalMs: 10 })
+    try {
+      const ws = await rig.open()
+      await waitFor(() => rig.calls.provider.length === 1 && rig.provider && rig.calls.heartbeats.length >= 2)
+      const closed = closeOutcome(ws, 500)
+      expect(await rig.fakeStore.revokeStreamClaims('u1')).toBe(true)
+      expect(await closed).toBe(1013)
+      await rig.gateway.closeAll()
+      expect(rig.provider.closed).toBe(true)
+      expect(rig.provider.closeCalls).toBe(1)
+      expect(rig.calls.refunds).toHaveLength(1)
+    } finally { await rig.close() }
+  })
+
+  it.each([false, true])('closes startup with 1013 when the owned claim expires during the final check (durable leases: %s)', async durableLeases => {
+    let releaseHeartbeat
+    const streamHeartbeatGate = new Promise(resolve => { releaseHeartbeat = resolve })
+    const rig = await testRig({ durableLeases, streamHeartbeatGate, streamHeartbeatIntervalMs: 60_000 })
+    try {
+      const ws = await rig.open()
+      await waitFor(() => rig.calls.heartbeats.length === 1)
+      const closed = closeOutcome(ws)
+      expect(await rig.fakeStore.expireStreamClaims('u1')).toBe(true)
+      releaseHeartbeat()
+      expect(await closed).toBe(1013)
+      await rig.gateway.closeAll()
+      expect(rig.calls.provider).toHaveLength(0)
+      expect(rig.calls.refunds).toHaveLength(1)
+    } finally {
+      releaseHeartbeat()
+      await rig.close()
     }
   })
 

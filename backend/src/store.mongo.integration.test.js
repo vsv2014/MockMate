@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import crypto from 'node:crypto'
 import bcrypt from 'bcryptjs'
 import mongoose from 'mongoose'
@@ -295,6 +295,34 @@ describeMongo('real Mongo managed STT ticket contract', () => {
 
     await expect(store().deleteUser(user.id)).resolves.toBe(true)
     await expect(SttTicket.countDocuments({ tokenHash })).resolves.toBe(0)
+  })
+
+  it('revokes only the deleted account claims in the deletion session', async () => {
+    const user = await store().createUser({ email: `revoke-${crypto.randomUUID()}@mongo-integration.invalid` })
+    const other = await store().createUser({ email: `other-revoke-${crypto.randomUUID()}@mongo-integration.invalid` })
+    const session = await mongoose.startSession()
+    const updateOne = vi.spyOn(SttStreamRegistry, 'updateOne')
+    try {
+      await store().acquireSttStream({
+        userId: user.id, streamId: `revoke-${crypto.randomUUID()}`, ownerId: 'owner-a', ttlMs: 60_000,
+      })
+      await store().acquireSttStream({
+        userId: other.id, streamId: `other-${crypto.randomUUID()}`, ownerId: 'owner-b', ttlMs: 60_000,
+      })
+      updateOne.mockClear()
+      await expect(store().deleteUser(user.id, { session })).resolves.toBe(true)
+      expect(updateOne).toHaveBeenCalledWith(
+        { _id: 'global' },
+        { $pull: { claims: { userId: String(user.id) } } },
+        { session },
+      )
+      const registry = await SttStreamRegistry.findOne({ _id: 'global' }).lean()
+      expect(registry.claims.map(claim => String(claim.userId))).toEqual([String(other.id)])
+    } finally {
+      updateOne.mockRestore()
+      await session.endSession()
+      await Promise.all([store().deleteUser(user.id), store().deleteUser(other.id)])
+    }
   })
 
   it('enforces per-user and global stream caps with concurrent real Mongo writers', async () => {

@@ -14,6 +14,16 @@ desktop updates, and packaging as release-critical surfaces.
 - Preserve user data and privacy boundaries. Never log prompts, answers, credentials,
   resume contents, audio, screenshots, or other customer content.
 
+## Durable STT engineering gates
+
+Durable usage-lease, stream-claim, and account-revocation changes are release-critical. Keep these as permanent regression gates rather than one-off review scripts:
+
+- Demonstrate deterministic red/green coverage for account deletion before identity lookup, during startup reservation/dispatch, at the pre- and post-provider-construction boundaries, and for active or cross-instance streams. Assert the close code, provider construction/activation/audio-forwarding state, exactly-once provider cleanup, and exactly-once quota settlement/refund.
+- Run the real-Mongo deletion-session and claim-isolation regression with the supplied session; preserve unrelated accounts, claims, and additive registry fields. Retain independent-process fencing, crash recovery, bounded reconciliation, rolling-upgrade fail-closed, and singleton-contention coverage.
+- Run the full root suite serially with `--no-file-parallelism`; when a real MongoDB integration URI is available, also run the backend suite against it. Do not describe a focused or earlier-commit run as exact-head verification.
+- Keep the Electron packager cold-load regression bounded and run it in the full root suite. A larger test timeout is harness evidence only; it does not prove a product updater fix or replace the real packager assertion.
+- Preserve the managed `/api/stt-stream` PCM16/16 kHz/mono boundary and the separate LiveKit Duo/Room audio topology. Local provider stubs are contract evidence, not hosted provider or physical-device acceptance.
+
 ## Development workflow
 
 For a reproducible defect, use the project roles in `.codex/config.toml`:

@@ -417,16 +417,38 @@ export function makeManagedSttGateway({
       cleanup()
     }
 
+    function streamHeartbeatInput(claim) {
+      return {
+        userId: claim.userId, streamId: claim.streamId, ownerId: claim.ownerId,
+        now: now(), ttlMs: streamClaimTtlMs,
+      }
+    }
+
+    function sameStreamClaim(claim) {
+      return streamClaim && streamClaim.userId === claim.userId
+        && streamClaim.streamId === claim.streamId && streamClaim.ownerId === claim.ownerId
+    }
+
+    async function revalidateStream(claim) {
+      if (closed || !sameStreamClaim(claim)) return 'closed'
+      const identity = await getStore().findUserById(claim.userId)
+      if (!identity) return 'account'
+      if (closed || !sameStreamClaim(claim)) return 'closed'
+      const currentClaim = await getStore().heartbeatSttStream(streamHeartbeatInput(claim))
+      if (!currentClaim) return 'claim'
+      if (closed || !sameStreamClaim(claim)) return 'closed'
+      return 'ok'
+    }
+
     function heartbeatStream() {
       if (closed || !streamClaim || draining || streamHeartbeatPending) return
       const claim = streamClaim
       streamHeartbeatPending = true
-      const operation = Promise.resolve().then(() => getStore().heartbeatSttStream({
-        userId: claim.userId, streamId: claim.streamId, ownerId: claim.ownerId,
-        now: now(), ttlMs: streamClaimTtlMs,
-      })).then(current => {
-        if (!current && !closed) close(1013, 'STT stream lease expired')
-      }).catch(() => {
+      const operation = (async () => {
+        const result = await revalidateStream(claim)
+        if (result === 'account') close(4001, 'Account expired')
+        else if (result === 'claim') close(1013, 'STT stream lease expired')
+      })().catch(() => {
         console.error('[stt-gateway] stream heartbeat failed')
         if (!closed) close(1013, 'STT stream registry unavailable')
       }).finally(() => { streamHeartbeatPending = false })
@@ -612,14 +634,36 @@ export function makeManagedSttGateway({
           if (reserved && !settled) trackQuotaSettlement(reservedSeconds, 'startup_closed')
           return
         }
-        connectedAt = now()
+        // Account deletion can remove the durable claim while any startup
+        // lookup is in flight. Revalidate both the account and the owned claim
+        // immediately before provider construction. A stale identity snapshot
+        // must not authorize a new provider connection.
+        const claim = streamClaim
+        if (!claim) return
+        const preConstruction = await revalidateStream(claim)
+        if (preConstruction === 'account') return close(4001, 'Account expired')
+        if (preConstruction === 'claim') return close(1013, 'STT stream lease expired')
+        if (preConstruction === 'closed' || closed) return
         leaseTimer = setTimeout(() => close(4009, 'STT segment elapsed: reconnect to continue'), reservedSeconds * 1000)
-        const upstream = connectProvider(upstreamUrl, getProviderKey())
+        // Provider construction is synchronous for the normal WebSocket
+        // adapter, but accepting a thenable keeps the race boundary explicit
+        // for adapters that construct asynchronously.
+        const constructed = connectProvider(upstreamUrl, getProviderKey())
+        const upstream = constructed && typeof constructed.then === 'function'
+          ? await constructed
+          : constructed
+        if (closed) {
+          try { upstream?.close() } catch {}
+          return
+        }
         provider = upstream
         connectTimer = setTimeout(() => close(1013, 'STT provider connection timeout'), 15_000)
-        upstream.addEventListener('open', () => {
-          if (closed) return
+        let providerOpened = upstream.readyState === 1
+        let providerAuthorized = false
+        const activateProvider = () => {
+          if (closed || !providerAuthorized || providerReady || !providerOpened) return
           clearTimeout(connectTimer)
+          connectedAt = now()
           providerReady = true
           for (const bytes of pending) {
             if (upstream.bufferedAmount > MAX_BACKPRESSURE) return close(1013, 'STT provider congested')
@@ -633,9 +677,14 @@ export function makeManagedSttGateway({
             try { upstream.send(JSON.stringify({ type: 'Finalize' })) }
             catch { close(1011, 'STT provider disconnected') }
           }
+        }
+        upstream.addEventListener('open', () => {
+          if (closed) return
+          providerOpened = true
+          activateProvider()
         })
         upstream.addEventListener('message', ev => {
-          if (closed) return
+          if (closed || !providerAuthorized || !providerReady) return
           const bytes = typeof ev.data === 'string' ? Buffer.from(ev.data) : Buffer.from(ev.data)
           if (bytes.length > MAX_FRAME || !write(typeof ev.data === 'string' ? 1 : 2, bytes)) {
             close(1013, 'STT client is too slow')
@@ -651,6 +700,14 @@ export function makeManagedSttGateway({
           const code = [1008, 4001, 4003, 4008].includes(ev.code) ? ev.code : 1012
           close(code, code === 1012 ? 'STT provider connection closed' : 'STT provider rejected the stream')
         })
+        // Construction can race account deletion too. Do not activate the
+        // provider or forward buffered audio until this second check passes.
+        const postConstruction = await revalidateStream(claim)
+        if (postConstruction === 'account') return close(4001, 'Account expired')
+        if (postConstruction === 'claim') return close(1013, 'STT stream lease expired')
+        if (postConstruction === 'closed' || closed) return
+        providerAuthorized = true
+        activateProvider()
       } catch {
         console.error('[stt-gateway] session establishment failed')
         close(1011, 'STT provider temporarily unavailable')

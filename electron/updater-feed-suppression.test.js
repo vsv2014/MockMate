@@ -76,10 +76,13 @@ describe('unsigned preview suppresses the embedded electron-builder updater feed
     for (const dir of projectDirs) fs.rmSync(dir, { recursive: true, force: true })
   })
 
+  // Loading electron-builder for the first time can exceed the default 5 s
+  // timeout while the full suite is running. Keep this real packager check
+  // bounded, but allow for that cold module-load cost.
   it('resolves repository info from a CI checkout the way the packager does', async () => {
     const intent = await resolveFeedIntent(pkg.build)
     expect(intent.repositoryInfo).toMatchObject({ type: 'github', user: 'vsv2014', project: 'MockMate' })
-  })
+  }, 15_000)
 
   it('embeds no updater feed for the generated unsigned release configuration', async () => {
     const build = unsignedBuildConfig()
