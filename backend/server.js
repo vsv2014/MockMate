@@ -147,9 +147,14 @@ let usageLeaseReconciliation = null
 function reconcileUsageLeases() {
   if (usageLeaseReconciliation) return usageLeaseReconciliation
   usageLeaseReconciliation = (async () => {
-    if (typeof store().reconcileUsageLeases !== 'function') return
-    const result = await store().reconcileUsageLeases({ retryAfterMs: 1_000, maxCandidates: 100 })
-    if (result.errors) console.error(`[backend] usage lease reconciliation incomplete: ${result.errors} error(s)`)
+    if (typeof store().reconcileUsageLeases === 'function') {
+      const result = await store().reconcileUsageLeases({ retryAfterMs: 1_000, maxCandidates: 100 })
+      if (result.errors) console.error(`[backend] usage lease reconciliation incomplete: ${result.errors} error(s)`)
+    }
+    if (typeof store().reconcileSttStreams === 'function') {
+      const result = await store().reconcileSttStreams({ maxCandidates: 256 })
+      if (result.released) console.log(`[backend] reclaimed ${result.released} expired STT stream claim(s)`)
+    }
   })().catch(error => {
     console.error('[backend] usage lease reconciliation failed:', error?.message || error)
   }).finally(() => { usageLeaseReconciliation = null })
@@ -184,7 +189,8 @@ initStore()
   .then(async () => {
     await reconcileUsageLeases()
     const reconciliationInterval = Number(process.env.USAGE_LEASE_RECONCILE_MS || 60_000)
-    if (reconciliationInterval >= 1_000 && typeof store().reconcileUsageLeases === 'function') {
+    if (reconciliationInterval >= 1_000 && (typeof store().reconcileUsageLeases === 'function'
+      || typeof store().reconcileSttStreams === 'function')) {
       usageLeaseWatchdog = setInterval(() => { void reconcileUsageLeases() }, reconciliationInterval)
       usageLeaseWatchdog.unref?.()
     }

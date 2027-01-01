@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { closeStore, initStore, store } from './store.js'
+import { useTemporaryFileStore } from './test-utils/fileStoreFixture.js'
 
 const baseLease = {
   userId: 'u1',
@@ -17,27 +17,15 @@ const baseLease = {
 }
 
 describe('durable usage lease accounting', () => {
+  let fixture
   let dir
-  let oldDir
-  let oldMongo
 
   beforeEach(async () => {
-    oldDir = process.env.MOCKMATE_DATA_DIR
-    oldMongo = process.env.MONGO_URI
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mockmate-usage-leases-'))
-    process.env.MOCKMATE_DATA_DIR = dir
-    delete process.env.MONGO_URI
-    await initStore()
+    fixture = await useTemporaryFileStore('mockmate-usage-leases-')
+    dir = fixture.dir
   })
 
-  afterEach(async () => {
-    await closeStore()
-    fs.rmSync(dir, { recursive: true, force: true })
-    if (oldDir === undefined) delete process.env.MOCKMATE_DATA_DIR
-    else process.env.MOCKMATE_DATA_DIR = oldDir
-    if (oldMongo === undefined) delete process.env.MONGO_URI
-    else process.env.MONGO_URI = oldMongo
-  })
+  afterEach(async () => { await fixture.cleanup() })
 
   it('persists an atomic reservation and makes reservation retry idempotent', async () => {
     const lease = await store().reserveUsageLease(baseLease)

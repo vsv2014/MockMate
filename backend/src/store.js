@@ -8,6 +8,10 @@ import {
   findUsageLease, makeUsageLease, normalizeRefundUnits, normalizeUsageLeaseIdentity,
   normalizeUsageLeaseReservation, sameLeaseReservation, usageLeaseField, usageLeaseResult,
 } from './usageLeaseUtils.js'
+import {
+  normalizeSttStreamAcquisition, normalizeSttStreamHeartbeat, normalizeSttStreamIdentity,
+  normalizeSttStreamReconcileOptions, sttStreamSlotFromDocument,
+} from './sttStreamUtils.js'
 
 const useMongo = () => Boolean(String(process.env.MONGO_URI || '').trim())
 
@@ -33,10 +37,16 @@ function duplicateUserError() {
   return error
 }
 
+function sttStreamConflictError() {
+  const error = new Error('STT stream ID was already used for a different owner')
+  error.code = 'STT_STREAM_CONFLICT'
+  return error
+}
+
 function makeFileBackend() {
   const dir = process.env.MOCKMATE_DATA_DIR || path.join(process.cwd(), '.data')
   const file = path.join(dir, 'auth-db.json')
-  let db = { users: [], usage: [], sttTickets: [] }
+  let db = { users: [], usage: [], sttTickets: [], sttStreamSlots: [] }
   let mutationChain = Promise.resolve()
   let activeMutation = null
 
@@ -48,11 +58,12 @@ function makeFileBackend() {
       const backup = path.join(dir, `auth-db.corrupt.${Date.now()}.json`)
       try { fs.copyFileSync(file, backup) } catch {}
       console.error(`[store] load failed; preserved corrupt DB at ${backup}:`, error.message)
-      db = { users: [], usage: [], sttTickets: [] }
+      db = { users: [], usage: [], sttTickets: [], sttStreamSlots: [] }
     }
     if (!db.users) db.users = []
     if (!db.usage) db.usage = []
     if (!db.sttTickets) db.sttTickets = []
+    if (!db.sttStreamSlots) db.sttStreamSlots = []
     // Usage rows predate durable leases. Add the additive array in memory; the
     // next durable mutation persists it without rewriting unrelated user data.
     for (const row of db.usage) if (!Array.isArray(row.leases)) row.leases = []
@@ -158,12 +169,17 @@ function makeFileBackend() {
     },
     async deleteUser(id) {
       const usersBefore = db.users; const usageBefore = db.usage; const ticketsBefore = db.sttTickets
+      const streamSlotsBefore = db.sttStreamSlots
       const nextUsers = db.users.filter(u => String(u.id) !== String(id))
       if (nextUsers.length === db.users.length) return false
       db.users = nextUsers
       db.usage = db.usage.filter(r => String(r.userId) !== String(id))
       db.sttTickets = db.sttTickets.filter(r => String(r.userId) !== String(id))
-      try { await persist(); return true } catch (error) { db.users = usersBefore; db.usage = usageBefore; db.sttTickets = ticketsBefore; throw error }
+      db.sttStreamSlots = db.sttStreamSlots.filter(r => String(r.userId) !== String(id))
+      try { await persist(); return true } catch (error) {
+        db.users = usersBefore; db.usage = usageBefore; db.sttTickets = ticketsBefore; db.sttStreamSlots = streamSlotsBefore
+        throw error
+      }
     },
     async getUsage(userId, period) { return db.usage.find(r => String(r.userId) === String(userId) && r.period === period) || { userId: String(userId), period, llmCalls: 0, sttSeconds: 0 } },
     async addUsage(userId, period, { llmCalls = 0, sttSeconds = 0 }) {
@@ -384,6 +400,68 @@ function makeFileBackend() {
       }
       return result
     },
+    async acquireSttStream(input) {
+      const spec = normalizeSttStreamAcquisition(input)
+      const claims = db.sttStreamSlots
+      // Expiry is a fencing mechanism, not a cleanup task: an expired claim
+      // cannot continue consuming either the user or global allowance.
+      for (let index = claims.length - 1; index >= 0; index -= 1) {
+        if (Number(claims[index].expiresAt) <= spec.now) claims.splice(index, 1)
+      }
+      const existing = claims.find(row => row.streamId === spec.streamId)
+      if (existing) {
+        if (String(existing.userId) !== spec.userId || existing.ownerId !== spec.ownerId) {
+          const error = new Error('STT stream ID was already used for a different owner')
+          error.code = 'STT_STREAM_CONFLICT'
+          throw error
+        }
+        return existing
+      }
+      const userClaims = claims.filter(row => String(row.userId) === spec.userId).length
+      if (userClaims >= spec.maxStreams || claims.length >= spec.globalMaxStreams) return null
+      const claim = {
+        userId: spec.userId, streamId: spec.streamId, ownerId: spec.ownerId,
+        expiresAt: spec.expiresAt, acquiredAt: spec.now, updatedAt: spec.now,
+      }
+      claims.push(claim)
+      await persist()
+      return claim
+    },
+    async heartbeatSttStream(input) {
+      const spec = normalizeSttStreamHeartbeat(input)
+      const row = db.sttStreamSlots.find(item => String(item.userId) === spec.userId
+        && item.streamId === spec.streamId && item.ownerId === spec.ownerId)
+      if (!row || Number(row.expiresAt) <= spec.now) return null
+      if (spec.expiresAt <= Number(row.expiresAt)) return row
+      row.expiresAt = spec.expiresAt
+      row.updatedAt = spec.now
+      await persist()
+      return row
+    },
+    async releaseSttStream(input) {
+      const spec = normalizeSttStreamIdentity(input)
+      const index = db.sttStreamSlots.findIndex(item => String(item.userId) === spec.userId
+        && item.streamId === spec.streamId && item.ownerId === spec.ownerId)
+      if (index < 0) return false
+      db.sttStreamSlots.splice(index, 1)
+      await persist()
+      return true
+    },
+    async reconcileSttStreams(options = {}) {
+      const spec = normalizeSttStreamReconcileOptions(options)
+      const candidates = db.sttStreamSlots
+        .filter(row => Number(row.expiresAt) <= spec.now)
+        .sort((a, b) => Number(a.expiresAt) - Number(b.expiresAt))
+        .slice(0, spec.maxCandidates)
+      const identities = new Set(candidates.map(row => `${row.userId}\u0000${row.streamId}\u0000${row.ownerId}`))
+      for (let index = db.sttStreamSlots.length - 1; index >= 0; index -= 1) {
+        const row = db.sttStreamSlots[index]
+        const identity = `${row.userId}\u0000${row.streamId}\u0000${row.ownerId}`
+        if (identities.has(identity) && Number(row.expiresAt) <= spec.now) db.sttStreamSlots.splice(index, 1)
+      }
+      if (candidates.length) await persist()
+      return { candidates: candidates.length, released: candidates.length }
+    },
     async issueSttTicket(tokenHash, userId, expiresAt) {
       const before = [...db.sttTickets]
       const now = Date.now()
@@ -406,6 +484,7 @@ function makeFileBackend() {
     'addUsage', 'reserveLlmUsage', 'releaseLlmUsage', 'reserveSttUsage', 'releaseSttUsage',
     'reserveUsageLease', 'markUsageLeaseDispatched', 'heartbeatUsageLease',
     'requestUsageLeaseSettlement', 'settleUsageLease',
+    'acquireSttStream', 'heartbeatSttStream', 'releaseSttStream', 'reconcileSttStreams',
     'issueSttTicket', 'consumeSttTicket',
   ]) {
     const operation = backend[method]
@@ -473,6 +552,18 @@ async function makeMongoBackend() {
     partialFilterExpression: { 'leases.leaseId': { $type: 'string' } },
     name: 'usage_lease_id_unique',
   })
+  const sttStreamClaimSchema = new mongoose.Schema({
+    userId: { type: String, required: true },
+    streamId: { type: String, required: true },
+    ownerId: { type: String, required: true },
+    expiresAt: { type: Number, required: true },
+    acquiredAt: { type: Number, required: true },
+    updatedAt: { type: Number, required: true },
+  }, { _id: false })
+  const sttStreamRegistrySchema = new mongoose.Schema({
+    _id: { type: String, default: 'global' },
+    claims: { type: [sttStreamClaimSchema], default: [] },
+  }, { collection: 'stt_stream_registry', timestamps: true })
   const sttTicketSchema = new mongoose.Schema({
     tokenHash: { type: String, required: true, unique: true, index: true },
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
@@ -482,7 +573,23 @@ async function makeMongoBackend() {
   const User = mongoose.models.User || mongoose.model('User', userSchema)
   const Usage = mongoose.models.Usage || mongoose.model('Usage', usageSchema)
   const SttTicket = mongoose.models.SttTicket || mongoose.model('SttTicket', sttTicketSchema)
+  const SttStreamRegistry = mongoose.models.SttStreamRegistry
+    || mongoose.model('SttStreamRegistry', sttStreamRegistrySchema)
   const lean = u => (u ? { ...u.toObject(), id: String(u._id) } : null)
+  const streamRegistryId = 'global'
+  const ensureStreamRegistry = async () => {
+    try {
+      await SttStreamRegistry.updateOne({ _id: streamRegistryId }, { $setOnInsert: { claims: [] } }, { upsert: true })
+    } catch (error) {
+      // Another process may create the singleton registry at the same time.
+      if (error?.code !== 11000) throw error
+    }
+  }
+  const readStreamRegistry = async () => {
+    const document = await SttStreamRegistry.findById(streamRegistryId).lean()
+    return document || { _id: streamRegistryId, claims: [] }
+  }
+  const streamClaim = (registry, streamId) => registry?.claims?.find(row => row.streamId === streamId) || null
   const backend = {
     async init() { mongoose.set('strictQuery', true); await mongoose.connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 8000 }); console.log('[store] mongo connected:', mongoose.connection.name) },
     isReady() { return mongoose.connection.readyState === 1 },
@@ -543,6 +650,7 @@ async function makeMongoBackend() {
         User.deleteOne({ _id: id }, { session }),
         Usage.deleteMany({ userId: id }, { session }),
         SttTicket.deleteMany({ userId: id }, { session }),
+        SttStreamRegistry.updateOne({ _id: streamRegistryId }, { $pull: { claims: { userId: String(id) } } }),
       ])
       return result.deletedCount === 1
     },
@@ -873,6 +981,115 @@ async function makeMongoBackend() {
         }
       }
       return result
+    },
+    async acquireSttStream(input) {
+      const spec = normalizeSttStreamAcquisition(input)
+      await ensureStreamRegistry()
+      // Reclaim expired claims before checking capacity. The update is atomic,
+      // and the expiry predicate prevents a heartbeat from being undone.
+      await SttStreamRegistry.updateOne({ _id: streamRegistryId }, {
+        $pull: { claims: { expiresAt: { $lte: spec.now } } },
+      })
+      const before = await readStreamRegistry()
+      const existing = streamClaim(before, spec.streamId)
+      if (existing) {
+        if (String(existing.userId) !== spec.userId || existing.ownerId !== spec.ownerId) {
+          throw sttStreamConflictError()
+        }
+        return sttStreamSlotFromDocument(existing)
+      }
+      const claim = {
+        userId: spec.userId, streamId: spec.streamId, ownerId: spec.ownerId,
+        expiresAt: spec.expiresAt, acquiredAt: spec.now, updatedAt: spec.now,
+      }
+      // A single-document conditional update is the registry mutex. Mongo
+      // re-evaluates both array counts for every concurrent writer, so neither
+      // the per-user nor the global cap can be overshot.
+      const updated = await SttStreamRegistry.findOneAndUpdate({
+        _id: streamRegistryId,
+        'claims.streamId': { $ne: spec.streamId },
+        $expr: { $and: [
+          { $lt: [
+            { $size: { $filter: {
+              input: { $ifNull: ['$claims', []] }, as: 'claim',
+              cond: { $eq: ['$$claim.userId', spec.userId] },
+            } } },
+            spec.maxStreams,
+          ] },
+          { $lt: [{ $size: { $ifNull: ['$claims', []] } }, spec.globalMaxStreams] },
+        ] },
+      }, { $push: { claims: claim } }, { returnDocument: 'after', runValidators: true })
+      if (updated) return sttStreamSlotFromDocument(streamClaim(updated, spec.streamId))
+      // A lost race can be an idempotent retry, a capacity rejection, or a
+      // different owner winning the same stream ID. Inspect the committed claim
+      // rather than treating every failed update as a full registry.
+      const after = await readStreamRegistry()
+      const current = streamClaim(after, spec.streamId)
+      if (current) {
+        if (String(current.userId) !== spec.userId || current.ownerId !== spec.ownerId) {
+          throw sttStreamConflictError()
+        }
+        if (Number(current.expiresAt) > spec.now) return sttStreamSlotFromDocument(current)
+      }
+      return null
+    },
+    async heartbeatSttStream(input) {
+      const spec = normalizeSttStreamHeartbeat(input)
+      await ensureStreamRegistry()
+      const identity = {
+        userId: spec.userId, streamId: spec.streamId, ownerId: spec.ownerId,
+      }
+      const updated = await SttStreamRegistry.findOneAndUpdate({
+        _id: streamRegistryId,
+        claims: { $elemMatch: { ...identity, expiresAt: { $gt: spec.now, $lt: spec.expiresAt } } },
+      }, { $set: {
+        'claims.$.expiresAt': spec.expiresAt,
+        'claims.$.updatedAt': spec.now,
+      } }, { returnDocument: 'after' })
+      if (updated) {
+        const row = streamClaim(updated, spec.streamId)
+        if (row) return sttStreamSlotFromDocument(row)
+      }
+      // A shorter or equal heartbeat is a no-op, but it still returns the same
+      // live owned claim. Never return a claim belonging to a new owner.
+      const current = streamClaim(await readStreamRegistry(), spec.streamId)
+      if (current && String(current.userId) === spec.userId && current.ownerId === spec.ownerId
+          && Number(current.expiresAt) > spec.now) return sttStreamSlotFromDocument(current)
+      return null
+    },
+    async releaseSttStream(input) {
+      const spec = normalizeSttStreamIdentity(input)
+      const identity = {
+        userId: spec.userId, streamId: spec.streamId, ownerId: spec.ownerId,
+      }
+      const result = await SttStreamRegistry.updateOne({
+        _id: streamRegistryId,
+        claims: { $elemMatch: identity },
+      }, { $pull: { claims: identity } })
+      return result.modifiedCount === 1
+    },
+    async reconcileSttStreams(options = {}) {
+      const spec = normalizeSttStreamReconcileOptions(options)
+      await ensureStreamRegistry()
+      const registry = await readStreamRegistry()
+      const candidates = (registry.claims || [])
+        .filter(row => Number(row.expiresAt) <= spec.now)
+        .sort((a, b) => Number(a.expiresAt) - Number(b.expiresAt))
+        .slice(0, spec.maxCandidates)
+      let released = 0
+      for (const candidate of candidates) {
+        const identity = {
+          userId: String(candidate.userId), streamId: candidate.streamId, ownerId: candidate.ownerId,
+        }
+        // Include expiry in both predicates. If the owner heartbeats or the
+        // claim is reassigned after the candidate read, this becomes a no-op.
+        const result = await SttStreamRegistry.updateOne({
+          _id: streamRegistryId,
+          claims: { $elemMatch: { ...identity, expiresAt: { $lte: spec.now } } },
+        }, { $pull: { claims: { ...identity, expiresAt: { $lte: spec.now } } } })
+        if (result.modifiedCount === 1) released += 1
+      }
+      return { candidates: candidates.length, released }
     },
     async issueSttTicket(tokenHash, userId, expiresAt) {
       await SttTicket.create({ tokenHash, userId, expiresAt: new Date(Number(expiresAt)) })

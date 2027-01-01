@@ -1,6 +1,6 @@
 # Durable usage leases
 
-Status: implemented for the managed streaming-STT gateway, direct-grant compatibility path, upload transcription (including duration top-ups), and managed LLM reservations. Local file-store and synthetic provider regressions cover these adapters; the earlier real-Mongo integration and two-process crash/watchdog rehearsal covered the shared lease store. Hosted multi-instance deployment and provider-invoice acceptance remain external evidence gates.
+Status: implemented for the managed streaming-STT gateway, direct-grant compatibility path, upload transcription (including duration top-ups), and managed LLM reservations. Local file-store and synthetic provider regressions cover these adapters; the real-Mongo integration suite passed 17/17 on 2027-01-01, and the earlier shared-store two-process crash/watchdog rehearsal covered the common lease store. Hosted multi-instance deployment and provider-invoice acceptance remain external evidence gates. See `STT_STREAMS.md` for the separate simultaneous-stream slot contract.
 
 ## Contract
 
@@ -41,7 +41,7 @@ npm run verify:architecture
 npm run verify:duplication -- --base origin/main
 ```
 
-The regression suite covers persistence, idempotent reservation, write-failure rollback, ownership-checked dispatch, dispatched-only monotonic heartbeats, restart plus concurrent reconciliation, exactly-once refunds, stale dispatched-lease recovery, per-lease candidate caps, provider-attempted top-up recovery, partial-contract fail-closed behavior, concurrent settlement, LLM consumption/cancellation, grant success/failure, and upload success/failure/top-up cases against the real file store with synthetic providers. `backend/src/store.mongo.integration.test.js` contains the corresponding real-Mongo cases; they skip unless `MOCKMATE_MONGO_INTEGRATION_URI` is supplied. The earlier isolated MongoDB 7.0.14 run for the shared lease milestone passed all 15 integration tests; the adapter migrations have not been rerun against a real Mongo instance in this increment, and neither result is a hosted deployment certification.
+The regression suite covers persistence, idempotent reservation, write-failure rollback, ownership-checked dispatch, dispatched-only monotonic heartbeats, restart plus concurrent reconciliation, exactly-once refunds, stale dispatched-lease recovery, per-lease candidate caps, provider-attempted top-up recovery, partial-contract fail-closed behavior, concurrent settlement, LLM consumption/cancellation, grant success/failure, and upload success/failure/top-up cases against the real file store with synthetic providers. `backend/src/store.mongo.integration.test.js` contains the corresponding real-Mongo cases; they skip unless `MOCKMATE_MONGO_INTEGRATION_URI` is supplied. On 2027-01-01 the current adapter integration suite passed **17/17** against temporary MongoDB 7.0.14 (`mockmate_stream_tests`). The earlier shared lease milestone passed 15/15; neither local result is a hosted deployment certification, and the separate stream-slot SIGKILL test is not a usage-lease crash rehearsal.
 
 ## Local crash and two-instance rehearsal
 
@@ -52,5 +52,5 @@ On 2027-01-01, a scratch runner outside the repository used temporary MongoDB 7.
 - Repeat the real-Mongo cases and crash/two-instance rehearsal against hosted MongoDB, including index creation or migration on existing production data and concurrent reconcilers. The local temporary-MongoDB evidence does not close this gate.
 - Reconcile provider invoices/usage with settled leases; never automatically refund uncertain dispatched work.
 - Define settled-lease retention/pruning and audit retention before high-volume deployment.
-- Repeat the adapter-specific real-Mongo tests and crash/two-instance rehearsal after this increment; the earlier shared-store rehearsal is not evidence for the new request paths.
-- Replace or explicitly bound the process-local active-stream limit for multi-instance hosted deployment, then complete physical/hosted STT acceptance gates.
+- Repeat the adapter-specific usage-lease crash/two-instance rehearsal after this increment; the 17/17 real-Mongo run and separate stream-slot SIGKILL test do not certify usage-lease crash recovery.
+- Complete hosted multi-instance stream-slot acceptance using `STT_STREAMS.md`, then complete physical/hosted STT acceptance gates. The local durable claims do not close that hosted gate.

@@ -38,7 +38,7 @@ class StubProvider extends EventTarget {
   emitText(text) { this.dispatchEvent(new MessageEvent('message', { data: text })) }
 }
 
-async function testRig({ maxSeconds = STT_LEASE_SECONDS, originAllowed = () => true, limit = 5000, reserveSucceeds = true, reserveDelayMs = 0, providerOpenDelayMs = 0, initialUsage = 0, refundDelayMs = 0, refundFails = false, ticketRegistry = new Map(), ticketConsumeFails = false, ticketConsumeGate = null, ticketIssueGate = null, now = Date.now, maxPendingTicketLookups, ticketLookupTimeoutMs, maxTicketLookupsPerSource, durableLeases = false, leaseTtlMs = 60_000 } = {}) {
+async function testRig({ maxSeconds = STT_LEASE_SECONDS, originAllowed = () => true, limit = 5000, reserveSucceeds = true, reserveDelayMs = 0, providerOpenDelayMs = 0, initialUsage = 0, refundDelayMs = 0, refundFails = false, ticketRegistry = new Map(), streamClaimRegistry = new Map(), ticketConsumeFails = false, ticketConsumeGate = null, ticketIssueGate = null, now = Date.now, maxPendingTicketLookups, ticketLookupTimeoutMs, maxTicketLookupsPerSource, durableLeases = false, dispatchGate = null, leaseTtlMs = 60_000, maxStreamsPerUser = 2, maxGlobalStreams = 256, streamClaimTtlMs = 30_000, streamHeartbeatIntervalMs = 10_000 } = {}) {
   const calls = { reserves: [], refunds: [], provider: [], sends: [], ticketIssues: [], ticketConsumes: [], dispatches: [] }
   let balance = initialUsage
   const fakeStore = {
@@ -71,6 +71,49 @@ async function testRig({ maxSeconds = STT_LEASE_SECONDS, originAllowed = () => t
       balance = Math.max(0, balance - seconds)
     },
   }
+  const streamClaims = streamClaimRegistry
+  fakeStore.acquireSttStream = async input => {
+    for (const [id, claim] of streamClaims) {
+      if (claim.expiresAt <= input.now) streamClaims.delete(id)
+    }
+    const existing = streamClaims.get(input.streamId)
+    if (existing) {
+      if (existing.userId !== input.userId || existing.ownerId !== input.ownerId) {
+        const error = new Error('stream conflict')
+        error.code = 'STT_STREAM_CONFLICT'
+        throw error
+      }
+      return existing
+    }
+    const userClaims = [...streamClaims.values()].filter(claim => claim.userId === input.userId)
+    if (userClaims.length >= input.maxStreams || streamClaims.size >= input.globalMaxStreams) return null
+    const claim = { ...input }
+    streamClaims.set(input.streamId, claim)
+    return claim
+  }
+  fakeStore.heartbeatSttStream = async input => {
+    const claim = streamClaims.get(input.streamId)
+    if (!claim || claim.userId !== input.userId || claim.ownerId !== input.ownerId
+        || claim.expiresAt <= input.now) return null
+    claim.expiresAt = Math.max(claim.expiresAt, input.now + input.ttlMs)
+    return claim
+  }
+  fakeStore.releaseSttStream = async input => {
+    const claim = streamClaims.get(input.streamId)
+    if (!claim || claim.userId !== input.userId || claim.ownerId !== input.ownerId) return false
+    streamClaims.delete(input.streamId)
+    return true
+  }
+  fakeStore.reconcileSttStreams = async input => {
+    let released = 0
+    for (const [id, claim] of streamClaims) {
+      if (claim.expiresAt <= input.now) {
+        streamClaims.delete(id)
+        released += 1
+      }
+    }
+    return { candidates: released, released }
+  }
   const leases = new Map()
   if (durableLeases) {
     fakeStore.reserveUsageLease = async input => {
@@ -91,6 +134,7 @@ async function testRig({ maxSeconds = STT_LEASE_SECONDS, originAllowed = () => t
       lease.state = 'dispatched'
       lease.expiresAt = input.expiresAt ?? lease.expiresAt
       calls.dispatches.push({ leaseId: input.leaseId, ownerId: input.ownerId, expiresAt: input.expiresAt })
+      if (dispatchGate) await dispatchGate
       return lease
     }
     fakeStore.heartbeatUsageLease = async input => {
@@ -131,6 +175,10 @@ async function testRig({ maxSeconds = STT_LEASE_SECONDS, originAllowed = () => t
     now,
     maxSeconds,
     leaseTtlMs,
+    maxStreamsPerUser,
+    maxGlobalStreams,
+    streamClaimTtlMs,
+    streamHeartbeatIntervalMs,
     ...(maxPendingTicketLookups == null ? {} : { maxPendingTicketLookups }),
     ...(ticketLookupTimeoutMs == null ? {} : { ticketLookupTimeoutMs }),
     ...(maxTicketLookupsPerSource == null ? {} : { maxTicketLookupsPerSource }),
@@ -265,6 +313,28 @@ describe('managed streaming WebSocket policy', () => {
     } finally { await rig.close() }
   })
 
+  it('does not start the provider when shutdown races durable dispatch', async () => {
+    let releaseDispatch
+    const dispatchGate = new Promise(resolve => { releaseDispatch = resolve })
+    const rig = await testRig({ durableLeases: true, dispatchGate })
+    try {
+      const ws = await rig.open()
+      const deadline = Date.now() + 1_000
+      while (!rig.calls.dispatches.length && Date.now() < deadline) await sleep(5)
+      expect(rig.calls.dispatches).toHaveLength(1)
+      ws.close()
+      while (!rig.calls.refunds.length && Date.now() < deadline) await sleep(5)
+      expect(rig.calls.refunds).toHaveLength(1)
+      releaseDispatch()
+      await sleep(60)
+      expect(rig.calls.provider).toHaveLength(0)
+      expect(rig.balance).toBe(0)
+    } finally {
+      releaseDispatch()
+      await rig.close()
+    }
+  })
+
   it('accepts a one-use ticket on a different gateway instance through shared storage', async () => {
     const ticketRegistry = new Map()
     const issuer = await testRig({ ticketRegistry })
@@ -282,6 +352,30 @@ describe('managed streaming WebSocket policy', () => {
     } finally {
       await issuer.close()
       await consumer.close()
+    }
+  })
+
+  it('enforces the stream cap across gateway instances sharing durable claims', async () => {
+    const streamClaimRegistry = new Map()
+    const ticketRegistry = new Map()
+    const first = await testRig({ streamClaimRegistry, ticketRegistry })
+    const second = await testRig({ streamClaimRegistry, ticketRegistry })
+    try {
+      const a = await first.open()
+      const b = await second.open()
+      const ticket = (await first.gateway.issueTicket({ userId: 'u1' })).gateway_ticket
+      const c = new WebSocket('ws://127.0.0.1:' + second.port + url, ['mockmate-stt', ticket])
+      const outcome = await new Promise(resolve => {
+        c.addEventListener('error', () => resolve('rejected'), { once: true })
+        c.addEventListener('open', () => resolve('opened'), { once: true })
+      })
+      expect(outcome).toBe('rejected')
+      expect(streamClaimRegistry.size).toBe(2)
+      a.close()
+      b.close()
+    } finally {
+      await first.close()
+      await second.close()
     }
   })
 
