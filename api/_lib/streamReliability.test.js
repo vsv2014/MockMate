@@ -675,6 +675,43 @@ describe('measured-latency routing', () => {
   })
 })
 
+// Proactive quota routing: a family whose last response reported 0 remaining
+// requests stays out of automatic picks until its window resets, so routing
+// never walks into a predictable 429. When every family is exhausted the
+// measured-TTFT choice still applies (never a null picker).
+describe('proactive quota-header routing', () => {
+  it('routes around a header-exhausted family, and falls back when all are exhausted', async () => {
+    process.env.OPENAI_API_KEY = 'test-openai'
+    process.env.GROQ_API_KEY = 'test-groq'
+    script = (params, opts) => params.model.startsWith('gpt-6-luna')
+      ? tokenStream(['ok'], opts, { firstDelayMs: 300 })
+      : tokenStream(['ok'], opts)
+    const core = await import('./core.js')
+    await runStream(core, { provider: 'openai_mini' })
+    await runStream(core, { provider: 'groq' })
+    expect(core.pickFastProvider()).toBe('groq')   // fastest measured family
+
+    // Groq's last response says its per-minute window is empty for 45s.
+    core._setProviderHealthForTests({ quota: [{ id: 'groq', headers: {
+      'x-ratelimit-remaining-requests': '0', 'x-ratelimit-reset-requests': '45s',
+    } }] })
+    expect(core.pickFastProvider()).toBe('openai_mini')
+    // The frugal session-budget path still gets the catalog fast alias.
+    expect(core.pickFastProvider({ ignoreCooldown: true })).toBe('openai_mini')
+    const quotaEntries = Object.values(core._getProviderHealthForTests().routeQuota)
+    expect(quotaEntries).toHaveLength(1)
+    expect(quotaEntries[0]).toMatchObject({ remainingRequests: 0 })
+    expect(core.describeAutomaticRouting().fast?.quotaRemainingRequests).toBeUndefined()
+
+    // Every family exhausted → measured TTFT decides again (never null).
+    core._setProviderHealthForTests({ quota: [{ id: 'openai_mini', headers: {
+      'x-ratelimit-remaining-requests': '0', 'x-ratelimit-reset-requests': '45s',
+    } }] })
+    expect(core.pickFastProvider()).toBe('groq')
+    expect(core.describeAutomaticRouting().fast?.quotaRemainingRequests).toBe(0)
+  })
+})
+
 // Session-budget survival: when every configured provider exhausts its
 // per-minute rate window mid-session, streamHint retries ONCE on the fast
 // tier with a tight cap instead of failing the session — unless the user

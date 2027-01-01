@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { getRetryAfterMs, isTransient, isRateLimit, isQuotaExhausted } from './llm-errors.js'
+import { getRetryAfterMs, parseRateLimitRemaining, isTransient, isRateLimit, isQuotaExhausted } from './llm-errors.js'
 
 describe('isTransient', () => {
   it('flags transient HTTP statuses', () => {
@@ -62,5 +62,33 @@ describe('getRetryAfterMs', () => {
     } }, now)).toBe(5000)
     expect(getRetryAfterMs({ headers: { 'retry-after': 'not a date' } }, now)).toBe(0)
     expect(getRetryAfterMs({ headers: { 'retry-after': 'Sun, 11 Oct 2026 11:59:50 GMT' } }, now)).toBe(0)
+  })
+})
+
+describe('parseRateLimitRemaining', () => {
+  const now = Date.parse('Sun, 11 Oct 2026 12:00:00 GMT')
+  it('reads remaining counts and the reset window from plain headers', () => {
+    expect(parseRateLimitRemaining({
+      'x-ratelimit-remaining-requests': '0',
+      'x-ratelimit-remaining-tokens': '12500',
+      'x-ratelimit-reset-requests': '45s',
+    }, now)).toEqual({ remainingRequests: 0, remainingTokens: 12500, resetAt: now + 45_000 })
+  })
+  it('reads Headers instances and floors fractional counts', () => {
+    const headers = new Headers({ 'x-ratelimit-remaining-requests': '7.9' })
+    expect(parseRateLimitRemaining(headers, now)).toEqual({ remainingRequests: 7, remainingTokens: null, resetAt: null })
+  })
+  it('returns null when no quota headers are present or values are unusable', () => {
+    expect(parseRateLimitRemaining({}, now)).toBeNull()
+    expect(parseRateLimitRemaining(null, now)).toBeNull()
+    expect(parseRateLimitRemaining({ 'x-ratelimit-remaining-requests': 'nope' }, now)).toBeNull()
+    expect(parseRateLimitRemaining({ 'x-ratelimit-remaining-requests': '-3' }, now)).toBeNull()
+  })
+  it('uses the longest reset across request/token windows', () => {
+    expect(parseRateLimitRemaining({
+      'x-ratelimit-remaining-tokens': '0',
+      'x-ratelimit-reset-requests': '10s',
+      'x-ratelimit-reset-tokens': '2m',
+    }, now)).toEqual({ remainingRequests: null, remainingTokens: 0, resetAt: now + 120_000 })
   })
 })

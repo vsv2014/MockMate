@@ -11,7 +11,7 @@ import { isEnabledEnvValue } from '../../shared/envFlags.js'
 import { fetchWithTimeout } from './http.js'
 import { cancelResponse } from '../../shared/transport/httpCore.js'
 import { observeStreamTermination } from './streamTermination.js'
-import { getRetryAfterMs, isRateLimit, isQuotaExhausted, isTransient } from '../../shared/llm-errors.js'
+import { getRetryAfterMs, parseRateLimitRemaining, isRateLimit, isQuotaExhausted, isTransient } from '../../shared/llm-errors.js'
 import { LIVE_PROVIDER_ATTEMPT_TIMEOUT_MS, LIVE_STREAM_STALL_TIMEOUT_MS, LIVE_SDK_CONNECT_TIMEOUT_MS } from '../../shared/liveTiming.js'
 import {
   MANAGED_VISION_RATE_MESSAGE,
@@ -89,14 +89,56 @@ function noteRouteLatency(id, { ttftMs = null, blockingMs = null } = {}) {
 function routeTtftEma(id) {
   return routeLatency.get(familyLatencyKey(id))?.ttftEmaMs ?? null
 }
+// Proactive quota headroom from successful-response rate-limit headers, per
+// endpoint family. A family whose last response reported 0 remaining
+// requests/tokens in the current window stays out of AUTOMATIC picks until
+// the window resets — routing around exhaustion BEFORE the 429 lands,
+// instead of only reacting to it. Pinned/frugal paths never consult this.
+const routeQuota = new Map()
+const QUOTA_SNAPSHOT_FALLBACK_TTL_MS = 60_000
+function noteRouteQuota(id, headers) {
+  const parsed = parseRateLimitRemaining(headers)
+  if (!parsed) return
+  const key = familyLatencyKey(id)
+  if (!key) return
+  const prev = routeQuota.get(key) || {}
+  routeQuota.set(key, {
+    remainingRequests: parsed.remainingRequests ?? prev.remainingRequests ?? null,
+    remainingTokens: parsed.remainingTokens ?? prev.remainingTokens ?? null,
+    resetAt: parsed.resetAt ?? prev.resetAt ?? null,
+    at: Date.now(),
+  })
+}
+function routeQuotaFor(id) {
+  return routeQuota.get(familyLatencyKey(id)) || null
+}
+function routeQuotaExhausted(id, now = Date.now()) {
+  const entry = routeQuota.get(familyLatencyKey(id))
+  if (!entry) return false
+  if (now >= (entry.resetAt ?? entry.at + QUOTA_SNAPSHOT_FALLBACK_TTL_MS)) return false
+  return entry.remainingRequests === 0 || entry.remainingTokens === 0
+}
+// Fetch seam for blocking calls: capture quota headers off every response
+// without touching the SDK's parsed result.
+function quotaCapturingFetch(id) {
+  return async (...args) => {
+    const response = await globalThis.fetch(...args)
+    try { noteRouteQuota(id, response.headers) } catch {}
+    return response
+  }
+}
 // Among usable candidates prefer the best MEASURED ttft; with no samples
 // anywhere, static catalog order wins (Infinity never displaces Infinity).
+// Header-reported exhausted families are skipped while any candidate with
+// headroom (or no quota signal) remains.
 function fastestUsableCandidate(candidates) {
   const usable = candidates.filter(Boolean).filter(automaticRouteUsable)
   if (!usable.length) return null
-  let best = usable[0]
+  const withQuota = usable.filter(candidate => !routeQuotaExhausted(candidate))
+  const pool = withQuota.length ? withQuota : usable
+  let best = pool[0]
   let bestMs = routeTtftEma(best) ?? Infinity
-  for (const candidate of usable.slice(1)) {
+  for (const candidate of pool.slice(1)) {
     const ms = routeTtftEma(candidate) ?? Infinity
     if (ms < bestMs) { best = candidate; bestMs = ms }
   }
@@ -304,7 +346,9 @@ export async function testProviderConnection(providerId, { optimize = false } = 
           streamParams.stream_options = { include_usage: true }
         }
         // Probe the same compatible request shape Live will use.
-        const termination = observeStreamTermination()
+        const termination = observeStreamTermination({
+          onResponse: response => noteRouteQuota(id, response.headers),
+        })
         const stream = await createWithThinkingFallback(clientFor(provider, termination.fetch), streamParams, options)
         // Read to a provider completion signal before marking the route ready.
         let sawText = false
@@ -372,12 +416,16 @@ function automaticRouteUsable(id) {
 // Latency is one small probe, so scores remain heuristics, NOT a quality benchmark.
 function preferredVerifiedRoute(lane) {
   const now = Date.now()
-  const eligible = [...verifiedRoutes.values()].filter(record => {
+  let eligible = [...verifiedRoutes.values()].filter(record => {
     if (now - record.checkedAt > VERIFIED_ROUTE_TTL_MS) return false
     if (!automaticRouteUsable(record.family) || isQuarantinedModel(record.family, record.model)) return false
     const known = knownModelCatalog(record.family)?.models
     return !known || known.has(record.model)
   })
+  // Same proactive-quota skip as the catalog pickers: don't lead with a
+  // verified route whose family just reported an empty window.
+  const withQuota = eligible.filter(record => !routeQuotaExhausted(record.family, now))
+  if (withQuota.length) eligible = withQuota
   const preference = record => {
     const quality = modelPreferenceScore({ provider: record.family, model: record.model })
     // Freshest signal wins: live-traffic TTFT EMA, then probe TTFT, then the
@@ -428,7 +476,14 @@ export function describeAutomaticRouting() {
         && Date.now() - record.checkedAt <= VERIFIED_ROUTE_TTL_MS
         && (knownModelCatalog(family)?.models.has(record.model) ?? true)
         && !isQuarantinedModel(family, record.model) && automaticRouteUsable(family))
-      return { id, model: provider.model, label: modelDisplayName(provider.model), ...(verified ? { verified: true } : {}) }
+      const quota = routeQuotaFor(family)
+      const quotaFields = quota && (quota.remainingRequests !== null || quota.remainingTokens !== null)
+        ? {
+            ...(quota.remainingRequests !== null ? { quotaRemainingRequests: quota.remainingRequests } : {}),
+            ...(quota.remainingTokens !== null ? { quotaRemainingTokens: quota.remainingTokens } : {}),
+          }
+        : {}
+      return { id, model: provider.model, label: modelDisplayName(provider.model), ...(verified ? { verified: true } : {}), ...quotaFields }
     } catch { return null }
   }
   return { fast: describe(pickFastProvider()), strong: describe(pickStrongProvider()) }
@@ -870,6 +925,7 @@ export function _resetProviderHealthForTests() {
   quarantinedModels.clear()
   verifiedRoutes.clear()
   routeLatency.clear()
+  routeQuota.clear()
   nextModelDiscoveryAt = 0
   for (const k of Object.keys(textBannedUntil)) delete textBannedUntil[k]
   for (const k of Object.keys(textBannedReason)) delete textBannedReason[k]
@@ -884,11 +940,12 @@ export function _getProviderHealthForTests() {
     quarantinedModels: Object.fromEntries(quarantinedModels),
     verifiedRoutes: Object.fromEntries(verifiedRoutes),
     routeLatency: Object.fromEntries([...routeLatency].map(([k, v]) => [k, { ...v }])),
+    routeQuota: Object.fromEntries([...routeQuota].map(([k, v]) => [k, { ...v }])),
   }
 }
 
 /** Test-only: seed text/vision preference without calling providers. */
-export function _setProviderHealthForTests({ text, vision, banText, banTextReason } = {}) {
+export function _setProviderHealthForTests({ text, vision, banText, banTextReason, quota } = {}) {
   if (text !== undefined) lastWorkingTextProvider = text
   if (vision !== undefined) lastWorkingVisionProvider = vision
   if (banText) {
@@ -896,6 +953,9 @@ export function _setProviderHealthForTests({ text, vision, banText, banTextReaso
   }
   if (banTextReason) {
     for (const [id, reason] of Object.entries(banTextReason)) textBannedReason[id] = reason
+  }
+  if (quota) {
+    for (const { id, headers } of quota) noteRouteQuota(id, headers)
   }
 }
 
@@ -1191,7 +1251,7 @@ export async function completeJSON({ messages, maxTokens = 1600, provider, prima
     const provId = providerQueue[queueIndex]
     let prov
     try { prov = resolveProvider(provId, { strict: primaryOnly || !!currentRequestTrace()?.managedText }) } catch { continue }
-    const llm = clientFor(prov), model = prov.model
+    const llm = clientFor(prov, quotaCapturingFetch(provId)), model = prov.model
     const providerStartedAt = Date.now()
     const attemptId = newProviderAttemptId()
     providerDiagnostic('attempt_started', { attemptId, operation: 'json', provider: provId, model, maxTokens: Object.values(completionBudget(prov, maxTokens, thinkingTokenFloor))[0], attemptIndex: queueIndex, contextChars: JSON.stringify(messages).length })
@@ -1650,7 +1710,9 @@ export async function streamText({ messages, maxTokens = 700, provider, primaryO
     const provId = providerQueue[attemptIndex]
     let prov
     try { prov = resolveProvider(provId, { strict: primaryOnly || !!currentRequestTrace()?.managedText }) } catch { continue }
-    const termination = observeStreamTermination()
+    const termination = observeStreamTermination({
+      onResponse: response => noteRouteQuota(provId, response.headers),
+    })
     const llm = clientFor(prov, termination.fetch), model = prov.model
     const providerStartedAt = Date.now()
     let firstTokenAt = null
