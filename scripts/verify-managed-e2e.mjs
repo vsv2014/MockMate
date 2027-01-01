@@ -11,9 +11,12 @@
 //   This harness signs up a real account and spends real quota, so it NEVER
 //   uses your application database as-is. It derives a throwaway database
 //   named `<your-db>_e2e_<timestamp>` from MONGO_URI (or uses
-//   MM_E2E_MONGO_URI when set) and drops that e2e database when the run
-//   finishes (set MM_E2E_KEEP_DB=1 to keep it for inspection). Your
-//   production database is never written to by this script.
+//   MM_E2E_MONGO_URI when set). Only a harness-derived database is
+//   auto-dropped afterwards (exact name checked; MM_E2E_KEEP_DB=1 keeps
+//   it, MM_E2E_DROP_DB=1 opts an explicit e2e database into dropping).
+//   Your production database is never written to by this script. The
+//   spawned backend's identity (health service + pid) is also verified
+//   before any credential or ticket is sent to it.
 //
 // REQUIRED INFRA — hosted mode refuses to boot without all of these
 // (backend/src/hostedConfig.js), so they are preflight-checked here and the
@@ -76,25 +79,37 @@ function e2eMongoUri() {
     if (!db) return { error: 'MM_E2E_MONGO_URI must name a throwaway database, e.g. mongodb://host:27017/mockmate_e2e' }
     if (!/e2e/i.test(db) && process.env.MM_E2E_ALLOW_NON_E2E_DB !== '1')
       return { error: `MM_E2E_MONGO_URI database "${db}" does not look like a throwaway e2e database. Refusing to run against it (set MM_E2E_ALLOW_NON_E2E_DB=1 only if it truly is disposable).` }
-    return { uri: explicit, dbName: db }
+    return { uri: explicit, dbName: db, mode: 'explicit', expectedDbName: db }
   }
   const raw = String(process.env.MONGO_URI || '').trim()
   if (!raw) return { error: 'MONGO_URI (cluster URI) or MM_E2E_MONGO_URI (throwaway DB URI) is required.' }
   const u = new URL(raw)
   const baseDb = (u.pathname.replace(/^\//, '') || 'mockmate').replace(/[^A-Za-z0-9_-]/g, '') || 'mockmate'
   u.pathname = `/${baseDb}_e2e_${runId}`
-  return { uri: u.toString(), dbName: u.pathname.slice(1) }
+  return { uri: u.toString(), dbName: u.pathname.slice(1), mode: 'derived', expectedDbName: u.pathname.slice(1) }
 }
 
-async function dropE2eDatabase(uri, dbName) {
+async function dropE2eDatabase(mongo) {
+  const { uri, dbName } = mongo
   if (process.env.MM_E2E_KEEP_DB === '1') { log(`  NOTE  keeping e2e database ${dbName} (MM_E2E_KEEP_DB=1)`); return }
-  if (!/e2e/i.test(dbName)) { log(`  WARN  refusing to drop database ${dbName} (name has no e2e marker)`); return }
+  // Safeguard: only ever auto-drop a database this harness itself derived
+  // (exact `<base>_e2e_<runId>` name). An explicitly supplied
+  // MM_E2E_MONGO_URI database is never dropped implicitly — the operator
+  // opted into managing it; MM_E2E_DROP_DB=1 is the explicit override.
+  const isDerived = mongo.mode === 'derived' && dbName === mongo.expectedDbName
+  const explicitOptIn = mongo.mode === 'explicit' && process.env.MM_E2E_DROP_DB === '1' && /e2e/i.test(dbName)
+  if (!isDerived && !explicitOptIn) {
+    log(`  NOTE  not auto-dropping ${mongo.mode} e2e database ${dbName} (drop it manually, or set MM_E2E_DROP_DB=1)`)
+    return
+  }
   try {
     const require = createRequire(new URL('../backend/package.json', import.meta.url))
     const { MongoClient } = require('mongodb')
     const client = new MongoClient(uri)
     await client.connect()
-    await client.db(dbName).dropDatabase()
+    const db = client.db(dbName)
+    if (db.databaseName !== dbName) throw new Error(`resolved database ${db.databaseName} != intended ${dbName}`)
+    await db.dropDatabase()
     await client.close()
     log(`  PASS  dropped throwaway e2e database ${dbName}`)
   } catch (e) {
@@ -122,16 +137,23 @@ async function stopServer(server, onExit, drainMs = 15000) {
   }
 }
 
-async function waitForHealth(timeoutMs = 60000) {
+// Identity check: /health must report this harness's own spawned backend
+// (matching service name AND pid), so credentials/tickets are never sent to
+// whatever else happens to be listening on the port.
+async function waitForHealth(expectedPid, timeoutMs = 60000) {
   const deadline = Date.now() + timeoutMs
+  let lastSeen = null
   while (Date.now() < deadline) {
     try {
       const r = await fetch(`${BASE}/health`)
       const j = await r.json().catch(() => ({}))
-      if (r.ok && j.ok) return true
+      lastSeen = j
+      if (r.ok && j.ok && j.service === 'mockmate-backend' && j.pid === expectedPid) return true
     } catch {}
     await sleep(400)
   }
+  if (lastSeen && (lastSeen.service || lastSeen.pid))
+    log(`  WARN  /health identity mismatch: expected service=mockmate-backend pid=${expectedPid}, got service=${lastSeen.service} pid=${lastSeen.pid}`)
   return false
 }
 
@@ -149,22 +171,29 @@ async function api(method, path, { token, body, headers = {} } = {}) {
 
 // Managed STT consume: ticket travels as the second subprotocol
 // (`mockmate-stt`, <ticket>) — a query-param ticket is rejected by the gateway.
-// The gateway 101-accepts before dialing Deepgram, so "no immediate
-// close/error after open" is the sustained-connection check available here.
+// Beyond the 101 accept, this sends real PCM16 audio frames plus a Finalize
+// control message and requires an upstream response message back — proving
+// the gateway actually proxies audio to Deepgram, not just that the socket
+// opened. (Silence frames verify the pipeline; recognizing *speech* still
+// needs voiced audio / a live Deepgram key — see the runbook.)
 function consumeGatewayTicket(ticket) {
   const qs = 'model=nova-3&encoding=linear16&sample_rate=16000&channels=1'
     + '&interim_results=true&smart_format=true&punctuate=true&language=en-US'
   return new Promise(resolve => {
     let settled = false
     let opened = false
+    let sawMessage = false
+    const timers = []
     const finish = v => {
       if (settled) return
       settled = true
-      clearTimeout(timer)
+      for (const t of timers) clearTimeout(t)
       try { ws.close() } catch {}
       resolve(v)
     }
-    const timer = setTimeout(() => finish({ ok: false, why: 'timed out waiting for gateway accept' }), 8000)
+    timers.push(setTimeout(() => finish({ ok: false, why: opened
+      ? 'gateway accepted but no upstream response after audio + Finalize (Deepgram unreachable?)'
+      : 'timed out waiting for gateway accept' }), 10000))
     let ws
     try {
       ws = new WebSocket(`ws://127.0.0.1:${PORT}/api/stt-stream?${qs}`, ['mockmate-stt', ticket])
@@ -174,11 +203,24 @@ function consumeGatewayTicket(ticket) {
     }
     ws.addEventListener('open', () => {
       opened = true
-      setTimeout(() => finish({ ok: true }), 1500)
+      try {
+        // 10 x 100ms frames of PCM16 silence (16kHz mono = 3200 bytes/100ms).
+        const silence = new Uint8Array(3200)
+        for (let i = 0; i < 10; i++) timers.push(setTimeout(() => { try { ws.send(silence) } catch {} }, i * 100))
+        timers.push(setTimeout(() => { try { ws.send(JSON.stringify({ type: 'Finalize' })) } catch {} }, 1100))
+      } catch { /* error/close handlers below settle the result */ }
+    })
+    ws.addEventListener('message', ev => {
+      if (settled) return
+      sawMessage = true
+      const data = typeof ev.data === 'string' ? ev.data : ''
+      let kind = 'non-text frame'
+      try { kind = JSON.parse(data)?.type || 'text frame' } catch {}
+      finish({ ok: true, why: `upstream ${kind} received` })
     })
     ws.addEventListener('error', () => finish({ ok: false, why: opened ? 'error after open (upstream likely unreachable)' : 'handshake error (ticket rejected?)' }))
     ws.addEventListener('close', ev => {
-      if (!settled) finish({ ok: false, why: `closed before sustained accept (code ${ev.code})` })
+      if (!settled) finish({ ok: false, why: sawMessage ? `closed (code ${ev.code})` : `closed before upstream response (code ${ev.code})` })
     })
   })
 }
@@ -226,15 +268,15 @@ async function main() {
   server.stderr.on('data', d => { serverLog += d })
   const onExit = new Promise(res => server.on('exit', () => res()))
 
-  const healthy = await waitForHealth()
+  const healthy = await waitForHealth(server.pid)
   if (!healthy) {
     log(serverLog)
-    bad('backend boots and reports /health ok', 'timed out waiting for /health (see server log above)')
+    bad('backend boots and reports /health ok with matching identity (service + pid)', 'timed out or identity mismatch (see server log above)')
     await stopServer(server, onExit)
-    await dropE2eDatabase(mongo.uri, mongo.dbName)
+    await dropE2eDatabase(mongo)
     finish(1)
   }
-  ok('backend boots and reports /health ok')
+  ok('backend boots, reports /health ok, and identity matches the spawned child (service + pid)')
 
   try {
     // 1) Signup (into the throwaway e2e database only)
@@ -309,8 +351,8 @@ async function main() {
       else ok('POST /api/deepgram-token returns gateway_ticket (no raw Deepgram key)')
       // 7) Consume it over the managed WebSocket (single-use ticket).
       const consumed = await consumeGatewayTicket(ticketRes.json.gateway_ticket)
-      if (consumed.ok) ok('managed STT WebSocket accepts the gateway ticket (subprotocol auth, sustained open)')
-      else bad('managed STT WebSocket consume', consumed.why)
+      if (consumed.ok) ok(`managed STT gateway proxies audio and responds (${consumed.why})`)
+      else bad('managed STT gateway audio proxy / upstream response', consumed.why)
     } else {
       bad('POST /api/deepgram-token returns a gateway ticket', `status ${ticketRes.status} ${ticketRes.text?.slice(0, 300)}`)
     }
@@ -323,7 +365,7 @@ async function main() {
     if (!['signup', 'login', 'me', 'providers'].includes(e.message)) bad('scenario threw', e.message)
   } finally {
     await stopServer(server, onExit)
-    await dropE2eDatabase(mongo.uri, mongo.dbName)
+    await dropE2eDatabase(mongo)
   }
 
   if (failed) finish(1)

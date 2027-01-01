@@ -214,9 +214,11 @@
   "overrides": {
     "@electron/asar": "4.3.4",
     "@electron/universal": "3.0.6",
-    "glob": "14.0.9",
+    "@sentry/bundler-plugins": {
+      "glob": "15.0.21"
+    },
     "app-builder-lib": {
-      "minimatch": "11.0.18"
+      "minimatch": "11.0.33"
     },
     "filelist": {
       "minimatch": "5.1.9"
