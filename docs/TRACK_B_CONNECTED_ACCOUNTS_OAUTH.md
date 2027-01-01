@@ -1,6 +1,6 @@
 # Track B — Connected account OAuth, selected-source synchronization and ARCH graph
 
-GitHub, Google Drive and Google Calendar connectors are in the desktop source. PRs #174 and #175 merged the stricter credential-storage and session-ownership behavior into `main`. Real OAuth consents and packaged keyring acceptance remain open. [Exact PR heads and acceptance](PR_REVIEW_SEQUENCE_2026-12-02.md) · [Release evidence](evidence/VALIDATION_STATUS.md)
+GitHub, Google Drive and Google Calendar connectors are in the desktop source. PRs #174 and #175 merged the stricter credential-storage and session-ownership behavior into `main`. Real OAuth consents and packaged keyring acceptance remain open. [Release evidence](evidence/VALIDATION_STATUS.md)
 
 ## Architecture and trust boundary
 

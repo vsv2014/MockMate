@@ -37,4 +37,4 @@ happen; treat every "interest" as unconfirmed until written.
    dogfooding), internal red-team of risk section.
 4. **By Feb 15 8pm PT:** submit only with explicit authorization.
 
-Track: real progress vs these dates weekly in docs/PROGRESS.md.
+Track real progress vs these dates weekly.

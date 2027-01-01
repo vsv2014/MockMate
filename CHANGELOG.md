@@ -28,7 +28,7 @@ These changes are not present in the December 3 installer. No new installer is p
 
 On December 2, 2026, `main` was at `68869c6` and the most recent published preview was built from `c705c0d`. Changes on `main` since that preview include same-question Solo retries and grounded feedback, opt-in OpenRouter Free Models, terminal Live SSE handling, bounded model retries and vision repair, and Google OAuth-denial handling. [Compare the preview to `main`](https://github.com/vsv2014/MockMate/compare/c705c0d...68869c6)
 
-The local desktop review branch adds lifecycle fixes, renderer and API ownership changes, and duplicate-code cleanup. Its tests and outstanding physical acceptance are listed by revision. [PR review record](docs/PR_REVIEW_SEQUENCE_2026-12-02.md) · [Validation status](docs/evidence/VALIDATION_STATUS.md)
+The local desktop review branch adds lifecycle fixes, renderer and API ownership changes, and duplicate-code cleanup. Its tests and outstanding physical acceptance are listed by revision. [Validation status](docs/evidence/VALIDATION_STATUS.md)
 
 ## personal-v1.6.15-1 — 2026-11-11 (unsigned Windows preview)
 
@@ -62,7 +62,7 @@ The local desktop review branch adds lifecycle fixes, renderer and API ownership
 - Disable automatic skipping for manual answer requests and retries; surface skipped responses as visible failures.
 - Keep Back/minimize/close/resize controls on session notes. Allow leaving report generation, abort abandoned evaluation requests and apply a 30-second evaluation timeout.
 
-The original source candidate passed the production build and 845 tests. At that revision, physical resize, collapse/drag transparency, scaling and microphone checks remained open, as did reported Claude 400 responses. GitHub later published the unsigned installer and checksum from `4f80d22`. [Candidate notes](docs/RELEASE_NOTES_v1.6.6.md) · [Published v1.6.6 preview](https://github.com/vsv2014/MockMate/releases/tag/v1.6.6)
+The original source candidate passed the production build and 845 tests. At that revision, physical resize, collapse/drag transparency, scaling and microphone checks remained open, as did reported Claude 400 responses. GitHub later published the unsigned installer and checksum from `4f80d22`. [Published v1.6.6 preview](https://github.com/vsv2014/MockMate/releases/tag/v1.6.6)
 
 ## v1.6.5 — 2026-10-13 (unsigned personal preview · v1.6.4 hotfix)
 
@@ -155,7 +155,7 @@ Published by `unsigned-public.yml` as an unsigned GitHub pre-release (Windows x6
   - The Settings panel is renamed from "ARCH · Product Intelligence" to "Product insights", with scoped, accurate copy.
 - Add `scripts/session-report.mjs`, which summarizes an exported diagnostics bundle per session and writes the Gate 0 rubric scoresheet.
 - Document the planned ARCH professional model (`docs/PROFESSIONAL_MODEL.md`): today's data map, the Duo map, a minimal schema, gates and evaluation. Add the Gate 0 Live session protocol to `docs/EVALS.md`, and document the unsigned public preview route in `docs/RELEASE.md`.
-- Document the hint context and output caps, Windows resizing rationale and personal BYOK recommendation and cost estimate in `docs/MODEL_AND_AUDIO_REVIEW.md`, with acceptance gates in `docs/RELEASE_CHECKLIST.md` §4b.
+- Document the hint context and output caps, Windows resizing rationale and personal BYOK recommendation and cost estimate, with acceptance gates in `docs/RELEASE_CHECKLIST.md` §4b.
 
 Published by `unsigned-public.yml` as an unsigned GitHub pre-release (Windows x64 NSIS, no auto-update feed); not code-signed. Still open (`docs/RELEASE_CHECKLIST.md` §4b):
 
@@ -191,7 +191,7 @@ These bullets describe the workflow at that revision. The current signed and uns
 
 ## v1.6.0 — 2026-10-11 (source release; no Windows installer assets)
 
-PR #85 was merged and tag/release `v1.6.0` was created from commit `15133530c827d684941b27cf5160789026069f27`. Its Windows workflow stopped at the mandatory signing-settings gate because no Authenticode certificate was configured, so the release contains no installer assets. The documented upgrade baseline for that cycle was v1.5.3. [v1.6.0 feature notes](docs/RELEASE_NOTES_v1.6.0.md)
+PR #85 was merged and tag/release `v1.6.0` was created from commit `15133530c827d684941b27cf5160789026069f27`. Its Windows workflow stopped at the mandatory signing-settings gate because no Authenticode certificate was configured, so the release contains no installer assets. The documented upgrade baseline for that cycle was v1.5.3.
 
 ### Interview preparation workspace
 - Add Home, Interview Kits, and Ready Room screens to the desktop shell, including Kit creation/editing, active-Kit selection, and Ready Room handoffs.
@@ -316,7 +316,7 @@ Windows-first desktop release focused on Live reliability, hybrid RAG, interview
 - macOS/Linux are not claimed as automated v1.5.2 public artifacts from the current release workflow.
 - Mobile remains private beta.
 
-For detailed v1.5.2 behavior and boundaries, see `docs/RELEASE_NOTES_v1.5.2.md`, `docs/ARCHITECTURE.md`, and `docs/ROADMAP.md`.
+For detailed v1.5.2 behavior and boundaries, see `docs/ARCHITECTURE.md` and `docs/ROADMAP.md`.
 
 ---
 

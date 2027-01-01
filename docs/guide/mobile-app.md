@@ -27,4 +27,4 @@ Physical-device acceptance — permissions, audio, capture behaviour, and upgrad
 > [!WARNING]
 > If you are evaluating MockMate today, use the Windows preview or the web app. Treat mobile as a beta surface for testers, not a production companion.
 
-Setup and device gates: [Mobile beta](../MOBILE_BETA.md). Earlier planning notes are historical: [Mobile app plan](../MOBILE_APP_PLAN.md).
+Setup and device gates: [Mobile beta](../MOBILE_BETA.md).

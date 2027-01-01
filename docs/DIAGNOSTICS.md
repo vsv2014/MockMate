@@ -17,7 +17,7 @@ Record the exact app version, the action that failed, the error code, and the ap
 | Screenshot request fails while Live hints still answer | Compare the screenshot request ID and provider attempts. Language/output validation, rate limits, and provider availability have separate codes. A healthy text hint does not establish that the vision route is healthy. |
 | Screenshot route is rate-limited | Record the request ID and reported retry delay. The route keeps the provider wait when its metadata is available. Repeated attempts before that delay cannot establish recovery. |
 
-For release history, the Windows v1.6.8 reports cover a separate Ready Room blocking-hint `502` and screenshot `VISION_UNAVAILABLE`. Use the failing request from the installed build to establish whether it matches either issue. [Ready Room #132](https://github.com/vsv2014/MockMate/issues/132) · [Vision #130](https://github.com/vsv2014/MockMate/issues/130) · [Artemis and ARCH pilot](ARTEMIS_ARCH_COMPARISON_2026-12-03.md)
+For release history, the Windows v1.6.8 reports cover a separate Ready Room blocking-hint `502` and screenshot `VISION_UNAVAILABLE`. Use the failing request from the installed build to establish whether it matches either issue. [Ready Room #132](https://github.com/vsv2014/MockMate/issues/132) · [Vision #130](https://github.com/vsv2014/MockMate/issues/130) 
 
 ## Replay a failure
 

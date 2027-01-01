@@ -83,5 +83,4 @@ partnership stays "unconfirmed" until written.
 
 Mon: pipeline review + discovery outreach batch (after approval)
 Tue–Thu: discovery calls + follow-ups
-Fri: update this file, docs/ANALYTICS_BASELINE.md (dated measurements), and
-docs/PROGRESS.md
+Fri: update this file and docs/ANALYTICS_BASELINE.md (dated measurements)

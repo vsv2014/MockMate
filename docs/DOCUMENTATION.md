@@ -8,7 +8,7 @@ This file is the record of the documentation cleanup: what exists, what is publi
 
 ## The problem this solves
 
-Before this cleanup the repository had grown to **182 Markdown files** (197 including the new guide sources and this file) with no visual identity and no publishing boundary: user guides, engineering decisions, dated audits, release notes, fundraising drafts, and skill references all sat side by side as plain `.md`. Readers on GitHub saw raw text; there was no branded, searchable site.
+Before this cleanup the repository had grown to **182 Markdown files** with no visual identity and no publishing boundary. The cleanup added 13 guide sources and this file, then deleted 44 superseded historical files, leaving **153 Markdown files**. Before the cleanup, user guides, engineering decisions, dated audits, release notes, fundraising drafts, and skill references all sat side by side as plain `.md`. Readers on GitHub saw raw text; there was no branded, searchable site.
 
 ## The model now
 
@@ -16,7 +16,7 @@ Before this cleanup the repository had grown to **182 Markdown files** (197 incl
 | --- | --- | --- | --- |
 | **Documentation site** | `docs/guide/*.md` → `public/docs/*.html` | Users, evaluators, press | Branded site at `/docs/index.html`; regenerate with `npm run docs:build` |
 | **Current guides** | `docs/*.md`, root `README.md`, `ONBOARDING.md`, `SECURITY.md`, `SIGNING.md` | Developers, contributors, agents | Read on GitHub; linked from the site's Developers page |
-| **Engineering record** | Dated reviews, audits, evidence, release notes under `docs/` | Maintainers, auditors | Retained in place; indexed, never rewritten |
+| **Engineering record** | Current evidence/release records under `docs/`; deleted historical snapshots in git history | Maintainers, auditors | Current records retained in place and never rewritten; superseded dated files removed from HEAD (recoverable at the pre-cleanup commit) |
 | **Product references** | `skills/`, `evals/`, `tools/`, `spikes/`, `integrations/` | Skill/evaltool users | Read on GitHub; summarized from the site |
 
 ### Brand
@@ -28,24 +28,23 @@ The site (`public/docs/assets/docs.css`) reuses MockMate's existing identity —
 - Type: self-hosted Kanit headings (`public/fonts/`) + system sans body, matching `landing.html` and the app.
 - Theme: the shared `mm-theme` local-storage key, so the docs toggle and the landing toggle agree.
 
-## Cleanup decisions (and why nothing was deleted)
+## Cleanup decisions
 
-**No documentation files were deleted or moved.** That is deliberate, not unfinished tidiness:
+**44 superseded historical files were deleted from HEAD; no current guide, evidence record, or product reference was removed.** Deleted files remain recoverable from git history at the pre-cleanup commit (`ff21720`, the base of the cleanup branch) — deletion from HEAD is the tidiness mechanism, history rewriting is not used.
 
-- Repository rule (`docs/README.md`): *“Preserve release paths consumed by workflows or existing links. Do not rewrite dated test results.”*
-- Scripts consume paths directly — e.g. `scripts/verify-execution-ledger.mjs` reads the root `EXECUTION_CHECKLIST.md`, and dry-run tooling expects `docs/evidence/v{version}.md`.
-- Public pages (`public/*.html`), the README, and the skills install flow link to dozens of `docs/*.md` paths.
-- Dated reviews are evidence. Rewriting or renaming them would falsify the record.
+- Deleted: dated one-off reviews/audits/decisions (Dec 2026 series), superseded release notes (v1.5.2\u2013v1.6.12), audit/migration snapshots whose only references were each other or unlinkable mentions in living docs, `DEBRIS_AUDIT.md`, the duplicate `docs/EXECUTION_CHECKLIST.md`, and the stale `docs/PROGRESS.md` snapshot. Living docs that linked to them (README, ROADMAP, ARCHITECTURE, DIAGNOSTICS, VALIDATION_STATUS, CHANGELOG, TRACK_B guide, OWNERSHIP_MAP) had those link mentions removed/unlinkified — verified by a full-repo Markdown link check (0 broken before and after).
+- Kept deliberately: everything referenced by code, scripts, workflows, public pages, or the app — current guides, `docs/evidence/VALIDATION_STATUS.md` + dry-run template, the v1.7.0 release notes and v1.7.1 test-release guide, skills/evals references, and the script-consumed root `EXECUTION_CHECKLIST.md` ledger (with the dated execution ledger it references). Surviving paths are unchanged, so existing GitHub links to them keep working.
+- Internal planning (`docs/fundraising/`, `marketing/`, commercial docs) is organized in its own directories and retained for now; it is not published on the docs site. A future cleanup can delete or move it with the same reference-audit method.
 
-Cleanup instead means: **one curated public site, one index (`docs/README.md`), one inventory (below), and explicit categories** so nothing needs to be guessed.
+Cleanup therefore means: **one curated public site, one index (`docs/README.md`), one inventory (below), explicit categories, and no superseded snapshot clutter in `docs/`**.
 
 Known duplicates are flagged, not silently merged:
 
 | Path | Status |
 | --- | --- |
-| `EXECUTION_CHECKLIST.md` (root) | Persistent ledger consumed by `scripts/verify-execution-ledger.mjs`. Keep at root. `docs/EXECUTION_CHECKLIST.md` is a separate, longer checklist document. |
+| `EXECUTION_CHECKLIST.md` (root) | Persistent ledger consumed by `scripts/verify-execution-ledger.mjs`. Keep at root. The former duplicate `docs/EXECUTION_CHECKLIST.md` was deleted in the cleanup. |
 | `PULL_REQUEST_TEMPLATE.md` (root) vs `.github/PULL_REQUEST_TEMPLATE.md` | Differ. Root copy is referenced by `AGENTS.md`; `.github/` copy is what GitHub renders. Maintainers should reconcile wording intentionally — do not delete either blindly. |
-| `DEBRIS_AUDIT.md` (root) | Historical audit, already marked superseded (see `docs/CLEANUP_EXECUTION_v1.6.6.md`). Retained as record. |
+| `DEBRIS_AUDIT.md` (root) | Deleted in the cleanup (historical audit, already superseded). Recoverable from git history at `ff21720`. |
 
 ## Publishing rules for new docs
 
@@ -64,7 +63,7 @@ Re-walk the tree for `*.md`, classify by the category rules above (site source �
 
 ## Appendix — inventory of every Markdown file
 
-Total: **197 files**. Categories: **A** docs-site source (published), **B** current guides (maintained, linked from `docs/README.md`), **C** product/eval references (`skills/`, `evals/`, `tools/`, `spikes/`), **D** evidence & release record (never rewritten), **E** historical/dated record (retained, read for context), **F** internal planning (fundraising/marketing). Paths are preserved — see “Cleanup decisions” above.
+Total: **153 files** after the cleanup deletion (see “Cleanup decisions”). Categories: **A** docs-site source (published), **B** current guides and current evidence/release records (maintained, linked from `docs/README.md`; never rewritten), **C** product/eval references (`skills/`, `evals/`, `tools/`, `spikes/`), **current evidence/release records counted under B**, **E** remaining historical/dated record still referenced by living docs, **F** internal planning (fundraising/marketing). Paths of surviving files are preserved; only the deleted historical set is gone from HEAD (recoverable from git history).
 
 ### A · Docs-site source (13)
 
@@ -84,15 +83,15 @@ Total: **197 files**. Categories: **A** docs-site source (published), **B** curr
 | [docs/guide/solo-practice.md](guide/solo-practice.md) | 31 | Solo practice |
 | [docs/guide/troubleshooting.md](guide/troubleshooting.md) | 31 | Troubleshooting & diagnostics |
 
-### B · Current guide (52)
+### B · Current guide (56)
 
 | File | Lines | First heading |
 | --- | ---: | --- |
 | [AGENTS.md](../AGENTS.md) | 196 | MockMate agent workflow |
 | [CHANGELOG.md](../CHANGELOG.md) | 325 | Changelog |
-| [ONBOARDING.md](../ONBOARDING.md) | 53 | MockMate developer onboarding |
-| [README.md](../README.md) | 114 | MockMate |
-| [SECURITY.md](../SECURITY.md) | 29 | Security policy |
+| [ONBOARDING.md](../ONBOARDING.md) | 57 | MockMate developer onboarding |
+| [README.md](../README.md) | 119 | MockMate |
+| [SECURITY.md](../SECURITY.md) | 33 | Security policy |
 | [SIGNING.md](../SIGNING.md) | 119 | Code Signing (Windows + macOS) |
 | [docs/ANALYTICS_BASELINE.md](ANALYTICS_BASELINE.md) | 74 | Product analytics baseline & metric definitions |
 | [docs/ARCHITECTURE.md](ARCHITECTURE.md) | 224 | MockMate architecture |
@@ -104,32 +103,36 @@ Total: **197 files**. Categories: **A** docs-site source (published), **B** curr
 | [docs/COMPOSIO_SETUP.md](COMPOSIO_SETUP.md) | 104 | Composio Google Drive connector — setup |
 | [docs/DEPENDENCY_PROVENANCE.md](DEPENDENCY_PROVENANCE.md) | 39 | Dependency provenance and license review |
 | [docs/DEPLOY_BACKEND.md](DEPLOY_BACKEND.md) | 215 | Deploying MockMate's hosted backend |
-| [docs/DESKTOP_MIGRATION_v1.md](DESKTOP_MIGRATION_v1.md) | 53 | Desktop migration v1 |
 | [docs/DESKTOP_SQLITE_PILOT.md](DESKTOP_SQLITE_PILOT.md) | 43 | Desktop SQLite pilot |
 | [docs/DIAGNOSTICS.md](DIAGNOSTICS.md) | 96 | Production diagnostics |
 | [docs/DISTRIBUTION_REGISTRY.md](DISTRIBUTION_REGISTRY.md) | 68 | Distribution registry — Agent Skills channels |
+| [docs/DOCUMENTATION.md](DOCUMENTATION.md) | 294 | Documentation cleanup & publishing guide |
 | [docs/EVALS.md](EVALS.md) | 74 | Offline evals / CI gate |
 | [docs/GTM_PIPELINE.md](GTM_PIPELINE.md) | 87 | Global customer acquisition, discovery & sales pipeline |
+| [docs/INTERRUPTION_MATRIX.md](INTERRUPTION_MATRIX.md) | 67 | Real-session interruption / recovery matrix |
 | [docs/LEGAL_SECURITY_CHECKLIST.md](LEGAL_SECURITY_CHECKLIST.md) | 82 | Legal & security readiness checklist |
+| [docs/LIVE_60_MIN_ACCEPTANCE.md](LIVE_60_MIN_ACCEPTANCE.md) | 96 | MockMate — supervised 60-minute Windows Live acceptance |
 | [docs/LOCAL_SESSION_RECORDING.md](LOCAL_SESSION_RECORDING.md) | 43 | Local session recording (P0) |
+| [docs/MANAGED_E2E_VERIFICATION.md](MANAGED_E2E_VERIFICATION.md) | 105 | Managed (hosted, paid) AI — End-to-End Verification |
 | [docs/MANAGED_VS_BYOK.md](MANAGED_VS_BYOK.md) | 114 | Managed SaaS vs BYOK — research note and decision |
 | [docs/MOBILE_BETA.md](MOBILE_BETA.md) | 66 | MockMate mobile beta runbook |
+| [docs/PARTNER_ACCEPTANCE.md](PARTNER_ACCEPTANCE.md) | 19 | Partner pilot acceptance — implementation handoff |
 | [docs/PROFESSIONAL_MODEL.md](PROFESSIONAL_MODEL.md) | 222 | ARCH professional model (Professional State Graph) |
 | [docs/PUBLIC_CORE_COMMERCIAL_BOUNDARY.md](PUBLIC_CORE_COMMERCIAL_BOUNDARY.md) | 33 | Public core and commercial-skill boundary |
 | [docs/READABLE_DESKTOP_UI.md](READABLE_DESKTOP_UI.md) | 58 | Readable desktop UI and window access |
-| [docs/README.md](README.md) | 72 | MockMate documentation |
+| [docs/README.md](README.md) | 60 | MockMate documentation |
 | [docs/RECORDING_ROADMAP.md](RECORDING_ROADMAP.md) | 107 | MockMate recording roadmap |
 | [docs/RELEASE.md](RELEASE.md) | 55 | MockMate desktop release guide |
 | [docs/RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) | 195 | MockMate release checklist |
+| [docs/RELEASE_NOTES_v1.7.0.md](RELEASE_NOTES_v1.7.0.md) | 35 | MockMate 1.7.0 unsigned Windows preview |
 | [docs/ROADMAP.md](ROADMAP.md) | 59 | MockMate roadmap |
 | [docs/SECRET_ROTATION.md](SECRET_ROTATION.md) | 51 | Secret rotation |
-| [docs/SESSION_API_GAP_AUDIT_v1.md](SESSION_API_GAP_AUDIT_v1.md) | 30 | Session API gap audit v1 |
 | [docs/SESSION_CONTRACT_v1.md](SESSION_CONTRACT_v1.md) | 109 | Session contract v1 |
 | [docs/SESSION_METRICS.md](SESSION_METRICS.md) | 35 | Session metrics (Phase 6) |
-| [docs/SESSION_OBSERVABILITY_v1.md](SESSION_OBSERVABILITY_v1.md) | 15 | Session observability v1 |
-| [docs/SESSION_OPERATIONS_v1.md](SESSION_OPERATIONS_v1.md) | 32 | Session operations and rollout v1 |
 | [docs/SKILLS_ECOSYSTEM.md](SKILLS_ECOSYSTEM.md) | 342 | Agent Skills ecosystem |
+| [docs/STEALTH_BROWSER_MATRIX.md](STEALTH_BROWSER_MATRIX.md) | 55 | Stealth + overlay compatibility matrix |
 | [docs/STT_STREAMS.md](STT_STREAMS.md) | 59 | Durable STT stream slots |
+| [docs/TEST_RELEASE_v1.7.1.md](TEST_RELEASE_v1.7.1.md) | 19 | MockMate 1.7.1 personal test candidate |
 | [docs/TRACK_B_CONNECTED_ACCOUNTS_OAUTH.md](TRACK_B_CONNECTED_ACCOUNTS_OAUTH.md) | 163 | Track B — Connected account OAuth, selected-source synchronization and |
 | [docs/USAGE_LEASES.md](USAGE_LEASES.md) | 56 | Durable usage leases |
 | [docs/architecture/CONTINUATION.md](architecture/CONTINUATION.md) | 29 | Architecture continuation — 2026-12-18 |
@@ -212,75 +215,22 @@ Total: **197 files**. Categories: **A** docs-site source (published), **B** curr
 | [tools/gstack/vendor/review/references/blocker-gate.md](../tools/gstack/vendor/review/references/blocker-gate.md) | 53 | Blocker Gate & Calibration Reference |
 | [tools/intent-revision/README.md](../tools/intent-revision/README.md) | 62 | Intent revision replay lab |
 
-### D · Evidence & release record (13)
-
-| File | Lines | First heading |
-| --- | ---: | --- |
-| [docs/RELEASE_NOTES_v1.5.2.md](RELEASE_NOTES_v1.5.2.md) | 92 | MockMate v1.5.2 Release Notes |
-| [docs/RELEASE_NOTES_v1.5.5.md](RELEASE_NOTES_v1.5.5.md) | 61 | MockMate v1.5.5 — Superseded Release Candidate Notes |
-| [docs/RELEASE_NOTES_v1.6.0.md](RELEASE_NOTES_v1.6.0.md) | 44 | MockMate v1.6.0 — Source Release Notes |
-| [docs/RELEASE_NOTES_v1.6.11.md](RELEASE_NOTES_v1.6.11.md) | 24 | MockMate Personal Preview v1.6.11 — Sources & ARCH (Track B v1 slice) |
-| [docs/RELEASE_NOTES_v1.6.12.md](RELEASE_NOTES_v1.6.12.md) | 27 | MockMate Personal Preview v1.6.12 — OAuth and ARCH integration candida |
-| [docs/RELEASE_NOTES_v1.6.2.md](RELEASE_NOTES_v1.6.2.md) | 13 | MockMate v1.6.2 |
-| [docs/RELEASE_NOTES_v1.6.4.md](RELEASE_NOTES_v1.6.4.md) | 101 | MockMate v1.6.4 Release Notes |
-| [docs/RELEASE_NOTES_v1.6.5.md](RELEASE_NOTES_v1.6.5.md) | 143 | MockMate v1.6.5 Release Notes |
-| [docs/RELEASE_NOTES_v1.6.6.md](RELEASE_NOTES_v1.6.6.md) | 19 | MockMate v1.6.6 Release Notes |
-| [docs/RELEASE_NOTES_v1.7.0.md](RELEASE_NOTES_v1.7.0.md) | 35 | MockMate 1.7.0 unsigned Windows preview |
-| [docs/TEST_RELEASE_v1.7.1.md](TEST_RELEASE_v1.7.1.md) | 19 | MockMate 1.7.1 personal test candidate |
-| [docs/evidence/LIVE_BUG_AUDIT.md](evidence/LIVE_BUG_AUDIT.md) | 62 | Live interview defects — prioritized release gate |
-| [docs/evidence/v1.4.4.md](evidence/v1.4.4.md) | 48 | Live dry-run evidence — v1.4.4 |
-
-### E · Historical / dated record (39)
+### E · Historical / dated record (5)
 
 | File | Lines | First heading |
 | --- | ---: | --- |
 | [.github/PULL_REQUEST_TEMPLATE.md](../.github/PULL_REQUEST_TEMPLATE.md) | 21 | — |
-| [DEBRIS_AUDIT.md](../DEBRIS_AUDIT.md) | 804 | MockMate Debris Audit — v1.4.x → v1.6.4 |
 | [EXECUTION_CHECKLIST.md](../EXECUTION_CHECKLIST.md) | 82 | MockMate Execution Checklist (persistent ledger) |
 | [PULL_REQUEST_TEMPLATE.md](../PULL_REQUEST_TEMPLATE.md) | 40 | — |
-| [docs/ANSWER_PIPELINE_REVIEW.md](ANSWER_PIPELINE_REVIEW.md) | 4255 | MockMate answer pipeline review — PR #95 |
-| [docs/ARCHITECTURE_DECISION_REMEDIATION_2026-12-05.md](ARCHITECTURE_DECISION_REMEDIATION_2026-12-05.md) | 124 | Architecture decision and remediation record — 2026-12-05 |
-| [docs/ARCH_INTERVIEW_QUALITY.md](ARCH_INTERVIEW_QUALITY.md) | 36 | ARCH interview quality: implemented scope |
-| [docs/ARTEMIS_ARCH_COMPARISON_2026-12-03.md](ARTEMIS_ARCH_COMPARISON_2026-12-03.md) | 48 | Artemis and MockMate ARCH |
-| [docs/BLAST_RADIUS_REVIEW.md](BLAST_RADIUS_REVIEW.md) | 94 | PR #45 / v1.5.2 Blast-Radius Review — Final State |
-| [docs/CLEANUP_EXECUTION_v1.6.6.md](CLEANUP_EXECUTION_v1.6.6.md) | 183 | v1.6.6 debris cleanup execution |
-| [docs/DEPENDENCY_AUDIT_2026-10.md](DEPENDENCY_AUDIT_2026-10.md) | 79 | Dependency audit — 2026-10 |
-| [docs/DESKTOP_OVERLAY_REVIEW_2026-12-02.md](DESKTOP_OVERLAY_REVIEW_2026-12-02.md) | 31 | MockMate overlay and desktop review |
-| [docs/DIAGRAM_LANGUAGE_UX.md](DIAGRAM_LANGUAGE_UX.md) | 23 | Diagram, language and readability correction |
-| [docs/DOCUMENTATION.md](DOCUMENTATION.md) | 70 | Documentation cleanup & publishing guide |
-| [docs/ECC_AGENT_RUNNER.md](ECC_AGENT_RUNNER.md) | 62 | ECC-style Codex agent runner |
-| [docs/EXECUTION_CHECKLIST.md](EXECUTION_CHECKLIST.md) | 122 | MockMate execution checklist |
-| [docs/INTERRUPTION_MATRIX.md](INTERRUPTION_MATRIX.md) | 67 | Real-session interruption / recovery matrix |
-| [docs/JOURNEY_ARCH_MODEL_AUDIT_2026-12-03.md](JOURNEY_ARCH_MODEL_AUDIT_2026-12-03.md) | 45 | Signup, model lifecycle, and ARCH audit |
-| [docs/LIFECYCLE_BUG_HUNT_2026-12-02.md](LIFECYCLE_BUG_HUNT_2026-12-02.md) | 57 | Desktop lifecycle bug hunt |
-| [docs/LIVE_60_MIN_ACCEPTANCE.md](LIVE_60_MIN_ACCEPTANCE.md) | 96 | MockMate — supervised 60-minute Windows Live acceptance |
-| [docs/LIVE_PRESERVATION_P0.md](LIVE_PRESERVATION_P0.md) | 21 | Live preservation P0 |
-| [docs/LOCAL_ALL_PRS_TESTING.md](LOCAL_ALL_PRS_TESTING.md) | 67 | Test the November 9 integrated MockMate snapshot |
-| [docs/LOCAL_RECORDING_ARCHITECTURE_DECISION_2026-12-17.md](LOCAL_RECORDING_ARCHITECTURE_DECISION_2026-12-17.md) | 104 | Local recording architecture decision — 2026-12-17 |
-| [docs/MANAGED_E2E_VERIFICATION.md](MANAGED_E2E_VERIFICATION.md) | 105 | Managed (hosted, paid) AI — End-to-End Verification |
 | [docs/MEDIA_PRODUCTION_PLAN.md](MEDIA_PRODUCTION_PLAN.md) | 95 | MockMate Media Production Plan |
-| [docs/MOBILE_APP_PLAN.md](MOBILE_APP_PLAN.md) | 7 | Historical mobile product plan |
-| [docs/MODEL_AND_AUDIO_REVIEW.md](MODEL_AND_AUDIO_REVIEW.md) | 132 | Model routing and Live audio review for v1.6.2–v1.6.3 |
-| [docs/MODERNIZATION_REVIEWS.md](MODERNIZATION_REVIEWS.md) | 226 | Platform modernization review ledger |
-| [docs/PARTNER_ACCEPTANCE.md](PARTNER_ACCEPTANCE.md) | 19 | Partner pilot acceptance — implementation handoff |
-| [docs/PROGRESS.md](PROGRESS.md) | 122 | Execution progress — global distribution, commercialization & YC readi |
-| [docs/PR_REVIEW_SEQUENCE_2026-12-02.md](PR_REVIEW_SEQUENCE_2026-12-02.md) | 61 | MockMate PR review sequence |
-| [docs/RESEARCH_RELIABILITY_2026-12-02.md](RESEARCH_RELIABILITY_2026-12-02.md) | 161 | MockMate research and reliability engineering |
-| [docs/SHARED_CONTRACT_HANDOFF_2026-12-18.md](SHARED_CONTRACT_HANDOFF_2026-12-18.md) | 60 | Shared runtime contract and transport handoff |
-| [docs/SQLITE_DEFAULT_AND_OVERLAY_RESTORE.md](SQLITE_DEFAULT_AND_OVERLAY_RESTORE.md) | 7 | SQLite default and overlay restoration |
-| [docs/STEALTH_BROWSER_MATRIX.md](STEALTH_BROWSER_MATRIX.md) | 55 | Stealth + overlay compatibility matrix |
-| [docs/TRACK_B_SOURCES_ARCH_V1.md](TRACK_B_SOURCES_ARCH_V1.md) | 39 | Track B — Sources & ARCH v1 reviewed-import milestone |
-| [docs/VITEST5_MIGRATION.md](VITEST5_MIGRATION.md) | 33 | Vitest 5 migration gate |
 | [docs/engineering/gstack-pilot.md](engineering/gstack-pilot.md) | 82 | Optional gstack workflow pilot |
-| [docs/spikes/COMPOSIO_COMPAT_IMPLEMENTATION.md](spikes/COMPOSIO_COMPAT_IMPLEMENTATION.md) | 30 | Connector compatibility spike — evidence ledger |
 
-### F · Internal planning (14)
+### F · Internal planning (13)
 
 | File | Lines | First heading |
 | --- | ---: | --- |
 | [docs/EXECUTION_LEDGER_2026-12-22.md](EXECUTION_LEDGER_2026-12-22.md) | 42 | MockMate Execution Ledger — December 22, 2026 |
 | [docs/MARKETING_CONTENT_PROMPT.md](MARKETING_CONTENT_PROMPT.md) | 86 | MockMate Promotional Content Research & Production Prompt |
-| [docs/MM_PROMPT.md](MM_PROMPT.md) | 137 | MM Prompt — Early MockMate desktop design review |
 | [docs/fundraising/DEMO_SCRIPT.md](fundraising/DEMO_SCRIPT.md) | 66 | Working product demo — script & verification |
 | [docs/fundraising/DUE_DILIGENCE_CHECKLIST.md](fundraising/DUE_DILIGENCE_CHECKLIST.md) | 86 | Private due-diligence checklist (investor readiness) |
 | [docs/fundraising/FOUNDER_QUESTIONNAIRE.md](fundraising/FOUNDER_QUESTIONNAIRE.md) | 105 | Founder questionnaire — single source for every fundraising [FILL] |
