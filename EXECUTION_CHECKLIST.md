@@ -1,0 +1,82 @@
+# MockMate Execution Checklist (persistent ledger)
+
+The living ledger for MockMate engineering requirements. Update it **in the
+same commit** as the change it describes (see `AGENTS.md` → "Execution
+ledger"). Deterministic enforcement: `npm run verify:execution-ledger`
+(also a unit test in CI). Historical detail is **not** regenerated here — see
+`docs/EXECUTION_LEDGER_2026-12-22.md` (rows FIX-1…RADAR) and
+`docs/evidence/VALIDATION_STATUS.md`.
+
+Status legend: `Verified` (commit/PR + named evidence required) ·
+`Implemented` (code in place, verification incomplete or partially external) ·
+`Blocked — external` (named credential/device/legal/account dependency) ·
+`By-design not wired` · `Advisory only` · `Rejected`.
+
+Engineering basis: publicly documented, independent practices only —
+deterministic CI gates before merge, per-PR preview deployments,
+small coherent commits, and measurable quality/latency/cost evidence before
+scaling AI spend. No proprietary employer code or confidential information.
+
+## Requirements
+
+| ID | Requirement | Status | Evidence | Blocker / next action |
+| --- | --- | --- | --- | --- |
+| CONN-NATIVE | Native GitHub / Google Drive / Google Calendar OAuth through the canonical connector gateway | Verified | `55ee9a0` Track B gateway; `electron/connector-gateway.test.js` (77 tests) green in exact-head CI | — |
+| CONN-COMPOSIO | Google Drive import via Composio as a regular supported connector (server-side key, read-only allowlisted tools, gateway lifecycle) | Implemented | `351dff1` + `f030cdb` + `9ec05b3`; `tests/connector-composio-flow.test.js` end-to-end fixture; exact-head CI green on `792b5c4` | Dedicated Composio project + Google account; account owner sets backend env per `docs/COMPOSIO_SETUP.md`, then runs `npm run check:composio` |
+| CONN-ACTIVEPIECES | Activepieces workflow automation | By-design not wired | Mentioned in `src/ConnectedSources.jsx` copy only; no adapter exists, by recorded decision | Revisit only via a new proposal with its own consent/scoping review |
+| ARCH | Sources & ARCH reviewed imports + professional evidence graph (verbatim quotes, no invented claims) | Verified | `81d046f` milestone; `src/lib/archProfessional.test.js` and reviewed-flow fixtures in suite | — |
+| DUO-ROOM | Duo/Room as the practice meeting experience | Verified | Wired since integration `a56ab6d` (#119); `src/Duo.jsx` + `src/Room.jsx` in `src/App.jsx`; privacy/report tests in suite | — |
+| ACCT-METER | Durable accounting: caps, atomic STT leases, no double-refund | Verified | `b791e2c` (FIX-3 STT margin settlement, see `docs/EXECUTION_LEDGER_2026-12-22.md`); meter/transcribe tests in suite | — |
+| SESSION-ISO | Session/account isolation for scoped storage and documents | Verified | `dd64452` account-scope restore + ARCH-3.3 ledger row; `src/lib/accountScope.js` used by docs/jobs/career stores; docs tests green | Physical multi-account switching QA remains release evidence, not a code blocker |
+| CANCEL | Single-owner cancellation/deadlines (gateway sync, recording, API streams) | Verified | `b791e2c` (FIX-4 purge/close abort) + ARCH-3.2 ledger row; abort cases in `electron/connector-gateway.test.js` | — |
+| PERMS | Scoped read-only connector permissions (native scopes + Composio tool allowlist) | Verified | Native `drive.readonly` / `calendar.events.readonly` scopes in gateway; Composio allowlist in `backend/src/composioDrive.js` (`351dff1`) | Composio auth-config scopes are owner-configured in their dashboard (setup doc) |
+| REVOKE | Credential revocation lifecycle: disconnect, purge, upstream revoke, abort in-flight | Verified | Gateway `removeAccount`/`purgeOwner` tests; Composio revoke branch `351dff1` with owner-scoped server route | — |
+| CONTRACTS | Shared contracts have one canonical owner; no duplicated declarations | Verified | `verify:architecture` (282 modules, 9 contracts) and `verify:duplication` (0 pairs) pass on exact head `792b5c4` | — |
+| PARITY | Desktop/mobile parity through `shared/`; differences explicit | Implemented | Mobile intentionally has no Sources/connectors surface (no connector code under `mobile/src`); shared transport/contracts verified by architecture checks | Recorded intentional difference; revisit only with product decision |
+| LIFECYCLE | Weekly provider/model lifecycle + SDK freshness audit (warnings only, never auto-upgrade) | Implemented | `14801be` schedule + `5a06dbf` SDK drift + `dbc5597` routing fixture; `scripts/audit-model-lifecycle.test.js` | Weekly schedule activates when PR #210 merges to `main` |
+| LANDING | Public landing page highlights features and not-yet-working gaps honestly | Implemented | `792b5c4` landing update; exact-head CI + Vercel preview green | Production page updates on merge of PR #210 (Vercel prod tracks `main`) |
+| RECORDING | Local session recording + MP4 export | Blocked — external | In source with passing store/controller tests; not in published v1.7.0 installer | FFmpeg license determination, physical Windows capture QA, code signing (ledger FEAT-REC) |
+| RELEASE-WIN | Published Windows installer beyond v1.7.0 unsigned preview | Blocked — external | v1.7.0 published 2026-12-03; v1.7.1 native is a test candidate only | Authenticode certificate + physical install/update/rollback QA |
+| RELEASE-MOBILE | Published Android/iOS builds | Blocked — external | Offline Expo exports + `mobile:verify` green (ledger DIST-AND/DIST-IOS) | EAS project link, Android keystore, Apple Developer identity — supplied via secret stores, never chat |
+| MANAGED-LIVE | Live-provider compatibility (hosted auth, Managed AI/STT, connectors with real credentials) | Blocked — external | Contract/fixture tests only by design; see `docs/MANAGED_E2E_VERIFICATION.md` exit codes | Dedicated provider credentials + Mongo in a non-sandbox environment |
+
+## Implemented but not used
+
+| Item | Where | Disposition |
+| --- | --- | --- |
+| Composio compatibility spike (`preview.mjs`, `readPolicy.mjs`) | `spikes/composio-compat/` | Superseded by the real adapter in `351dff1`; kept as offline reference with its own tests; zero runtime imports (grep-verified this audit) |
+| gstack tooling | `tools/gstack/` | Advisory only, development-only per `AGENTS.md`; zero runtime imports |
+| Intent-revision experiment | `tools/intent-revision/` | WATCH / dev-only per ledger RADAR row; synthetic evidence only, not production |
+| `suggestedAlternative` lifecycle hints | `shared/modelRegistry.js` | Advisory only by contract (registry header); zero runtime consumers — automatic routing never uses them |
+| Activepieces | UI copy in `src/ConnectedSources.jsx` | Not implemented; copy exists only to state non-enablement |
+| Local recording feature code | `electron/recording-*.cjs` | Implemented in source, intentionally absent from the published installer pending RECORDING blockers |
+| Eval harnesses | `evals/` | Development evidence tooling (benchmarks/replays), not runtime code — by design |
+
+## Genuine external blockers
+
+- **Composio live trial (CONN-COMPOSIO):** account owner creates the Composio
+  project + read-only Drive auth config and sets backend env vars; then the
+  desktop Connect flow can be verified with a dedicated Google account.
+- **Live-provider credentials (MANAGED-LIVE):** dedicated keys + MongoDB in a
+  real deployment; runbook `docs/MANAGED_E2E_VERIFICATION.md`.
+- **Recording/release gates (RECORDING, RELEASE-WIN):** FFmpeg license
+  determination, Authenticode certificate, physical-device QA.
+- **Mobile release identity (RELEASE-MOBILE):** EAS project, Android keystore,
+  Apple Developer enrollment — via secret stores only.
+
+## Deterministic checks
+
+| Check | Command | Enforces |
+| --- | --- | --- |
+| Ledger integrity | `npm run verify:execution-ledger` | This file: sections, statuses, evidence, blockers |
+| Unit/contract/fixture suite | `npm test` | Behavior regressions incl. connector/meter/session/cancellation contracts |
+| Build | `npm run build` | Bundlable renderer |
+| Architecture boundaries | `npm run verify:architecture` | Canonical owners, no duplicated contracts |
+| Duplication budget | `npm run verify:duplication -- --base origin/main` | No unapproved copied blocks |
+| Platform pins | `npm run verify:platform` | Electron/builder/updater version contract |
+| Public boundary | `npm run verify:public-boundary` | No secrets/leaked inputs in public artifacts |
+| Composio SDK compatibility | `npm run verify:composio-sdk` | Pinned SDK imports under Node + Electron-node (desktop CI) |
+| Composio local readiness | `npm run check:composio` | Server env present (local only; exit 2 = not configured) |
+| Exact-head PR CI | `verify`, `verify-desktop`, `windows-tests`, Vercel preview | Everything above on the candidate commit |
+
+Last updated: PR #210 (`792b5c4`), 2026-12-22.
