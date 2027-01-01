@@ -40,5 +40,8 @@ export function createDurableAgentCallLedger(store) {
     // through this durable, owner+call-bound approval log.
     authorizeDispatch: input => store.authorizeAgentCallDispatch(input),
     listForOwner: ownerId => store.listAgentCallPractices(ownerId),
+    // Hosted restart sweep: reclaim practices left 'active' by a crashed
+    // process so their owner slot frees up. Server-side only.
+    listActive: () => store.listActiveAgentCallPractices(),
   }
 }

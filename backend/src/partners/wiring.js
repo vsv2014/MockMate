@@ -17,6 +17,39 @@ import { createStoredPracticeReader } from '../routes/institutional.js'
 
 const flag = (env, name) => env[name] === '1'
 
+/**
+ * Restart sweep for AgentCall practices left 'active' by a crashed process.
+ * The provider still has a live (billable) call for each such row, so the
+ * sweep asks the provider to end it and only then frees the owner slot.
+ * Rows without a known provider call ID cannot be ended remotely; they are
+ * flagged for reconciliation instead of being silently dropped. Never
+ * throws: a sweep failure must not block boot, and the next boot retries.
+ */
+export async function resumeOrphanedAgentCallPractices({ ledger, endCall } = {}) {
+  if (!ledger || typeof ledger.listActive !== 'function') {
+    return { scanned: 0, ended: 0, pending: 0, reconciliation: 0 }
+  }
+  const rows = await ledger.listActive()
+  let ended = 0; let pending = 0; let reconciliation = 0
+  for (const row of rows) {
+    const key = { ownerId: row.ownerId, practiceId: row.practiceId }
+    if (!row.callId) {
+      try { await ledger.markReconciliation(key) } catch {}
+      reconciliation += 1
+      continue
+    }
+    try {
+      const response = await endCall(row.callId)
+      if (response?.callId === row.callId && response.status === 'ended'
+          && await ledger.claimEnd({ ...key, callId: row.callId })) {
+        await ledger.recordProviderEnd({ ...key, callId: row.callId })
+        ended += 1
+      } else pending += 1
+    } catch { pending += 1 }
+  }
+  return { scanned: rows.length, ended, pending, reconciliation }
+}
+
 export function parseInstitutionalTenants(env = process.env) {
   const raw = String(env.INSTITUTIONAL_TENANTS_JSON || '').trim()
   if (!raw) return []
@@ -100,6 +133,13 @@ export function createPartnerServices({ store, env = process.env } = {}) {
     agentCallLedger,
     createVoiceSession,
     institutional,
+    /** Best-effort restart sweep; only runs when the pilot is enabled. */
+    resumeOrphanedPractices: () => agentCallPilot
+      ? resumeOrphanedAgentCallPractices({
+          ledger: agentCallLedger,
+          endCall: callId => endAgentCallPractice(callId, { authorized: true, apiKey: agentCallKey }),
+        })
+      : Promise.resolve({ scanned: 0, ended: 0, pending: 0, reconciliation: 0 }),
     /** Persist operator-provisioned Sprouts entitlements (idempotent upserts). */
     async seedEntitlements() {
       for (const grant of parseSproutsEntitlements(env)) {

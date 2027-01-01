@@ -89,6 +89,18 @@ describe('durable partner store (file backend)', () => {
     expect(await store.reserveAgentCallPractice({ ownerId: 'owner-a', practiceId: 'practice-life-2', maxDurationMs: 900_000 })).toBe(true)
   })
 
+  it('lists only active practices for the restart sweep, across owners', async () => {
+    const { store } = freshStore()
+    await store.reserveAgentCallPractice({ ownerId: 'owner-a', practiceId: 'practice-active-a' })
+    await store.markAgentCallDispatched({ ownerId: 'owner-a', practiceId: 'practice-active-a' })
+    await store.recordAgentCallProviderCall({ ownerId: 'owner-a', practiceId: 'practice-active-a', callId: 'call-active-a' })
+    // Reserved-but-never-dispatched must not appear in the sweep listing.
+    await store.reserveAgentCallPractice({ ownerId: 'owner-b', practiceId: 'practice-reserved-b' })
+    const active = await store.listActiveAgentCallPractices()
+    expect(active.map(row => row.practiceId)).toEqual(['practice-active-a'])
+    expect(active[0]).toMatchObject({ ownerId: 'owner-a', callId: 'call-active-a', state: 'active' })
+  })
+
   it('releases only untouched reservations and marks ambiguous dispatch for reconciliation', async () => {
     const { store } = freshStore()
     const key = { ownerId: 'owner-a', practiceId: 'practice-ambig-1' }
@@ -154,6 +166,20 @@ describe('durable partner store (file backend)', () => {
     const [org] = await store.listInstitutionalOrgs()
     expect(org.adminIds).toEqual(['user-b'])
     expect(org.cohorts[0].enrollments.map(row => row.accountId)).toEqual(['user-b'])
+  })
+
+  it('counts an above-quote uncertain charge against the lifetime budget', async () => {
+    const { store } = freshStore()
+    await grant(store, { budgetUnits: 1000, maxUnits: 1000 })
+    const first = await store.reservePartnerSpend({ userId: 'user-a', provider: 'sproutsdata', operation: 'job_opening', units: 600 })
+    await store.dispatchPartnerSpend(lease(first))
+    await store.settlePartnerSpend({ ...lease(first), units: 600 })
+    const second = await store.reservePartnerSpend({ userId: 'user-a', provider: 'sproutsdata', operation: 'job_opening', units: 400 })
+    await store.dispatchPartnerSpend(lease(second))
+    // Provider actually charged 900 against a 400 quote: committed spend is
+    // now 600 + 900 = 1500, over the 1000 budget, so nothing else reserves.
+    await store.markPartnerSpendUncertain({ ...lease(second), observedUnits: 900 })
+    expect(await store.reservePartnerSpend({ userId: 'user-a', provider: 'sproutsdata', operation: 'job_opening', units: 1 })).toBeNull()
   })
 
   it('rejects malformed identifiers and units', async () => {

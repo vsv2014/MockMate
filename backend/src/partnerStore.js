@@ -47,9 +47,14 @@ function entitlementAllows(grant, unitsWanted) {
   return unitsWanted === undefined || unitsWanted <= grant.maxUnits
 }
 
-const committedUnits = row => row.state === 'settled'
-  ? Number(row.settledUnits ?? 0)
-  : Number(row.units ?? 0)
+const committedUnits = row => {
+  if (row.state === 'settled') return Number(row.settledUnits ?? 0)
+  // An uncertain row whose provider-reported charge exceeded the quote
+  // commits the observed amount, matching the Mongo budget counter below.
+  if (row.state === 'uncertain' && Number.isSafeInteger(row.observedUnits)
+      && row.observedUnits > Number(row.units || 0)) return Number(row.observedUnits)
+  return Number(row.units ?? 0)
+}
 
 // ── File backend ─────────────────────────────────────────────────────────────
 export function createPartnerStoreFile(dir) {
@@ -220,6 +225,12 @@ export function createPartnerStoreFile(dir) {
       return db.agentCalls.filter(row => row.ownerId === String(ownerId))
         .map(row => ({ ...row, dispatchApprovals: [...(row.dispatchApprovals || [])] }))
     },
+    // Cross-owner listing for the hosted restart sweep only; never exposed
+    // through a route (routes stay keyed by the verified JWT owner).
+    async listActiveAgentCallPractices() {
+      return db.agentCalls.filter(row => row.state === 'active')
+        .map(row => ({ ...row, dispatchApprovals: [...(row.dispatchApprovals || [])] }))
+    },
     async claimAgentCallEnd(input = {}) {
       const row = practiceOf(str(input.practiceId, { re: PRACTICE_RE }))
       if (!row || row.ownerId !== String(input.ownerId) || row.state !== 'active'
@@ -370,6 +381,15 @@ export async function createPartnerStoreMongo() {
   }, { timestamps: true })
   entitlementSchema.index({ provider: 1, userId: 1 }, { unique: true })
 
+  // Atomic lifetime-budget counter: reserve increments it in the same
+  // conditional update that checks the cap, so concurrent processes cannot
+  // both pass a read-then-create check and overshoot the budget.
+  const budgetCounterSchema = new mongoose.Schema({
+    provider: { type: String, required: true }, userId: { type: String, required: true },
+    committedUnits: { type: Number, required: true, default: 0 },
+  }, { timestamps: true })
+  budgetCounterSchema.index({ provider: 1, userId: 1 }, { unique: true })
+
   const reservationSchema = new mongoose.Schema({
     userId: { type: String, required: true, index: true }, provider: { type: String, required: true },
     operation: { type: String, required: true }, units: { type: Number, required: true },
@@ -389,6 +409,13 @@ export async function createPartnerStoreMongo() {
     dispatchApprovals: { type: [dispatchApprovalSchema], default: [] },
   }, { timestamps: true })
   agentCallSchema.index({ ownerId: 1, state: 1 })
+  // One-active-practice-per-owner mutex: a unique slot document claimed in
+  // reserveAgentCallPractice makes the cap atomic across processes (a
+  // check-then-create on the practice collection alone would race).
+  const agentCallSlotSchema = new mongoose.Schema({
+    ownerId: { type: String, required: true, unique: true },
+    practiceId: { type: String, required: true },
+  }, { timestamps: true })
 
   const orgSchema = new mongoose.Schema({}, { strict: false, timestamps: true })
   const practiceRecordSchema = new mongoose.Schema({
@@ -406,13 +433,38 @@ export async function createPartnerStoreMongo() {
   connectorSchema.index({ userId: 1, provider: 1 }, { unique: true })
 
   const Entitlement = mongoose.models.PartnerEntitlement || mongoose.model('PartnerEntitlement', entitlementSchema)
+  const BudgetCounter = mongoose.models.PartnerBudgetCounter || mongoose.model('PartnerBudgetCounter', budgetCounterSchema)
   const Reservation = mongoose.models.PartnerReservation || mongoose.model('PartnerReservation', reservationSchema)
   const AgentCall = mongoose.models.PartnerAgentCall || mongoose.model('PartnerAgentCall', agentCallSchema)
+  const AgentCallSlot = mongoose.models.PartnerAgentCallSlot || mongoose.model('PartnerAgentCallSlot', agentCallSlotSchema)
   const Org = mongoose.models.PartnerInstitutionalOrg || mongoose.model('PartnerInstitutionalOrg', orgSchema, 'partner_institutional_orgs')
   const PracticeRecord = mongoose.models.PartnerPracticeRecord || mongoose.model('PartnerPracticeRecord', practiceRecordSchema)
   const Connector = mongoose.models.PartnerAccountConnector || mongoose.model('PartnerAccountConnector', connectorSchema)
 
   const lean = doc => doc ? (typeof doc.toObject === 'function' ? doc.toObject() : doc) : null
+  // Adjust a budget counter by delta (negative = release). Decrements floor
+  // at zero so legacy reservations predating the counter cannot drive it
+  // negative and over-admit later reserves.
+  async function bumpBudgetCounter(Model, provider, userId, delta) {
+    if (!delta) return
+    try {
+      await Model.updateOne({ provider, userId }, { $setOnInsert: { committedUnits: 0 } }, { upsert: true })
+    } catch (error) { if (error?.code !== 11000) throw error }
+    if (delta > 0) {
+      await Model.updateOne({ provider, userId }, { $inc: { committedUnits: delta } })
+      return
+    }
+    const released = await Model.updateOne(
+      { provider, userId, committedUnits: { $gte: -delta } },
+      { $inc: { committedUnits: delta } },
+    )
+    if (!released.modifiedCount) {
+      await Model.updateOne(
+        { provider, userId, committedUnits: { $lt: -delta } },
+        { $set: { committedUnits: 0 } },
+      )
+    }
+  }
   const spendFilter = input => ({
     _id: str(input.reservationId, { max: 100 }), userId: String(input.userId),
     provider: input.provider, operation: input.operation,
@@ -441,16 +493,45 @@ export async function createPartnerStoreMongo() {
       if (provider !== 'sproutsdata') return null
       const grant = lean(await Entitlement.findOne({ provider, userId }).lean())
       if (!entitlementAllows(grant, wanted)) return null
-      if (Number.isSafeInteger(grant.budgetUnits)) {
-        const rows = await Reservation.find({ userId, provider, state: { $ne: 'void' } })
-          .select('state units settledUnits').lean()
-        const spent = rows.reduce((sum, row) => sum + committedUnits(row), 0)
-        if (spent + wanted > grant.budgetUnits) return null
+      const hasBudget = Number.isSafeInteger(grant.budgetUnits)
+      if (hasBudget) {
+        // Ensure the counter exists, then claim budget in one conditional
+        // update. A pre-existing ledger without a counter seeds it from
+        // reservation history exactly once (committedUnits 0 → spent+wanted);
+        // the conditional increment still serializes concurrent claims.
+        try {
+          await BudgetCounter.updateOne(
+            { provider, userId },
+            { $setOnInsert: { committedUnits: 0 } }, { upsert: true },
+          )
+        } catch (error) { if (error?.code !== 11000) throw error }
+        const claimed = await BudgetCounter.findOneAndUpdate(
+          { provider, userId, committedUnits: { $lte: grant.budgetUnits - wanted } },
+          { $inc: { committedUnits: wanted } }, { returnDocument: 'after' },
+        )
+        if (!claimed) {
+          const counter = lean(await BudgetCounter.findOne({ provider, userId }).lean())
+          if (Number(counter?.committedUnits) !== 0) return null
+          const rows = await Reservation.find({ userId, provider })
+            .select('state units settledUnits observedUnits').lean()
+          const spent = rows.reduce((sum, row) => sum + committedUnits(row), 0)
+          if (spent + wanted > grant.budgetUnits) return null
+          const seeded = await BudgetCounter.findOneAndUpdate(
+            { provider, userId, committedUnits: 0 },
+            { $set: { committedUnits: spent + wanted } }, { returnDocument: 'after' },
+          )
+          if (!seeded) return null
+        }
       }
-      const row = await Reservation.create({
-        userId, provider, operation, units: wanted, state: 'reserved',
-      })
-      return String(row._id)
+      try {
+        const row = await Reservation.create({
+          userId, provider, operation, units: wanted, state: 'reserved',
+        })
+        return String(row._id)
+      } catch (error) {
+        if (hasBudget) await bumpBudgetCounter(BudgetCounter, provider, userId, -wanted)
+        throw error
+      }
     },
     async dispatchPartnerSpend(input = {}) {
       const updated = await Reservation.findOneAndUpdate(
@@ -465,20 +546,35 @@ export async function createPartnerStoreMongo() {
         { ...spendFilter(input), state: { $in: ['reserved', 'dispatched'] } },
         { $set: { state: 'settled', settledUnits: settled } }, { returnDocument: 'after' },
       )
-      if (updated) return true
+      if (updated) {
+        // Release the unspent part of the quote claim (actual < quoted).
+        const granted = Number(updated.units || 0)
+        if (settled < granted) {
+          await bumpBudgetCounter(BudgetCounter, String(updated.provider), String(updated.userId), settled - granted)
+        }
+        return true
+      }
       const current = lean(await Reservation.findOne(spendFilter(input)).lean())
       return current?.state === 'settled' && Number(current.settledUnits) === settled
     },
     async markPartnerSpendUncertain(input = {}) {
       const filter = spendFilter(input)
+      const observed = input.observedUnits !== undefined ? units(input.observedUnits) : undefined
       const updated = await Reservation.findOneAndUpdate(
         { ...filter, state: { $in: ['reserved', 'dispatched'] } },
         { $set: {
           state: 'uncertain',
-          ...(input.observedUnits !== undefined ? { observedUnits: units(input.observedUnits) } : {}),
+          ...(observed !== undefined ? { observedUnits: observed } : {}),
         } }, { returnDocument: 'after' },
       )
-      if (updated) return true
+      if (updated) {
+        // Provider-reported charge above the quote commits the excess too.
+        const granted = Number(updated.units || 0)
+        if (observed !== undefined && observed > granted) {
+          await bumpBudgetCounter(BudgetCounter, String(updated.provider), String(updated.userId), observed - granted)
+        }
+        return true
+      }
       const current = lean(await Reservation.findOne(filter).lean())
       return current?.state === 'uncertain'
     },
@@ -489,14 +585,31 @@ export async function createPartnerStoreMongo() {
 
     async reserveAgentCallPractice(input = {}) {
       const ownerId = str(input.ownerId); const practiceId = str(input.practiceId, { re: PRACTICE_RE })
-      const active = await AgentCall.findOne({ ownerId, state: { $ne: 'ended' } }).lean()
-      if (active) return false
+      // Claim the per-owner slot first (unique index = the atomic mutex).
+      // A slot whose practice row is missing is an orphan from a crash
+      // between the two writes; reclaim it once and retry.
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          await AgentCallSlot.create({ ownerId, practiceId })
+          break
+        } catch (error) {
+          if (error?.code !== 11000) throw error
+          if (attempt === 1) return false
+          const slot = lean(await AgentCallSlot.findOne({ ownerId }).lean())
+          const practice = slot
+            ? lean(await AgentCall.findOne({ practiceId: slot.practiceId }).lean())
+            : null
+          if (practice) return false
+          await AgentCallSlot.deleteOne({ ownerId, practiceId: slot?.practiceId })
+        }
+      }
       try {
         await AgentCall.create({
           ownerId, practiceId, state: 'reserved', maxDurationMs: Number(input.maxDurationMs) || 900_000,
         })
         return true
       } catch (error) {
+        await AgentCallSlot.deleteOne({ ownerId, practiceId }).catch(() => {})
         if (error?.code === 11000) return false
         throw error
       }
@@ -512,6 +625,9 @@ export async function createPartnerStoreMongo() {
       const result = await AgentCall.deleteOne({
         practiceId: input.practiceId, ownerId: String(input.ownerId), state: 'reserved',
       })
+      if (result.deletedCount === 1) {
+        await AgentCallSlot.deleteOne({ ownerId: String(input.ownerId), practiceId: input.practiceId })
+      }
       return result.deletedCount === 1
     },
     async recordAgentCallProviderCall(input = {}) {
@@ -533,6 +649,10 @@ export async function createPartnerStoreMongo() {
       const rows = await AgentCall.find({ ownerId: String(ownerId) }).sort({ createdAt: -1 }).lean()
       return rows.map(row => ({ ...row }))
     },
+    async listActiveAgentCallPractices() {
+      const rows = await AgentCall.find({ state: 'active' }).sort({ createdAt: -1 }).lean()
+      return rows.map(row => ({ ...row }))
+    },
     async claimAgentCallEnd(input = {}) {
       const updated = await AgentCall.findOneAndUpdate(
         { practiceId: str(input.practiceId, { re: PRACTICE_RE }), ownerId: String(input.ownerId), state: 'active', callId: input.callId },
@@ -545,6 +665,9 @@ export async function createPartnerStoreMongo() {
         { practiceId: str(input.practiceId, { re: PRACTICE_RE }), ownerId: String(input.ownerId), state: 'ending', callId: input.callId },
         { $set: { state: 'ended' } }, { returnDocument: 'after' },
       )
+      if (updated) {
+        await AgentCallSlot.deleteOne({ ownerId: String(input.ownerId), practiceId: input.practiceId })
+      }
       return !!updated
     },
     async markAgentCallReconciliation(input = {}) {
@@ -559,7 +682,7 @@ export async function createPartnerStoreMongo() {
     async authorizeAgentCallDispatch(input = {}) {
       if (typeof input.operation !== 'string' || !/^[a-z.]{3,40}$/.test(input.operation)) return false
       const updated = await AgentCall.findOneAndUpdate(
-        { callId: input.callId, ownerId: String(input.ownerId), state: 'active', 'dispatchApprovals.500': { $exists: false } },
+        { callId: input.callId, ownerId: String(input.ownerId), state: 'active', 'dispatchApprovals.499': { $exists: false } },
         { $push: { dispatchApprovals: {
           operation: input.operation,
           speechChars: Number.isSafeInteger(input.speechChars) ? input.speechChars : null,
@@ -622,8 +745,10 @@ export async function createPartnerStoreMongo() {
       const id = String(userId)
       await Promise.all([
         Entitlement.deleteMany({ userId: id }),
+        BudgetCounter.deleteMany({ userId: id }),
         Reservation.deleteMany({ userId: id }),
         AgentCall.deleteMany({ ownerId: id }),
+        AgentCallSlot.deleteMany({ ownerId: id }),
         PracticeRecord.deleteMany({ userId: id }),
         Connector.deleteMany({ userId: id }),
       ])

@@ -26,7 +26,21 @@ export function createDurableInstitutionalPilot({ tenants, store, readOwnedPract
       const pilot = createLocalInstitutionalPilot({ tenants, readOwnedPractice, initialState })
       const result = await operation(pilot)
       if (operation.mutates) {
-        for (const org of pilot.snapshot()) await store.putInstitutionalOrg(org)
+        // Write back only tenants whose snapshot actually changed, so an
+        // operation on one tenant cannot overwrite (or needlessly rewrite)
+        // another tenant's persisted state. Tenants never persisted compare
+        // against their fresh-bootstrap default snapshot.
+        const before = new Map(initialState.map(org => [org.tenantId, JSON.stringify(org)]))
+        for (const org of pilot.snapshot()) {
+          const pristine = JSON.stringify({
+            tenantId: org.tenantId, adminIds: org.adminIds,
+            eventSequence: 0, events: [], cohorts: [],
+          })
+          const previous = before.has(org.tenantId) ? before.get(org.tenantId) : pristine
+          if (previous !== JSON.stringify(org)) {
+            await store.putInstitutionalOrg(org)
+          }
+        }
       }
       return result
     })

@@ -76,6 +76,41 @@ describe('durable institutional pilot', () => {
     await store.close()
   })
 
+  it('writes back only the tenant whose snapshot changed', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mockmate-inst-diff-'))
+    dirs.push(dir)
+    const inner = createPartnerStoreFile(dir)
+    const puts = []
+    const store = {
+      ...inner,
+      listInstitutionalOrgs: () => inner.listInstitutionalOrgs(),
+      putInstitutionalOrg: async org => { puts.push(org.tenantId); return inner.putInstitutionalOrg(org) },
+      getPracticeRecord: (userId, rehearsalId) => inner.getPracticeRecord(userId, rehearsalId),
+      putPracticeRecord: (userId, record) => inner.putPracticeRecord(userId, record),
+    }
+    const pilot = createDurableInstitutionalPilot({
+      tenants: [
+        { id: 'school-a', adminIds: ['admin-a'] },
+        { id: 'school-b', adminIds: ['admin-b'] },
+      ],
+      store,
+      readOwnedPractice: async () => null,
+    })
+    await pilot.createCohort('admin-a', 'school-a', {
+      id: cohortId, scenarioId, rubricVersion: record.rubricVersion, instructorId: 'instructor-a',
+    })
+    expect(puts).toEqual(['school-a'])
+    puts.length = 0
+    await pilot.invite('admin-a', 'school-a', cohortId, 'learner-a')
+    expect(puts).toEqual(['school-a'])
+    // Read-only operations write nothing.
+    puts.length = 0
+    await pilot.listCohorts('admin-a', 'school-a')
+    await pilot.report('admin-a', 'school-a', cohortId)
+    expect(puts).toEqual([])
+    await inner.close()
+  })
+
   it('keeps bootstrap admins authoritative over persisted snapshots', async () => {
     const { store, pilot } = rig()
     await pilot.createCohort('admin-a', 'school-a', {

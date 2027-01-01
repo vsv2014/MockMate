@@ -4,6 +4,7 @@ import { workspaceTextSize } from './lib/typography'
 import { activeAccountScope } from './lib/accountScope'
 import { isManaged } from './lib/aiMode'
 import { loadRehearsalsAsync } from './history'
+import { SCENARIOS } from '../shared/rehearsal/scenarios.js'
 import { downloadTextFile } from './lib/clipboard'
 import {
   acceptCohort, cohortReport, createCohort, eraseMyInstitutionalData,
@@ -34,6 +35,7 @@ export default function InstitutionalPilotPanel() {
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
   const [newCohortId, setNewCohortId] = useState('')
+  const [scenarioId, setScenarioId] = useState(SCENARIOS[0]?.id || '')
   const [instructorId, setInstructorId] = useState('')
   const [learnerId, setLearnerId] = useState('')
   const pending = useRef(null)
@@ -121,12 +123,20 @@ export default function InstitutionalPilotPanel() {
           <label htmlFor="inst-new-cohort" style={lbl}>New cohort ID (admins)</label>
           <input id="inst-new-cohort" style={inp} value={newCohortId} disabled={busy}
             onChange={event => setNewCohortId(event.target.value)} placeholder="cohort-2027" />
+          <label htmlFor="inst-scenario" style={lbl}>Scenario</label>
+          <select id="inst-scenario" style={inp} value={scenarioId} disabled={busy}
+            onChange={event => setScenarioId(event.target.value)}>
+            {SCENARIOS.map(scenario => (
+              <option key={scenario.id} value={scenario.id}>{scenario.title || scenario.id}</option>
+            ))}
+          </select>
           <label htmlFor="inst-instructor" style={lbl}>Instructor account ID</label>
           <input id="inst-instructor" style={inp} value={instructorId} disabled={busy}
             onChange={event => setInstructorId(event.target.value)} />
-          <button type="button" style={{ ...btn, marginTop: 8 }} disabled={!newCohortId.trim() || !instructorId.trim() || busy}
+          <button type="button" style={{ ...btn, marginTop: 8 }} disabled={!newCohortId.trim() || !instructorId.trim() || !scenarioId || busy}
             onClick={() => run(signal => createCohort(scope, tenantId, {
-              id: newCohortId.trim(), instructorId: instructorId.trim(), scenarioId: 'study-room-access',
+              id: newCohortId.trim(), instructorId: instructorId.trim(), scenarioId,
+              rubricVersion: SCENARIOS.find(row => row.id === scenarioId)?.rubricVersion,
             }, signal), 'Cohort created.')}>
             Create cohort
           </button>

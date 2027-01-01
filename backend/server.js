@@ -241,6 +241,11 @@ initStore()
       if (hostedConfig?.hosted) {
         const partnerServices = createPartnerServices({ store: partnerStore() })
         await partnerServices.seedEntitlements()
+        const orphaned = await partnerServices.resumeOrphanedPractices()
+        if (orphaned.scanned) {
+          console.log(`[backend] AgentCall restart sweep: ${orphaned.ended} ended, `
+            + `${orphaned.pending + orphaned.reconciliation} pending/reconciliation of ${orphaned.scanned} interrupted practice(s)`)
+        }
         registerSproutsJobsRoutes(app, { requireAuth, service: partnerServices.sproutsService })
         registerAgentCallRoutes(app, {
           requireAuth,
