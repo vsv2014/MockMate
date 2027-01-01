@@ -459,37 +459,56 @@ this document** and must not be published.
 
 ## 10. Prioritized prompt for the next phase
 
-> Work on branch `arena/286a6ee8-mockmate` of `vsv2014/MockMate` (current head `ff21720`). Read
-> `AGENTS.md`, `EXECUTION_CHECKLIST.md`, `docs/AI_COMPETITIVE_ASSESSMENT_2027-01-01.md` (this file)
-> and `evals/pilot/README.md` first. **Zero provider keys, zero spend, no new dependency, no rewrite,
-> no new agent.** Implement exactly Phase 0 + Phase 1 + §7 P2-1, as four small coherent commits:
+*Superseded form:* this section originally listed `PRIV-FREE`, `PRICE-STALE`, `CACHE-PREFIX` and
+`SKIP-COVERAGE` as the next four commits. Three of them have since shipped — `PRIV-FREE`,
+`PRICE-STALE` in #217 and `CACHE-PREFIX`, `SKIP-COVERAGE` in #221 — so leaving them here would have
+invited a fourth duplicate implementation. Re-issued against what is actually still open.
+
+> Work on the current `main`. Read `AGENTS.md`, `EXECUTION_CHECKLIST.md`,
+> `docs/AI_COMPETITIVE_ASSESSMENT_2027-01-01.md` (including §7.4 on who landed what),
+> `evals/pilot/README.md`, `evals/benchmark/` (the 256-scenario split from #217),
+> `docs/NATIVE_VOICE_DECISION.md` and `docs/MANAGED_VS_BYOK.md` first. **Zero spend and zero
+> provider calls until a budget is explicitly authorized; no new dependency, no new service, no new
+> model, no new agent, no rewrite.** Order of work:
 >
-> 1. **`PRIV-FREE`** — In `api/_lib/core.js`, send `provider: { data_collection: 'deny' }` (plus
->    `zdr: true` when supported) on every OpenRouter request, including `openrouter::openrouter/free`
->    and pinned `openrouter::<model>` routes, in both `completeJSON` and `streamText`. Fail closed
->    with the existing provider error categories when no endpoint qualifies — never drop the filter,
->    never switch a free route to a paid model. Red-first tests in `api/_lib/apiRoutes.test.js` or a
->    new `api/_lib/openRouterPolicy.test.js` asserting the serialized body, the no-fallback-drop case,
->    and BYOK-vs-managed parity. Extend `docs/MANAGED_VS_BYOK.md` and the `src/ApiKeys.jsx` OpenRouter
->    help line.
-> 2. **`PRICE-STALE`** — Update `src/cost.js` Gemini rows to $1.50/$7.50 with a dated comment, and
->    correct the Cerebras free-tier claim in `src/ApiKeys.jsx`. Add a guard test that every pricing
->    row carries a verification date and that no row references a model our registry marks retired.
-> 3. **`CACHE-PREFIX`** — Reorder `packCandidateContext` (`api/_lib/interview.js:217-226`) so the
->    stable identity/résumé/JD blocks precede retrieved documents and screen evidence in both branches,
->    byte-identically when retrieval changes. Add a test asserting cross-turn prefix stability with
->    changing retrieval results and unchanged profile; confirm Arm-A byte totals move <1 % by
->    regenerating `node evals/pilot/run.mjs`.
-> 4. **`SKIP-COVERAGE`** — Relax `isLogisticalCheck` (`shared/interviewClassify.js:13-20`) for a
->    leading apology and a short polite tail while keeping "Okay, can you write the code?"
->    actionable; demonstrate red→green with the two pilot fixtures added to
->    `shared/interviewClassify.test.js`.
+> **1. Run what already exists before writing anything new.** The measured lesson from this cycle is
+>    that the defects were visible to two independent audits in one day while `evals/models`,
+>    `evals/benchmark`, `evals/promptfoo`, `scripts/audit-model-lifecycle.mjs` and Gate 0 in
+>    `docs/EVALS.md` sat unrun. Start by producing an evidence artifact from the harnesses that
+>    exist, in CI or on a schedule, and record the result in `EXECUTION_CHECKLIST.md`.
+> **2. Close the two residual privacy notes from §7.4 (cheap, no keys needed for the first):**
+>    probe `GET /api/v1/endpoints/zdr` (or the model catalog's endpoint metadata) once with an
+>    authorized key to establish whether enough *free* OpenRouter endpoints honour `zdr:true`; if
+>    not, decide explicitly between keeping `zdr` (privacy first, more fallbacks/typed errors) and
+>    `data_collection:'deny'` alone, and record the decision in `shared/policy/providerPrivacy.js`
+>    with the source date. Separately, decide whether a user-configured `LLM_BASE_URL` /
+>    `VISION_BASE_URL` pointing at the gateway should carry the preference (transport detection) or
+>    must not (family detection, current behaviour); either answer is fine, the ambiguity is not.
+>    Never convert either change into a free→paid switch.
+> **3. Measurement hardening, offline-first:** add `Gain@BestSingle`, `CostSave` and `Gap@Oracle` to
+>    `evals/models/benchmark.mjs` so any routing change becomes falsifiable (llmrouterbench
+>    methodology, arXiv:2601.07206); add position-swapped pairwise judging plus a second judge sample
+>    to `evals/run.mjs` / `evals/promptfoo` while keeping deterministic checks primary
+>    (MT-Bench's own finding is single-judge bias); extend `evals/pilot` coverage for the two
+>    adjudicated-but-thin gates (screen gate 3 cases, structural verifier 1 positive).
+> **4. Experiments that need authorization stated in the PR before the first call:**
+>    executable-code verification on the coding lane behind `shared/codeRunnerPolicy.js` and the
+>    existing bounded sandbox (measure the false-failure rate before wiring it into Live); a
+>    verify-first directive on the frugal retry only, with EIR/ECR proxies (arXiv:2604.22273 — do
+>    **not** add model-generated error hints, arXiv:2601.00828 shows they hurt every model tested);
+>    the one role-relevance clause into `CONTEXT_PRECEDENCE` and the `experience` /
+>    `project_walkthrough` cards; arms C–G live scoring against `evals/pilot/cases.json` and the
+>    #217 benchmark split on identical token budgets.
+> **5. External acceptance, unchanged and still the real ceiling on any quality claim:** Gate 0 voice
+>    corpus (≥30 human-labelled questions across 4 recordings, four scenarios, no false-commit
+>    increase, pooled p95 within +50 ms), PR #211's Hinglish audio path (now code-complete on main,
+>    never heard), real-Mongo lease behaviour, native Windows/macOS capture, signed installer, mobile
+>    device gates. Native audio stays a *measured* decision under `docs/NATIVE_VOICE_DECISION.md`, not
+>    an availability question — `gemini-3.8-live` is GA; the blocker is grading.
 >
-> Then: update `EXECUTION_CHECKLIST.md` in the same commits (one Verified row per change with commit
-> + named test; move the pilot harness into "Implemented but not used" as dev-only evidence
-> tooling), and run `npm test`, `npm run verify:execution-ledger`, `npm run verify:architecture`,
-> `npm run verify:duplication -- --base origin/main`, `npm run smoke:api`, `npm run build`,
-> `npm run doctor`. Do not run `evals/pilot/run.mjs --live` or any `--live` benchmark without
-> explicit key-budget authorization. Open the PR as draft until exact-head CI, the OpenRouter
-> no-qualifying-endpoint behaviour, and the Gate 0 replay consequences are recorded; do not merge,
-> tag, publish or deploy from this work.
+> Every step keeps the standing rules: red-first test in the same commit, `EXECUTION_CHECKLIST.md`
+> updated in that commit, `npm test` + `verify:execution-ledger` + `verify:architecture` +
+> `verify:duplication -- --base origin/main` + `smoke:api` + `build` + `doctor` run and reported with
+> the environment caveat (Node 22 vs the declared `>=24 <25`, blocked Electron download), synthetic or
+> consented data only, no pooled consumer keys, no silent free→paid, no publish/merge/tag without
+> explicit approval.
