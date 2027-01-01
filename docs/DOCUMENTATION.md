@@ -8,7 +8,7 @@ This file is the record of the documentation cleanup: what exists, what is publi
 
 ## The problem this solves
 
-Before this cleanup the repository had grown to **182 Markdown files** with no visual identity and no publishing boundary. The cleanup added 13 guide sources and this file, then deleted 44 superseded historical files and, in a second pass, 20 internal/business Markdown files (plus one marketing text file), leaving **133 Markdown files**. Before the cleanup, user guides, engineering decisions, dated audits, release notes, fundraising drafts, and skill references all sat side by side as plain `.md`. Readers on GitHub saw raw text; there was no branded, searchable site.
+Before this cleanup the repository had grown to **182 Markdown files** with no visual identity and no publishing boundary. The cleanup added 13 guide sources and this file, then deleted 44 superseded historical files and, in a second pass, 20 internal/business Markdown files (plus one marketing text file), leaving **134 Markdown files** (the last being the consolidated internal archive). Before the cleanup, user guides, engineering decisions, dated audits, release notes, fundraising drafts, and skill references all sat side by side as plain `.md`. Readers on GitHub saw raw text; there was no branded, searchable site.
 
 ## The model now
 
@@ -35,6 +35,7 @@ The site (`public/docs/assets/docs.css`) reuses MockMate's existing identity —
 - Deleted: dated one-off reviews/audits/decisions (Dec 2026 series), superseded release notes (v1.5.2\u2013v1.6.12), audit/migration snapshots whose only references were each other or unlinkable mentions in living docs, `DEBRIS_AUDIT.md`, the duplicate `docs/EXECUTION_CHECKLIST.md`, and the stale `docs/PROGRESS.md` snapshot. Living docs that linked to them (README, ROADMAP, ARCHITECTURE, DIAGNOSTICS, VALIDATION_STATUS, CHANGELOG, TRACK_B guide, OWNERSHIP_MAP) had those link mentions removed/unlinkified — verified by a full-repo Markdown link check (0 broken before and after).
 - Kept deliberately: everything referenced by code, scripts, workflows, public pages, or the app — current guides, `docs/evidence/VALIDATION_STATUS.md` + dry-run template, the v1.7.0 release notes and v1.7.1 test-release guide, skills/evals references, and the script-consumed root `EXECUTION_CHECKLIST.md` ledger (with the dated execution ledger it references). Surviving paths are unchanged, so existing GitHub links to them keep working.
 - Second pass deleted the internal business set from the public tree: commercial/pricing/GTM/analytics/competitive docs, the legal/security checklist (the public `SECURITY.md` policy remains), marketing prompts/plans and the `marketing/` directory, `docs/fundraising/` drafts, `docs/COMPLETION_MATRIX.md` snapshot, and `docs/engineering/gstack-pilot.md`. Living references were fixed in `docs/README.md`, `public/pricing.html`, `public/trust.html`, `public/changelog.html`, `tools/gstack/README.md`, and `docs/DISTRIBUTION_REGISTRY.md`. Remaining backtick mentions exist only inside the retained dated execution ledger and one dated validation bullet, which describe actions taken while those files existed — historical statements, not links.
+- Their full contents are preserved consolidated in [`docs/internal/BUSINESS_MARKETING_ARCHIVE.md`](internal/BUSINESS_MARKETING_ARCHIVE.md) — one internal archive document instead of scattered folders, excluded from the docs site and clearly marked as internal planning material, not public claims.
 - Retained after both passes because living records cite them as evidence: the dated execution ledger (`docs/EXECUTION_LEDGER_2026-12-22.md`, cited by `AGENTS.md` and the root ledger checklist), `docs/PARTNER_ACCEPTANCE.md`, and `docs/MANAGED_E2E_VERIFICATION.md`; and the Composio spike under `spikes/` (functional code + tests, marked superseded-but-kept in the root ledger). Deleting any of these would require rewriting the script-verified root ledger, which this cleanup does not do.
 
 Cleanup therefore means: **one curated public site, one index (`docs/README.md`), one inventory (below), explicit categories, and no superseded snapshot clutter in `docs/`**.
@@ -64,7 +65,7 @@ Re-walk the tree for `*.md`, classify by the category rules above (site source �
 
 ## Appendix — inventory of every Markdown file
 
-Total: **133 files** after both cleanup passes (see “Cleanup decisions”). Categories: **A** docs-site source (published), **B** current guides and current evidence/release records (maintained, linked from `docs/README.md`; never rewritten), **C** product/eval references (`skills/`, `evals/`, `tools/`, `spikes/`), **E** remaining historical/dated record still referenced by living docs, **F** the retained dated execution ledger (referenced by `AGENTS.md` and the root ledger checklist). Paths of surviving files are preserved; deleted historical/internal files are recoverable from git history.
+Total: **134 files** after both cleanup passes plus the consolidated internal archive (see “Cleanup decisions”). Categories: **A** docs-site source (published), **B** current guides and current evidence/release records (maintained, linked from `docs/README.md`; never rewritten), **C** product/eval references (`skills/`, `evals/`, `tools/`, `spikes/`), **E** remaining historical/dated record still referenced by living docs, **F** internal/retained archive material (the consolidated business & marketing archive; the retained dated execution ledger referenced by `AGENTS.md` and the root ledger checklist). Paths of surviving files are preserved; deleted historical/internal files are recoverable from git history.
 
 ### A · Docs-site source (13)
 
@@ -218,8 +219,9 @@ Total: **133 files** after both cleanup passes (see “Cleanup decisions”). Ca
 | [EXECUTION_CHECKLIST.md](../EXECUTION_CHECKLIST.md) | 82 | MockMate Execution Checklist (persistent ledger) |
 | [PULL_REQUEST_TEMPLATE.md](../PULL_REQUEST_TEMPLATE.md) | 40 | — |
 
-### F · Retained execution ledger (1)
+### F · Internal / retained archive (2)
 
 | File | Lines | First heading |
 | --- | ---: | --- |
 | [docs/EXECUTION_LEDGER_2026-12-22.md](EXECUTION_LEDGER_2026-12-22.md) | 42 | MockMate Execution Ledger — December 22, 2026 |
+| [docs/internal/BUSINESS_MARKETING_ARCHIVE.md](internal/BUSINESS_MARKETING_ARCHIVE.md) | 1702 | Internal business & marketing archive |
