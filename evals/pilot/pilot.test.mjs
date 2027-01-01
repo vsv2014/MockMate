@@ -12,7 +12,12 @@ const cases = JSON.parse(readFileSync(resolve(HERE, 'cases.json'), 'utf8'))
 describe('AI pilot benchmark hygiene', () => {
   it('ships labelled cases with an expectation and no duplicate ids', () => {
     expect(cases.schemaVersion).toBe(1)
-    expect(cases.cases.length).toBeGreaterThanOrEqual(24)
+    expect(cases.cases.length).toBeGreaterThanOrEqual(150)
+    // Anti-overfitting split: both halves must stay substantial (ids without an
+    // explicit split count as heldout, matching run.mjs).
+    const splits = cases.cases.map(c => c.split || 'heldout')
+    expect(splits.filter(s => s === 'dev').length).toBeGreaterThanOrEqual(50)
+    expect(splits.filter(s => s === 'heldout').length).toBeGreaterThanOrEqual(50)
     const ids = cases.cases.map(c => c.id)
     expect(new Set(ids).size).toBe(ids.length)
     for (const c of cases.cases) {
@@ -42,9 +47,22 @@ describe('AI pilot benchmark hygiene', () => {
     expect(out.budget).toMatch(/0/)
     // The control plane MockMate ships today is correct on the held-out set: routing, tiering,
     // code contracts and the screen-relevance gate must not regress below these floors.
-    expect(out.summary.tierRouting).toBe(`${out.deterministic.routing.length}/${out.deterministic.routing.length}`)
-    expect(out.summary.screenRelevanceGate).toBe('3/3')
-    expect(out.summary.codeContractDetection).toBe('13/13')
+    // Pins are exact by design (160-case benchmark, 2027-01-01 expansion). The single
+    // routing miss is multi-05, a documented Roman-Hindi follow-up coverage gap
+    // (cases.json coverageGaps); everything else must stay perfect.
+    expect(out.summary.questionTypeAccuracy).toBe(1)
+    expect(out.summary.playbookRouting).toBe('119/120')
+    expect(out.summary.tierRouting).toBe('119/120')
+    expect(out.summary.skipDetection).toBe('148/148')
+    expect(out.summary.screenRelevanceGate).toBe('13/13')
+    expect(out.summary.codeContractDetection).toBe('112/112')
+    // Held-out split is the regression guard against dev-fixture overfitting.
+    expect(out.summary.splits.heldout.questionTypeAccuracy).toBe(1)
+    expect(out.summary.splits.heldout.playbookRouting).toBe('58/59')
+    expect(out.summary.splits.heldout.skipDetection).toBe('75/75')
+    expect(out.summary.splits.heldout.codeContractDetection).toBe('55/55')
+    expect(out.summary.splits.heldout.screenRelevanceGate).toBe('5/5')
+    expect(out.summary.splits.dev.questionTypeAccuracy).toBe(1)
     expect(out.summary.contextPlacementFailures).toEqual([])
     expect(out.summary.implementationGate.recall).toBe(1)
     // Grounded-gap validator must accept exactly the two verbatim quotes and reject the rest.
