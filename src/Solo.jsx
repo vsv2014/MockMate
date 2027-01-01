@@ -8,7 +8,7 @@ import SoloFeedback from './SoloFeedback'
 import { saveSessionAsync as saveSession, saveSoloDraft, loadSoloDraft, clearSoloDraft } from './history'
 import { loadProfile, saveProfile as persistProfile } from './lib/profile'
 import { fmtClock } from './lib/ui'
-import { LANGUAGES, STT_LANG } from './lib/languages'
+import { LANGUAGES, STT_LANG, TTS_LANG } from './lib/languages'
 import { workspaceTheme as T } from './auth/tokens'
 import { isManaged } from './lib/aiMode'
 import { activeAccountScope } from './lib/accountScope'
@@ -305,7 +305,7 @@ export default function Solo({ onHome, noProviders, initialProfile, kitId, kitNa
       ttsBusy.current = false
       setTtsPlaying(false)
       resumeMicFor(g)
-    }, STT_LANG[profile.language] || 'en-US')
+    }, TTS_LANG[profile.language] || 'en-US')
   }
 
   async function startMic() {
