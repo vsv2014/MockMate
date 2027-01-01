@@ -74,6 +74,13 @@ function Chips({ label, options, value, onChange }) {
     </div>
   )
 }
+const COMMON_HR_QUESTIONS = [
+  'Tell me about yourself.',
+  'Why do you want this role?',
+  'Tell me about a project you are proud of.',
+  'What is a weakness you are working on?',
+  'Tell me about a time you disagreed with a teammate.',
+]
 const textInput = { width: '100%', boxSizing: 'border-box', padding: '10px 12px', background: T.surface2, border: `1px solid ${T.border}`, borderRadius: T.rCtrl, color: T.text1, fontSize: workspaceTextSize(13), fontFamily: T.font }
 
 // Honest listening indicator — soft pulse when active, static dim when not. No fake dancing bars.
@@ -483,9 +490,10 @@ export default function Solo({ onHome, noProviders, initialProfile, kitId, kitNa
     setResumeDraft(null)
   }
 
-  async function start() {
+  async function start(openingQuestion = '') {
     if (startLockRef.current || activeAccountScope() !== ownerScope) return
-    if (!canStartSolo) {
+    // A common HR question needs no résumé or job description, only a model for follow-ups and scoring.
+    if (openingQuestion ? noProviders : !canStartSolo) {
       setError(noProviders
         ? 'Add an AI key in Settings before starting.'
         : 'Paste a resume or job description so the interviewer can ask practical questions.')
@@ -533,6 +541,15 @@ export default function Solo({ onHome, noProviders, initialProfile, kitId, kitNa
     phaseRef.current = 'live'
     startedAt.current = Date.now()
     trackProductEvent('solo_started', { mode: 'solo' })
+    if (openingQuestion) {
+      const opening = [{ role: 'interviewer', text: openingQuestion, kind: 'question', ts: Date.now() }]
+      setTranscript(opening)
+      transcriptRef.current = opening
+      setCurrentQuestion(1)
+      startLockRef.current = false
+      beginTts(openingQuestion)
+      return
+    }
     const result = await requestTurn([])
     if (!result) startLockRef.current = false
   }
@@ -745,7 +762,7 @@ export default function Solo({ onHome, noProviders, initialProfile, kitId, kitNa
       {error && <div role="alert" style={{ fontSize: workspaceTextSize(12), color: T.danger }}>⚠ {error}</div>}
 
       <div className="mm-solo-setup-actions">
-        <button type="button" onClick={start} disabled={!canStartSolo}
+        <button type="button" onClick={() => start()} disabled={!canStartSolo}
           style={{ minHeight: 44, padding: '0 18px', background: canStartSolo ? T.accent : T.surface2, color: canStartSolo ? T.onAccent : T.text3, border: 'none', borderRadius: T.rCtrl, fontSize: workspaceTextSize(14), fontWeight: 600, cursor: canStartSolo ? 'pointer' : 'default', fontFamily: T.font }}>
           Begin interview
         </button>
@@ -756,6 +773,16 @@ export default function Solo({ onHome, noProviders, initialProfile, kitId, kitNa
           : managed ? 'Type your answers. Voice is currently unavailable.'
           : 'Type your answers. Add a Deepgram key in Settings to use voice.'}
       </div>
+
+      <details style={{ fontSize: workspaceTextSize(12), color: T.text2 }}>
+        <summary>Or start with a common HR question</summary>
+        {COMMON_HR_QUESTIONS.map(question => (
+          <button key={question} type="button" disabled={noProviders} onClick={() => start(question)}
+            style={{ ...textInput, display: 'block', marginTop: 6, textAlign: 'left', cursor: noProviders ? 'default' : 'pointer' }}>
+            {question}
+          </button>
+        ))}
+      </details>
 
       <Section title="Your materials" collapsible open={materialsInitiallyOpen}>
         <div style={{ fontSize: workspaceTextSize(12), color: T.text2, lineHeight: 1.45 }}>
