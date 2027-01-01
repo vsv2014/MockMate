@@ -6,6 +6,9 @@ import {
   excludedDefaults,
   missingDefaults,
   runAudit,
+  parseRangeBase,
+  compareVersions,
+  sdkDrift,
 } from './audit-model-lifecycle.mjs'
 
 describe('normalizeModelIds', () => {
@@ -71,6 +74,28 @@ describe('excludedDefaults / missingDefaults', () => {
     const defaults = new Map([['a-model', 'alias_a'], ['b-model', 'alias_b']])
     expect(missingDefaults(defaults, new Set(['a-model', 'c-model']))).toEqual(['b-model'])
     expect(missingDefaults(defaults, new Set(['a-model', 'b-model']))).toEqual([])
+  })
+})
+
+describe('sdk freshness helpers', () => {
+  it('extracts the base version from ranges and pins', () => {
+    expect(parseRangeBase('^7.77.0')).toBe('7.77.0')
+    expect(parseRangeBase('0.35.0')).toBe('0.35.0')
+    expect(parseRangeBase('>=24 <25')).toBeNull()
+  })
+
+  it('compares semver triples', () => {
+    expect(compareVersions('7.83.0', '7.77.0')).toBe(1)
+    expect(compareVersions('7.77.0', '7.83.0')).toBe(-1)
+    expect(compareVersions('2.9.26', '2.9.26')).toBe(0)
+  })
+
+  it('warns only when latest is ahead of the pinned base', () => {
+    const manifest = { dependencies: { openai: '^7.77.0' }, devDependencies: { '@composio/core': '0.35.0' } }
+    const warnings = sdkDrift(manifest, { openai: '7.83.0', '@composio/core': '0.35.0' })
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('openai')
+    expect(warnings[0]).toContain('7.83.0')
   })
 })
 

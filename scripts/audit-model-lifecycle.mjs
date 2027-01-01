@@ -26,10 +26,11 @@
 // Run locally:  node scripts/audit-model-lifecycle.mjs
 // In CI:        .github/workflows/model-lifecycle-audit.yml (weekly)
 
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import process from 'node:process'
 import { MODEL_CATALOG, MODEL_LIFECYCLE, isExcludedModel } from '../shared/modelRegistry.js'
+import { isDiscoveredChatModel } from '../shared/currentModels.js'
 
 const ENV_TO_PROVIDER = {
   OPENAI_API_KEY: 'openai',
@@ -129,7 +130,66 @@ async function fetchProviderModels(provider, group, env, fetchImpl = fetch) {
   }
 }
 
-export async function runAudit({ env = process.env, fetchImpl = fetch, today } = {}) {
+// Provider-related SDKs whose staleness matters (model discovery, connectors,
+// realtime transport, crash reporting). Freshness is a warning only — this
+// audit never auto-upgrades; a human reviews changelogs and bumps pins.
+export const SDK_PACKAGES = ['openai', '@composio/core', '@livekit/components-react', '@sentry/node', '@sentry/electron']
+
+export function parseRangeBase(range) {
+  const match = String(range || '').match(/\d+\.\d+\.\d+/)
+  return match ? match[0] : null
+}
+
+export function compareVersions(a, b) {
+  const pa = String(a).split('.').map(n => parseInt(n, 10) || 0)
+  const pb = String(b).split('.').map(n => parseInt(n, 10) || 0)
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1
+  }
+  return 0
+}
+
+// Pure: given manifest ranges, lockfile-resolved versions, and registry
+// latest versions, list SDKs whose latest release is ahead of what's
+// actually installed (advisory only). The lockfile wins as the base when
+// present, so a range like ^7.77.0 already resolved to 7.83.0 doesn't warn.
+export function sdkDrift(manifest, latestByPackage, resolvedByPackage = {}) {
+  const warnings = []
+  const sections = [manifest?.dependencies, manifest?.devDependencies]
+  for (const pkg of SDK_PACKAGES) {
+    const range = sections.map(s => s?.[pkg]).find(Boolean)
+    const base = resolvedByPackage?.[pkg] || parseRangeBase(range)
+    const latest = latestByPackage?.[pkg]
+    if (!base || !latest) continue
+    if (compareVersions(latest, base) > 0)
+      warnings.push(`sdk update available: ${pkg} installed ${base} (range ${range}), latest ${latest} — review changelog before bumping`)
+  }
+  return warnings
+}
+
+function readLockSdkVersions() {
+  try {
+    const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'))
+    const resolved = {}
+    for (const pkg of SDK_PACKAGES) {
+      const version = lock.packages?.[`node_modules/${pkg}`]?.version
+      if (version) resolved[pkg] = version
+    }
+    return resolved
+  } catch {
+    return {}
+  }
+}
+
+function readManifest() {
+  try {
+    return JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  } catch {
+    return {}
+  }
+}
+
+export async function runAudit({ env = process.env, fetchImpl = fetch, today, manifest = readManifest(), lockVersions = readLockSdkVersions() } = {}) {
   const errors = []
   const warnings = []
   const lines = []
@@ -149,7 +209,24 @@ export async function runAudit({ env = process.env, fetchImpl = fetch, today } =
     const missing = missingDefaults(group.defaults, result.ids)
     lines.push(`${provider}: ${result.ids.size} models listed, ${group.defaults.size} catalog defaults checked`)
     for (const model of missing) errors.push(`${provider} default ${model} (${group.defaults.get(model)}) missing from live model list`)
+    // Newer/superseded detection (informational): discovered chat models that
+    // are not catalog defaults may deserve a preference upgrade at next
+    // curation. Counted, never an error, and never auto-adopted.
+    const discoveryProvider = provider === 'anthropic' ? 'claude_sonnet' : provider
+    const newer = [...result.ids].filter(id => !group.defaults.has(id) && isDiscoveredChatModel(discoveryProvider, id, {}))
+    if (newer.length) warnings.push(`${provider}: ${newer.length} discovered chat model(s) not in catalog defaults (review for promotion): ${newer.slice(0, 5).join(', ')}${newer.length > 5 ? ', …' : ''}`)
   }
+
+  // SDK freshness (advisory warnings; registry unreachable = skip silently
+  // per-package, the provider checks above already surface network state).
+  const latestByPackage = {}
+  for (const pkg of SDK_PACKAGES) {
+    try {
+      const res = await fetchImpl(`https://registry.npmjs.org/${pkg.replace('/', '%2f')}/latest`, { signal: AbortSignal.timeout(20000) })
+      if (res.ok) latestByPackage[pkg] = (await res.json())?.version || null
+    } catch {}
+  }
+  warnings.push(...sdkDrift(manifest, latestByPackage, lockVersions))
 
   return { errors, warnings, lines }
 }
