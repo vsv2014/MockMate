@@ -1,6 +1,10 @@
 // Shared web-auth helpers for the static pages (landing.html, dashboard.html, reset.html).
 // Plain <script> (no modules) → exposes window.MMAuth.
 (function (global) {
+  // Public HTTPS address of the hosted backend (backend/), for example
+  // 'https://your-service.up.railway.app'. While empty, the public site hides sign-in.
+  var HOSTED_API = '';
+
   function resolveApiBase() {
     var explicit = global.MOCKMATE_API_BASE;
     if (!explicit && global.document) {
@@ -9,13 +13,13 @@
     }
     if (explicit) return String(explicit).replace(/\/$/, '');
 
-    // Local static pages use the companion auth backend on :4000. Production pages
-    // default to same-origin instead of accidentally calling the visitor's localhost.
+    // Local static pages use the companion auth backend on :4000. Production pages use
+    // HOSTED_API: the static host has no auth routes, so same-origin cannot work.
     var origin = global.location && global.location.origin || '';
     if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) {
       return (global.location.protocol || 'http:') + '//' + global.location.hostname + ':4000';
     }
-    return origin;
+    return HOSTED_API.replace(/\/$/, '');
   }
   var API = resolveApiBase();
 
