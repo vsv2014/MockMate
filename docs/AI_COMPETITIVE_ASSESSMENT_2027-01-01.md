@@ -4,16 +4,23 @@
 > kept as written. Three of its §7 findings have since been implemented and verified, so their
 > "open gap" wording above is now historical rather than current:
 >
-> - **P1-1 (privacy, the only P1 in the report) — FIXED.** `provider: {data_collection:'deny',
+> - **P0-1 / P1 (privacy of the free route) — FIXED.** *(The IDs in this addendum were corrected on
+>   2027-01-01: the body labels privacy **P0-1**, stale public claims **P0-2**, the context prefix
+>   **P1-1** and logistics coverage **P2-1** — the original addendum cited P1-1/P2-3/P2-4, which are
+>   different findings, and P2-4 does not exist. Since the point of the document is claim accuracy,
+>   that matters.)* `provider: {data_collection:'deny',
 >   zdr:true}` is now merged into every gateway request in `api/_lib/core.js` via
 >   `shared/policy/providerPrivacy.js`, exactly as recommended below. Direct providers are
 >   deliberately exempt (OpenAI rejects unknown top-level params). Asserted at the wire level in
 >   `api/_lib/providerTest.test.js`, not just as a unit.
-> - **P2-3 (Gemini price doubled on 2027-01-01) — FIXED.** `src/cost.js` now charges
+> - **P0-2 (a) Gemini price doubled on 2027-01-01 — FIXED.** `src/cost.js` now charges
 >   $1.50/$7.50, with a dated guard in `src/cost.test.js`.
-> - **P2-4 (Cerebras "free tiers" copy) — FIXED.** `src/ApiKeys.jsx` now states the $5 /
+> - **P0-2 (b) Cerebras "free tiers" copy — FIXED.** `src/ApiKeys.jsx` now states the $5 /
 >   30-day / payment-method trial, and the dangling "Gemini privacy note above" reference was
 >   replaced with an explicit per-provider data-use disclosure.
+> - **P1-1 (cache-stable context prefix) and P2-1 (wrapped meeting mechanics) — still OPEN on `main`**
+>   as of `d20b192`. Three open PRs (#214, #220, #221) each implement a different fix for both; see
+>   §7.4 for the measured comparison and why this document is not adding a fourth.
 >
 > Independently re-verified against primary sources before acting (OpenRouter provider-routing
 > docs, Google's Gemini deprecation and pricing pages, Cerebras rate-limit docs). Finding 20 in
@@ -340,6 +347,80 @@ rows to `evals/models/benchmark.mjs` summaries so any future routing change is f
 (llmrouterbench methodology). Cost $0 offline; live run needs the same `--live` gates already in
 that harness. Effort: ~2 h.
 
+### 7.4 Remediation status, and the duplication the remediation exposed
+
+Six findings from this report were acted on within about ninety minutes of it being written, by four
+different branches, and three of them were acted on twice. Recorded here because it is the most useful
+process evidence in the whole assessment.
+
+| Finding | Landed / open | Who |
+| --- | --- | --- |
+| **P0-1** OpenRouter data policy | **merged** in #217 (`2b8e2a7`): `shared/policy/providerPrivacy.js` merges `{data_collection:'deny', zdr:true}` for gateway families in `completeJSON` + `streamText`, with wire-level assertions in `api/_lib/providerTest.test.js`. #221 had implemented the same fix independently (`openRouterDataPolicy`, five request sites) and **dropped it on merge** so there is one owner | #217 |
+| **P0-2** Gemini rate + Cerebras copy | **merged** in #217; #221's equivalent (`ab695be`) was dropped for the same reason, including its copy assertion, which pinned one branch's wording rather than a property | #217 |
+| **P1-1** cache-stable context prefix | **open, implemented three times**: #221 `701b41e`, #220, #214 — all reorder `packCandidateContext` the same way. #221 measured byte-neutrality (Arm A 4,853 chars identical before/after), so it is a cache-hit change and **not** a cost saving | unresolved |
+| **P2-1** wrapped meeting mechanics | **open, implemented three times**, with *different* coverage — measured below | unresolved |
+| **P2-3** router metrics | implemented offline on this branch (`evals/router/`), see below | this PR |
+| *(not in this report)* Windows `windows-tests` break | caused by #218's skill pipeline; fixed in #214, #220 and #223 | unresolved |
+
+**Measured comparison for P2-1.** One case set (`evals/mechanics/phrasings.js`: 15 wrapped-mechanics
+positives + 12 substantive look-alikes), zero provider calls, run against each implementation:
+
+| checkout | mechanics caught | real questions over-skipped |
+| --- | --- | --- |
+| `main` `d20b192` — `classify_v4_concept_taxonomy` | **4 / 15 (27 %)** | 0 / 12 |
+| #220 — `classify_v5_concept_boundaries` | 7 / 15 (47 %) | 0 / 12 |
+| #214 — `classify_v5_concept_taxonomy_scenario` | 9 / 15 (60 %) | 0 / 12 |
+| #221 — `classify_v5_wrapped_logistics` | 13 / 15 (87 %) | 0 / 12 |
+
+Every version is conservative where it matters most — nothing substantive gets skipped — so the choice
+between them is about how much paid waste survives, not about risk to the interview. The residual phrasings
+("Thanks, one moment please.", "We're on a delay.", "You're on mute", "Sorry, I'm cutting out.",
+"Okay, one second.") are printed by `node evals/mechanics/recall.mjs` and constitute the handoff to
+whoever ends up owning `isLogisticalCheck`. `evals/mechanics/logisticsFloor.test.js` was verified green
+against all four versions on purpose: a CI gate that pre-judges which rewrite wins is not a gate, it is a
+position.
+
+**The Windows failure from the last round, now diagnosed.** `windows-tests` failed on #221 at `npm test`;
+the Actions log host was unreachable from the sandbox, so all I could say was that it looked
+environmental. The check annotations gave the exact assertion: `scripts/skill-package.test.js:321` →
+`expected ['Invalid frontmatter line.'] to deeply equal []`, thrown at `scripts/skill-package.mjs:60`
+(also `scripts/generate-skill-discovery.test.js:81`). Reproduced in under a minute on Linux: git hands
+Windows checkouts **CRLF**, `indexOf('\n---')` leaves a trailing `\r` on the *last* frontmatter line, and
+JS `.` and `$` cannot match past `\r` — so the final metadata key fails to parse only on Windows even
+though the function already splits internally on `/\r?\n/`. Converting `skills/**` to CRLF in a scratch
+copy makes all nine skills fail; the LF checkout is clean. Two of the three fixing PRs also add the
+`.gitattributes` this repo has never had, which matters beyond parsing: `skills/registry.json` pins
+`artifactSha256` digests computed from **raw file bytes**
+(`scripts/generate-skill-discovery.test.js:51-52` compares a committed `sourceDigest` and
+`artifactSha256` with hashes of freshly read bytes), so a CRLF checkout changes a build artifact's hash.
+**Predicted, then confirmed on exact-head CI:** `windows-tests` failed on this branch's head with the
+same two annotations plus the third one this analysis expects —
+`generate-skill-discovery.test.js:52 :: expected 'sha256:072a6c79…' to be 'sha256:876237f5…'`. That is
+why all three fixing PRs (#214, #220, #223) independently land the same `.gitattributes` (`* text=auto
+eol=lf`), which the repo has never had: a parser-only fix leaves the digest assertions red. This branch
+adds no fourth fix — the lesson went into `docs/EVALS.md` as a harness registry whose first rule is *run
+what exists before writing another one*.
+
+**P2-3, offline half done.** `evals/router/metrics.js` now defines `Gain@BestSingle`, `Gap@Oracle` and
+`CostSave` with a seeded paired bootstrap CI, and `npm run evals:router` renders them from a pilot
+artifact. Against `d20b192`'s artifact the honest output is: **CostSave (A vs B) −41.0 %
+[CI −45.0 % … −37.4 %]** — Arm A assembles 1,410 more prompt chars per case than the leaner reference
+structure (28 paired cases, 2 dropped as unpaired) — and **Gain@BestSingle: insufficient_data**, because
+no arm was scored with a judge. `assertNoFabricatedNumbers()` throws on a non-finite value or a
+currency-shaped field, so a structure measurement cannot leak into a price claim. That is the whole
+point of the metric: published routers, including commercial ones, fail to beat a static best single
+(arXiv:2601.07206), so the default hypothesis about our routing is that it loses, and it should have to
+say so with an interval attached.
+
+**What this changes about the conclusions.** Nothing in §1–§6: the runtime trace, the competitor review,
+the research synthesis and the matrix all stand, and the pilot numbers reproduce at `d20b192` (26/28 skip
+detection, 14/14 tier routing, 13/13 code contract, 1,213 mean est input tokens, 0 provider calls). What
+it changes is the process finding. Three defects re-appeared as three separate fixes each, while the
+harnesses that would have caught them months earlier — `evals/models`, `evals/promptfoo`,
+`scripts/audit-model-lifecycle.mjs`, Gate 0 in `docs/EVALS.md` — remain unrun on any schedule. The next
+phase should spend its effort on cadence and on the live/physical gates, not on more audits of the same
+code.
+
 ### Phase 3 — experiments that need explicit authorization first
 
 **P3-1 · Role-relevance sentence in the grounding blocks.** Add one clause to `CONTEXT_PRECEDENCE`
@@ -444,3 +525,16 @@ this document** and must not be published.
 > explicit key-budget authorization. Open the PR as draft until exact-head CI, the OpenRouter
 > no-qualifying-endpoint behaviour, and the Gate 0 replay consequences are recorded; do not merge,
 > tag, publish or deploy from this work.
+
+> **Status of this prompt against the merged base (`d20b192`, later the same day).** `PRIV-FREE` and
+> `PRICE-STALE` shipped — in **#217**, not in the branch that wrote this prompt; that branch's parallel
+> implementations (`0daf1fc`, `ab695be`) were dropped on merge so `shared/policy/providerPrivacy.js` and
+> `src/cost.js` have one owner each (see §7.4). `CACHE-PREFIX` and `SKIP-COVERAGE` remain open on `main`
+> and are **now proposed three times over** (#214, #220, #221), which is why the current next step is not
+> "implement them again": pick one classifier implementation using §7.4's measured table, keep one, and
+> merge the rest as tests only. `evals/router/` + `evals/mechanics/` on this branch are the offline
+> tooling §7 P2-3 asked for, and the harness registry in `docs/EVALS.md` replaces the "run the harnesses
+> you already have" advice that nobody was following. Still gated on explicit authorization, unchanged:
+> live arm scoring with a fixed judge and position-swapping, the Gate 0 voice replay, native-audio
+> comparison, executable-code verification behind `shared/codeRunnerPolicy.js`, the role-relevance clause,
+> and every physical/desktop/hosted gate.
