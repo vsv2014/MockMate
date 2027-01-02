@@ -21,7 +21,7 @@ Published 2026-12-03 from `e411dcf` · channel: unsigned Windows x64 preview · 
 <!-- BEGIN GENERATED: release-status -->
 **1.8.0 source.** No 1.8.0 builds have been published for Windows, macOS, Linux. The earlier v1.7.1 test builds do not include the newest changes. A physical iPhone requires Apple signing/provisioning. [v1.7.1 tester guide](docs/TEST_RELEASE_v1.7.1.md) · [Builds](https://github.com/vsv2014/MockMate/actions)
 
-_Generated from `release/release.json` by `scripts/release-metadata.mjs` — do not edit between markers. Run `npm run release:write`; CI (`npm run release:check`) fails on drift._
+_Generated from `release-metadata.json` by `scripts/release-metadata.mjs` — do not edit between markers. Run `npm run release:write`; CI (`npm run release:check`) fails on drift._
 <!-- END GENERATED: release-status -->
 
 GitHub Releases lists published builds. The validation record tracks which functions have been checked on each exact build, including outstanding Windows and macOS installer, audio, capture, and update tests. [All releases](https://github.com/vsv2014/MockMate/releases) · [Validation record](docs/evidence/VALIDATION_STATUS.md)

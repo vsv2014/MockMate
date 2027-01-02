@@ -186,12 +186,12 @@ Public channel references rechecked: [ANG publisher guide](https://angskills.com
 
 ## Generated release facts
 
-Every value below is generated from `release/release.json` by
+Every value below is generated from `release-metadata.json` by
 `scripts/release-metadata.mjs`. Do not edit between the markers: `npm run release:check`
 fails when a derived file drifts, and `npm run release:write` regenerates it.
 
 <!-- BEGIN GENERATED: release-facts -->
-_Generated from `release/release.json` by `scripts/release-metadata.mjs` — do not edit between markers. Run `npm run release:write`; CI (`npm run release:check`) fails on drift._
+_Generated from `release-metadata.json` by `scripts/release-metadata.mjs` — do not edit between markers. Run `npm run release:write`; CI (`npm run release:check`) fails on drift._
 
 | Fact | Value |
 | --- | --- |

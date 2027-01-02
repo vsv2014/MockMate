@@ -1,7 +1,7 @@
 # MockMate desktop release guide
 
 > **Do not hand-edit version numbers, download links or checksums.** They are
-> generated from [`release/release.json`](../release/release.json) by
+> generated from [`release-metadata.json`](../release-metadata.json) by
 > `npm run release:write`, and `npm run release:check` fails CI when any derived
 > file drifts. See [release automation](RELEASE_AUTOMATION.md).
 

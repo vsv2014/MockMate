@@ -1,6 +1,8 @@
+import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   ReleaseError, applyJsBlock, checkRelease, compareVersions, derivedUrls, distributionBlock,
@@ -68,7 +70,7 @@ function makeRepo() {
   mkdirSync(path.join(root, 'docs'), { recursive: true })
   mkdirSync(path.join(root, 'mobile'), { recursive: true })
   mkdirSync(path.join(root, '.github', 'workflows'), { recursive: true })
-  writeFileSync(path.join(root, 'release', 'release.json'), `${JSON.stringify(baseRelease(), null, 2)}\n`)
+  writeFileSync(path.join(root, 'release-metadata.json'), `${JSON.stringify(baseRelease(), null, 2)}\n`)
   writeFileSync(path.join(root, 'README.md'), README)
   writeFileSync(path.join(root, 'public', 'download.html'), DOWNLOAD)
   writeFileSync(path.join(root, 'public', 'product-release.json'), PRODUCT_RELEASE)
@@ -83,6 +85,21 @@ function makeRepo() {
 let root
 beforeEach(() => { root = makeRepo() })
 afterEach(() => { rmSync(root, { recursive: true, force: true }) })
+
+describe('the source file is actually committable', () => {
+  it('is not covered by .gitignore', () => {
+    // This file once lived under release/, which .gitignore excludes as
+    // electron-builder output. It existed on the developer's disk, passed every
+    // local check, and was invisible to git — CI failed with ENOENT.
+    const repo = fileURLToPath(new URL('..', import.meta.url))
+    let ignored = false
+    try {
+      execFileSync('git', ['check-ignore', '-q', 'release-metadata.json'], { cwd: repo, stdio: 'ignore' })
+      ignored = true
+    } catch { ignored = false }
+    expect(ignored, 'release-metadata.json must not match .gitignore').toBe(false)
+  })
+})
 
 describe('release metadata validation', () => {
   it('accepts the shipped release file', () => {

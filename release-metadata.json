@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "repository": "vsv2014/MockMate",
+  "sourceVersion": "1.8.0",
+  "channel": "unsigned Windows x64 preview",
+  "platforms": {
+    "windows": "preview",
+    "macos": "source-only",
+    "linux": "source-only"
+  },
+  "published": {
+    "tag": "v1.7.0",
+    "date": "2026-12-03",
+    "commit": "e411dcff790cf2c86e76e934598b4b61b571c14b",
+    "installerAsset": "MockMate-Personal-Preview-1.7.0-UNSIGNED.exe",
+    "sha256": "f49c50d8ce84dc23e74bfd14593691b912a22b9cdb38a629d2042dd3ef97c5aa",
+    "manualUpdate": true,
+    "byokOnly": true
+  }
+}

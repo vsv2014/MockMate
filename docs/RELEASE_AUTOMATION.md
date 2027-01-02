@@ -1,6 +1,6 @@
 # Release automation
 
-One file describes a release: [`release/release.json`](../release/release.json).
+One file describes a release: [`release-metadata.json`](../release-metadata.json).
 Everything a customer or contributor can see about "what version exists and where
 do I download it" is generated from it by
 [`scripts/release-metadata.mjs`](../scripts/release-metadata.mjs).
@@ -126,3 +126,8 @@ that is how a release job silently ships last month's tag. Derive it at runtime:
 4. `public/product-release.json` claiming a version the repo is not at.
 5. Markers with no writer (the original bug): a missing or duplicated block is a
    hard error naming the file, not a silent skip.
+6. **The source file being invisible to git.** `release-metadata.json` first lived
+   under `release/`, which `.gitignore` excludes as electron-builder output. Every
+   local check passed, and CI failed with `ENOENT` because the file was never
+   committed. A test now runs `git check-ignore` on it, so an ignored source file
+   fails the suite instead of failing the release.

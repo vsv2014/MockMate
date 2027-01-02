@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Release facts generator — one source (`release/release.json`) for every place
+// Release facts generator — one source (`release-metadata.json`) for every place
 // MockMate states its version, installer URL, checksum and platform availability.
 //
 // Why: a release used to mean hand-editing README, docs/DISTRIBUTION_REGISTRY,
@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url'
 import { applyGeneratedBlock } from './generated-blocks.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-export const RELEASE_FILE = 'release/release.json'
+export const RELEASE_FILE = 'release-metadata.json'
 export const PLATFORM_KEYS = ['windows', 'macos', 'linux']
 export const PLATFORM_STATES = ['preview', 'source-only', 'published', 'none']
 const SEMVER = /^\d+\.\d+\.\d+$/
@@ -139,7 +139,7 @@ export function downloadScriptBlock(release) {
   const urls = derivedUrls(release)
   const published = release.published
   return [
-    '  // Generated from release/release.json — do not edit by hand.',
+    `  // Generated from ${RELEASE_FILE} — do not edit by hand.`,
     `  var SOURCE_VERSION = '${release.sourceVersion}';`,
     `  var RELEASE_TAG = '${published.tag}';`,
     `  var RELEASE_DATE = '${published.date}';`,
@@ -237,7 +237,7 @@ const readIfPresent = (root, relative) => {
 }
 
 /**
- * Every file whose content is derived from release/release.json. Each entry
+ * Every file whose content is derived from release-metadata.json. Each entry
  * returns the desired content; the checker compares, the writer writes.
  * `kind: 'json'` entries are skipped when the file is absent (e.g. a workspace
  * without the mobile manifest).
@@ -311,7 +311,7 @@ export function workflowLiteralProblems(root = ROOT, release = readRelease(root)
       const code = line.replace(/(^|\s)#.*$/, '')
       for (const needle of needles) {
         if (code.includes(needle)) {
-          problems.push(`${WORKFLOW_DIR}/${entry}:${index + 1} hardcodes "${needle}"; derive it from package.json or release/release.json`)
+          problems.push(`${WORKFLOW_DIR}/${entry}:${index + 1} hardcodes "${needle}"; derive it from package.json or ${RELEASE_FILE}`)
         }
       }
     })
