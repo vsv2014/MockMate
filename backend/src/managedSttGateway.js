@@ -700,7 +700,7 @@ export function makeManagedSttGateway({
             close(1013, 'STT client is too slow')
           }
         })
-        upstream.addEventListener('error', () => close(1011, 'STT provider error'))
+        upstream.addEventListener('error', event => { logEvent('warn', 'stt-gateway', 'upstream_error', { message: String(event?.message || event?.error?.message || 'provider socket error').slice(0, 200) }); close(1011, 'STT provider error') })
         upstream.addEventListener('close', ev => {
           if (closed) return
           // Provider auth/policy denials are fatal: retrying them repeatedly

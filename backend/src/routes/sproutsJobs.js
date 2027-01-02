@@ -1,5 +1,6 @@
 import { SPROUTS_JOB_PILOT_PATH } from '../../../shared/sproutsDataContract.js'
 import { createSproutsJobsService } from '../partners/sproutsJobsService.js'
+import { logEvent } from '../../../api/_lib/traceContext.js'
 
 // Only the hosted authenticated backend mounts this route. Default service is
 // permanently disabled until an approved durable ledger/entitlement adapter is
@@ -8,7 +9,10 @@ export function registerSproutsJobsRoutes(app, { requireAuth, service = createSp
   const notCacheable = (_, res, next) => { res.set('Cache-Control', 'no-store'); next() }
   app.get(SPROUTS_JOB_PILOT_PATH, notCacheable, requireAuth, async (req, res) => {
     try { res.json(await service.availability(req.userId)) }
-    catch { res.status(503).json({ available: false }) }
+    catch (error) {
+      logEvent('error', 'sprouts-jobs', 'availability_failed', { message: String(error?.message || error).slice(0, 300) })
+      res.status(503).json({ available: false })
+    }
   })
   app.post(SPROUTS_JOB_PILOT_PATH, notCacheable, requireAuth, async (req, res) => {
     const controller = new AbortController()
@@ -29,6 +33,7 @@ export function registerSproutsJobsRoutes(app, { requireAuth, service = createSp
         503: 'Job intelligence pilot unavailable or spend needs reconciliation. Do not retry automatically.',
       }
       const status = Object.hasOwn(errors, err?.status) ? err.status : 503
+      logEvent(status >= 500 ? 'error' : 'warn', 'sprouts-jobs', 'search_failed', { status, message: String(err?.message || err).slice(0, 300) })
       res.status(status).json({ error: errors[status] })
     } finally { res.off('close', onClose) }
   })

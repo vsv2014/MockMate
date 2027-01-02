@@ -99,6 +99,7 @@ export function registerApiRoutes(app, opts = {}) {
       try {
         res.json(await testProviderConnection(req.body?.provider, { optimize: req.body?.optimize === true }))
       } catch (e) {
+        logApiFailure(e, '/api/providers/test')
         const status = Number(e?.status || e?.statusCode) || 502
         res.status(status >= 400 && status <= 599 ? status : 502).json({
           ok: false,
@@ -321,6 +322,7 @@ export async function streamHintOverSse(req, res, body, { onConsume = null, onRe
         recordArchMetric('provider_failure_count', 1)
       }
       report(e)
+      logApiFailure(e, '/api/hint-stream')
       send('error', errorPayload(e))
     }
   }

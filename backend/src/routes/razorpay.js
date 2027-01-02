@@ -235,6 +235,7 @@ router.post('/subscription/checkout', requireAuth, async (req, res) => {
       interval: req.body?.interval || undefined,
     })
   } catch (error) {
+    if (!error?.status) console.error('[razorpay] checkout resolution:', error.message)
     return res.status(error.status || 400).json({ error: error.message, code: error.code })
   }
   const planId = resolved.priceId

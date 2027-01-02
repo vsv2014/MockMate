@@ -124,4 +124,15 @@ describe('backend container packaging', () => {
     const railway = fs.readFileSync(path.join(ROOT, 'railway.toml'), 'utf8')
     expect(railway).toMatch(/NODE_OPTIONS\s*=\s*"--no-warnings"/)
   })
+
+  it('keeps previously-silent failure paths loud', () => {
+    const readRel = rel => fs.readFileSync(path.join(ROOT, rel), 'utf8')
+    expect(readRel('backend/src/routes/auth.js')).not.toMatch(/catch\s*\{\s*res\.json\(\{\s*ok:\s*true/)
+    expect(readRel('backend/src/commercialService.js')).not.toMatch(/\.catch\(\(\) => \{\}\)/)
+    expect(readRel('api/_lib/jobs.js')).not.toMatch(/\.catch\(\(\) => \[\]\)/)
+    expect(readRel('backend/src/partnerStore.js')).not.toMatch(/\.lean\(\)\.catch\(/)
+    for (const rel of ['backend/src/routes/agentCall.js', 'backend/src/routes/institutional.js', 'backend/src/routes/reactiveResume.js', 'backend/src/routes/commercial.js', 'backend/src/routes/sproutsJobs.js']) {
+      expect(readRel(rel)).toMatch(/logEvent\(/)
+    }
+  })
 })

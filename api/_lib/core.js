@@ -228,7 +228,7 @@ function selectActiveModel(alias, { vision = false } = {}) {
 function scheduleModelDiscovery() {
   if (process.env.NODE_ENV === 'test') return
   if (Date.now() < nextModelDiscoveryAt) return
-  void listModels().catch(() => {})
+  void listModels().catch(error => providerDiagnostic('model_discovery_warm_failed', { message: String(error?.message || error).slice(0, 200) }, 'warn'))
 }
 
 function newestDiscovered(provider, orderedIds) {
@@ -591,7 +591,9 @@ export async function listModels() {
       if (credential !== catalogCredential(provider) || (knownModelCatalog(provider)?.generation || 0) > generation) return
       successful.add(provider)
       modelCatalogs.set(provider, { credential, generation, models: staged.get(provider) || new Map() })
-    } catch {}
+    } catch (error) {
+      providerDiagnostic('model_discovery_failed', { provider, message: String(error?.message || error).slice(0, 200) }, 'warn')
+    }
   }
 
   await Promise.all([

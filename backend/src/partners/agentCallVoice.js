@@ -7,6 +7,8 @@ import { normalizeTranscript, SESSION_LIMITS } from '../../../shared/contracts/s
 import { requireAgentCallConsent, validAgentCallId } from './agentCallTransport.js'
 import { permit } from './vendorRequest.js'
 
+import { logEvent } from '../../../api/_lib/traceContext.js'
+
 const MAX_FRAME_BYTES = 128_000
 const MAX_SPEECH_CHARS = 1000
 const ACTIVE_STATUSES = new Set(['created', 'bot_joining', 'bot_joining_meeting', 'bot_waiting_room', 'bot_ready'])
@@ -168,7 +170,7 @@ export function createAgentCallVoiceSession(binding, options = {}) {
       try { opened = createSocket(url.href) } catch { throw new Error('AgentCall voice connection failed; reconcile before retrying.') }
       socket = opened
       status = 'connecting'
-      ownerTimer = setInterval(() => { if (!ownerCurrent()) disconnectLocal({ revoke: true }) }, 1000)
+      ownerTimer = setInterval(() => { try { if (!ownerCurrent()) disconnectLocal({ revoke: true }) } catch (error) { logEvent('warn', 'agent-call-voice', 'disconnect_failed', { message: String(error?.message || error).slice(0, 200) }) } }, 1000)
       ownerTimer.unref?.()
       readinessTimer = setTimeout(() => disconnectLocal(), 10_000)
       readinessTimer.unref?.()

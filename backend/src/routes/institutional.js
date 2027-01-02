@@ -4,6 +4,7 @@
 // engine on the server before durable storage; completions reference those
 // stored records, never client-supplied scores.
 import { validateSession } from '../../../shared/rehearsal/engine.js'
+import { logEvent } from '../../../api/_lib/traceContext.js'
 import { createLocalInstitutionalPilot } from '../institutionalPilot.js'
 
 export const INSTITUTIONAL_PATH = '/api/partners/institutional'
@@ -21,6 +22,7 @@ function fail(res, error) {
   const message = safe === 404 ? messages[404]
     : safe === 503 ? messages[503]
     : String(error?.message || messages[safe]).slice(0, 200)
+  logEvent(safe >= 500 ? 'error' : 'warn', 'institutional', 'request_failed', { status: safe, message: String(error?.message || error).slice(0, 300) })
   res.status(safe).json({ error: message })
 }
 

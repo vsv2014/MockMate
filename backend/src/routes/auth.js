@@ -160,7 +160,12 @@ router.post('/resend-verification', recoveryLimiter, async (req, res) => {
       }
     }
     res.json({ ok: true })
-  } catch { res.json({ ok: true }) }
+  } catch (error) {
+    // The uniform ok:true response is enumeration-proofing and must not
+    // change — but the failure (e.g. datastore down) must never be silent.
+    logEvent('error', 'auth', 'resend_verification_failed', { message: String(error?.message || error).slice(0, 300) })
+    res.json({ ok: true })
+  }
 })
 
 router.get('/me', requireAuth, async (req, res) => {
@@ -229,7 +234,10 @@ router.post('/forgot-password', recoveryLimiter, async (req, res) => {
       }
     }
     res.json({ ok: true })
-  } catch { res.json({ ok: true }) }
+  } catch (error) {
+    logEvent('error', 'auth', 'forgot_password_failed', { message: String(error?.message || error).slice(0, 300) })
+    res.json({ ok: true })
+  }
 })
 
 router.post('/reset-password', recoveryLimiter, async (req, res) => {

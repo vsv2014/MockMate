@@ -13,6 +13,7 @@ import {
   previewReactiveResume,
   validateReactiveResumeApiKey,
 } from '../partners/reactiveResume.js'
+import { logEvent } from '../../../api/_lib/traceContext.js'
 
 export const REACTIVE_RESUME_PATH = '/api/partners/reactive-resume'
 
@@ -26,6 +27,7 @@ function fail(res, error) {
     502: 'Reactive Resume request failed. Try again later.',
     503: 'Reactive Resume connector is unavailable on this server.',
   }
+  logEvent(status >= 500 ? 'error' : 'warn', 'reactive-resume', 'request_failed', { status, message: String(error?.message || error).slice(0, 300) })
   res.status(status).json({ error: safeMessages[status] || safeMessages[502] })
 }
 

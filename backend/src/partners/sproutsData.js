@@ -5,6 +5,7 @@
 // may escape this module. The live workspace key belongs only on the server.
 import { parseSproutsUsd, SPROUTS_JOB_LIMIT } from '../../../shared/sproutsDataContract.js'
 import { permit, requestJSON } from './vendorRequest.js'
+import { logEvent } from '../../../api/_lib/traceContext.js'
 
 const SPROUTS = 'https://api.sproutsdata.ai'
 const object = v => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -86,6 +87,6 @@ export async function searchSproutsJobs(publicRole, options) {
   try {
     const { resultCount, hasMore } = searchSummary(data, 'job_opening', { strict: true })
     summary = { provider: 'sproutsdata', resultCount, hasMore }
-  } catch { summary = null }
+  } catch (error) { logEvent('warn', 'sprouts-data', 'malformed_summary', { message: String(error?.message || error).slice(0, 200) }); summary = null }
   return { units, summary }
 }

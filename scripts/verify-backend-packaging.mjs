@@ -167,6 +167,24 @@ check(/NODE_OPTIONS=--no-warnings/.test(dockerfile), 'Dockerfile must set NODE_O
 check(/NODE_OPTIONS\s*=\s*"--no-warnings"/.test(railway), 'railway.toml must set NODE_OPTIONS=--no-warnings for the Nixpacks fallback path (paired with the server.js warning listener)')
 check(/createErrorHandler\(\)/.test(serverJs), 'backend/server.js must register the JSON error handler (createErrorHandler) after all routes')
 
+/* ── Silent-failure guards ──────────────────────────────────────────────────── */
+
+// Failure paths that must stay loud: enumeration-proof auth recovery answers
+// ok:true either way, but the catch must log server-side; growth-event and
+// jobs-source promises must not swallow into empty catches/defaults; a Mongo
+// read must not masquerade as not-found via catch-to-null.
+check(!/catch\s*\{\s*res\.json\(\{\s*ok:\s*true/.test(read('backend/src/routes/auth.js')),
+  'auth recovery catches must log failures server-side (uniform ok:true response is intentional, silence is not)')
+check(!/\.catch\(\(\) => \{\}\)/.test(read('backend/src/commercialService.js')),
+  'commercialService growth-event promises must not use empty catches')
+check(!/\.catch\(\(\) => \[\]\)/.test(read('api/_lib/jobs.js')),
+  'jobs source fetches must log failures instead of catch-to-empty')
+check(!/\.lean\(\)\.catch\(/.test(read('backend/src/partnerStore.js')),
+  'partnerStore Mongo reads must not catch-to-null (DB failure is not not-found)')
+for (const helperFile of ['backend/src/routes/agentCall.js', 'backend/src/routes/institutional.js', 'backend/src/routes/reactiveResume.js', 'backend/src/routes/commercial.js', 'backend/src/routes/sproutsJobs.js']) {
+  check(/logEvent\(/.test(read(helperFile)), `${helperFile} fail() helper must log failures via logEvent`)
+}
+
 // No duplicate keys inside a table.
 const seen = new Map()
 let table = 'root'

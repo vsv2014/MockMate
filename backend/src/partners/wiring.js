@@ -5,6 +5,7 @@
 // durable store. User credentials (Reactive Resume) are never configured
 // here — each account links its own key through the connector route.
 import { createSproutsJobsService } from './sproutsJobsService.js'
+import { logEvent } from '../../../api/_lib/traceContext.js'
 import { createAgentCallPilot } from './agentCallPilot.js'
 import {
   startAgentCallPractice, agentCallPracticeStatus, endAgentCallPractice,
@@ -34,7 +35,7 @@ export async function resumeOrphanedAgentCallPractices({ ledger, endCall } = {})
   for (const row of rows) {
     const key = { ownerId: row.ownerId, practiceId: row.practiceId }
     if (!row.callId) {
-      try { await ledger.markReconciliation(key) } catch {}
+      try { await ledger.markReconciliation(key) } catch (error) { logEvent('warn', 'partner-wiring', 'reconciliation_mark_failed', { message: String(error?.message || error).slice(0, 200) }) }
       reconciliation += 1
       continue
     }
@@ -60,7 +61,7 @@ export function parseInstitutionalTenants(env = process.env) {
       .map(row => ({ id: row.id, adminIds: row.adminIds.filter(id => typeof id === 'string') }))
       .filter(row => row.adminIds.length)
       .slice(0, 20)
-  } catch { return [] }
+  } catch (error) { logEvent('warn', 'partner-wiring', 'tenant_config_parse_failed', { message: String(error?.message || error).slice(0, 200) }); return [] }
 }
 
 export function parseSproutsEntitlements(env = process.env) {
@@ -72,7 +73,7 @@ export function parseSproutsEntitlements(env = process.env) {
     return parsed.filter(row => row && typeof row.userId === 'string'
       && Number.isSafeInteger(row.maxUnits) && row.maxUnits > 0)
       .slice(0, 500)
-  } catch { return [] }
+  } catch (error) { logEvent('warn', 'partner-wiring', 'entitlement_config_parse_failed', { message: String(error?.message || error).slice(0, 200) }); return [] }
 }
 
 export function parseOriginAllowlist(env = process.env) {
