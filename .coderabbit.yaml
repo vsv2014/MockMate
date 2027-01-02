@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit uses the repository's AGENTS.md review rules. The owner must install
+# its GitHub App on this repository separately; this file grants no access.
+language: en-US
+reviews:
+  profile: chill
+  request_changes_workflow: false
+  allow_author_approval: false
+  auto_review:
+    enabled: true
+    drafts: false
+    auto_incremental_review: true
+    auto_pause_after_reviewed_commits: 5
