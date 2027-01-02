@@ -12,6 +12,7 @@ import { T } from './auth/tokens'
 import { isManaged } from './lib/aiMode'
 import { loadModelSelection } from './lib/modelPicker'
 import { retrieveContext } from './lib/docs'
+import { renderHintToPip } from './lib/pipHint'
 
 const btnGhost = { background: 'transparent', border: `1px solid ${T.borderStrong}`, color: T.text1, padding: '8px 14px', borderRadius: T.rCtrl, fontSize: readableTextSize(13), fontWeight: 600, cursor: 'pointer', fontFamily: T.font }
 const btnPrimary = { ...btnGhost, background: T.accent, border: 'none', color: '#fff' }
@@ -109,6 +110,9 @@ function RoomInner({ session, isCurrent, onEnd }) {
   const electronProtection = inElectron && window.electronAPI?.platform !== 'linux'
   const pipSupported = typeof window !== 'undefined' && !!window.documentPictureInPicture
   const [pipWindow, setPipWindow] = useState(null)
+  const pipWindowRef = useRef(null)
+  const [pipQuestion, setPipQuestion] = useState('')
+  const [pipError, setPipError] = useState('')
   const [meetingMode, setMeetingMode] = useState(false)
   const [pipPrompted, setPipPrompted] = useState(false)
 
@@ -170,27 +174,64 @@ function RoomInner({ session, isCurrent, onEnd }) {
     return () => clearTimeout(timer)
   }, [participants.length])
 
-  function escapeHtml(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;') }
-  function renderHintToPip(pip, { hint: h, hintLoading: loading, question }) {
-    pip.document.body.innerHTML = `<div style="font-family:${T.font};font-size: 26.0px;color:${T.text1};padding:14px;height:100%;box-sizing:border-box;background:${T.bg};"><div style="font-weight:700;font-size: 28.0px;margin-bottom:4px;color:#a78bfa;">🤖 AI Co-pilot</div><div style="font-size: 20px;color:${T.text3};margin-bottom:10px;">floating hint window — always verify your meeting share preview</div>${question ? `<div style="color:${T.text2};font-size: 22.0px;margin-bottom:10px;border-left:2px solid ${T.borderStrong};padding-left:8px;font-style:italic">${escapeHtml(question)}</div>` : ''}${loading ? `<p style="color:${T.text3};margin:0">Generating hints…</p>` : h ? `${h.resumeRelevant ? '<span style="background:#14532d;color:#4ade80;border-radius:4px;padding:2px 7px;font-size: 22.0px;margin-bottom:8px;display:inline-block">✓ Resume-relevant</span>' : ''}<div style="font-weight:600;margin:8px 0 4px;color:${T.text1}">Key points:</div><ul style="margin:0 0 10px;padding-left:18px;color:${T.text1}">${(h.keyPoints || []).map(p => `<li style="margin-bottom:3px">${escapeHtml(p)}</li>`).join('')}</ul>${h.watchOut ? `<div style="color:#f59e0b;font-size: 24.0px">⚠ ${escapeHtml(h.watchOut)}</div>` : ''}` : `<p style="color:${T.text3};margin:0">Waiting for next question…</p>`}</div>`
+  const pipRequest = useRef(0)
+  function closePip() {
+    pipRequest.current += 1
+    const pip = pipWindowRef.current
+    pipWindowRef.current = null
+    setPipWindow(null)
+    setMeetingMode(false)
+    if (pip) { try { pip.close() } catch {} }
   }
-
   async function openPip() {
-    if (!window.documentPictureInPicture) return
+    if (!window.documentPictureInPicture) return null
+    const request = ++pipRequest.current
+    const existing = pipWindowRef.current
+    if (existing && !existing.closed) {
+      try { existing.focus?.() } catch {}
+      return existing
+    }
+    if (existing) { pipWindowRef.current = null; setPipWindow(null) }
+    setPipError('')
     try {
       const pip = await window.documentPictureInPicture.requestWindow({ width: 400, height: 320 })
-      pip.document.body.style.cssText = `margin:0;padding:0;background:${T.bg};`
-      pip.addEventListener('pagehide', () => { setPipWindow(null); setMeetingMode(false) })
-      renderHintToPip(pip, { hint, hintLoading, question: lastHintQuestion.current })
-      setPipWindow(pip); setPipPrompted(true)
-    } catch {}
+      // A second pop-out request or Close may have won while this request was
+      // pending. Never attach a stale window to the current meeting state.
+      if (request !== pipRequest.current) { try { pip.close() } catch {}; return null }
+      pipWindowRef.current = pip
+      pip.addEventListener('pagehide', () => {
+        if (pipWindowRef.current !== pip) return
+        pipWindowRef.current = null
+        setPipWindow(null)
+        setMeetingMode(false)
+      })
+      renderHintToPip(pip, { hint, hintLoading, question: pipQuestion })
+      setPipWindow(pip)
+      setMeetingMode(true)
+      setPipPrompted(true)
+      return pip
+    } catch (error) {
+      if (request === pipRequest.current) {
+        setPipError(error?.message ? `Could not open the floating hint window: ${error.message}` : 'Could not open the floating hint window. Check browser pop-up permission and try again.')
+        setMeetingMode(false)
+      }
+      return null
+    }
   }
   async function toggleMeetingMode() {
-    if (meetingMode) { try { pipWindow?.close() } catch {}; setPipWindow(null); setMeetingMode(false) }
-    else { setMeetingMode(true); if (pipSupported) await openPip() }
+    if (meetingMode || pipWindowRef.current) closePip()
+    else if (pipSupported) await openPip()
   }
-  useEffect(() => { if (pipWindow && !pipWindow.closed) renderHintToPip(pipWindow, { hint, hintLoading, question: lastHintQuestion.current }) }, [hint, hintLoading, pipWindow])
-  useEffect(() => () => { try { pipWindow?.close() } catch {}; hintRequest.current?.abort?.() }, [pipWindow])
+  useEffect(() => {
+    if (pipWindow && !pipWindow.closed) renderHintToPip(pipWindow, { hint, hintLoading, question: pipQuestion })
+  }, [hint, hintLoading, pipWindow, pipQuestion])
+  useEffect(() => () => {
+    pipRequest.current += 1
+    hintRequest.current?.abort?.()
+    const pip = pipWindowRef.current
+    pipWindowRef.current = null
+    if (pip) { try { pip.close() } catch {} }
+  }, [])
 
   const screenTracks = useTracks([Track.Source.ScreenShare], { onlySubscribed: false }).filter(t => t.publication?.track)
   const sharing = screenTracks.some(t => t.participant?.isLocal)
@@ -214,6 +255,7 @@ function RoomInner({ session, isCurrent, onEnd }) {
     const question = String(questionText || '').trim()
     if (!question) return
     lastHintQuestion.current = questionId
+    setPipQuestion(question)
     setHintLoading(true); setHint(null); setHintOpen(true); setShowFullHint(false)
     if (electronProtection) window.electronAPI.sendHint?.({ hint: null, hintLoading: true, question })
     hintRequest.current?.abort?.()
@@ -331,6 +373,7 @@ function RoomInner({ session, isCurrent, onEnd }) {
         <button type="button" style={btnGhost} onClick={shareLink} data-pi-target="room_share_code" title={`Room code ${session.room}`}>{copied ? `📋 Code: ${session.room}` : '🔗 Share room code'}</button>
         <button type="button" style={{ ...btnDanger, opacity: ending ? 0.5 : 1 }} onClick={end} disabled={ending}>{ending ? 'Scoring…' : 'End & get feedback'}</button>
       </div>
+      {pipError && <div role="alert" aria-live="assertive" style={{ ...metaStyle, color: '#f5c66b', marginBottom: 14 }}>{pipError}</div>}
 
       {screenTracks.length > 0 && <div style={{ display: 'flex', gap: 12, marginBottom: 14, flexWrap: 'wrap' }}>{screenTracks.map(tr => <div style={{ position: 'relative', border: `1px solid ${T.border}`, borderRadius: 10, overflow: 'hidden', maxWidth: '100%' }} key={tr.publication.trackSid}><VideoTrack trackRef={tr} /><div style={{ position: 'absolute', bottom: 6, left: 6, fontSize: readableTextSize(10), background: 'rgba(0,0,0,0.6)', color: '#fff', padding: '2px 6px', borderRadius: 6 }}>🖥️ {tr.participant?.name || tr.participant?.identity}{tr.participant?.isLocal ? ' (you)' : ''}</div></div>)}</div>}
 

@@ -38,13 +38,17 @@
     // immediately after reading so history, screenshots and referrers don't retain it.
     if (token && history.replaceState) history.replaceState(null, document.title, location.pathname + location.hash);
 
-    function showDone(ok, title, sub, footHTML) {
+    function showDone(ok, title, sub, footHref, footLabel) {
       $('form-view').style.display = 'none'; var dv = $('done-view'); dv.style.display = 'block';
       $('done-icon').style.background = ok ? 'rgba(74,222,128,.14)' : 'rgba(251,113,133,.14)';
-      $('done-icon').innerHTML = ok ? '✓' : '!'; $('done-title').textContent = title; $('done-sub').textContent = sub; $('done-foot').innerHTML = footHTML || '';
+      $('done-icon').textContent = ok ? '✓' : '!'; $('done-title').textContent = title; $('done-sub').textContent = sub;
+      var foot = $('done-foot'); foot.textContent = '';
+      if (footHref) {
+        var link = document.createElement('a'); link.href = footHref; link.textContent = footLabel; foot.appendChild(link);
+      }
     }
-    if (!token) { showDone(false, 'Invalid verification link', 'This link is missing its token. Request a new one from the sign-in screen.', '<a href="landing.html">← Back to MockMate</a>'); return; }
-    if (!MMAuth.available) { showDone(false, 'Account service unavailable', MMAuth.unavailableMessage, '<a href="landing.html">Back to MockMate →</a>'); return; }
+    if (!token) { showDone(false, 'Invalid verification link', 'This link is missing its token. Request a new one from the sign-in screen.', 'landing.html', '← Back to MockMate'); return; }
+    if (!MMAuth.available) { showDone(false, 'Account service unavailable', MMAuth.unavailableMessage, 'landing.html', 'Back to MockMate →'); return; }
 
     $('submit').addEventListener('click', async function () {
       var btn = $('submit'); btn.disabled = true; btn.textContent = 'Verifying…'; $('err').textContent = '';
@@ -54,7 +58,7 @@
         // this page signed the app in; require an explicit sign-in on each surface.
         await MMAuth.api('/auth/verify-email', { method: 'POST', body: { token: token } });
         token = null;
-        showDone(true, 'Email verified', 'Your account is ready. Return to MockMate and sign in.', '<a href="landing.html">Back to MockMate →</a>');
+        showDone(true, 'Email verified', 'Your account is ready. Return to MockMate and sign in.', 'landing.html', 'Back to MockMate →');
       } catch (e) {
         $('err').textContent = MMAuth.errorMessage(e, 'Could not verify your email.');
         btn.disabled = false; btn.textContent = 'Verify email address';

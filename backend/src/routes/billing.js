@@ -3,6 +3,7 @@ import { store } from '../store.js'
 import { requireAuth } from '../middleware/auth.js'
 import { effectivePlan } from '../plans.js'
 import { getCreditPack, parseCreditPacks } from '../commercial.js'
+import { checkoutSuccessUrl, stripeSubscriptionCheckoutReady } from '../billingConfig.js'
 import {
   activateCreditPurchase, checkoutAttribution, recordRefund, recordSettlement,
 } from '../commercialService.js'
@@ -18,7 +19,7 @@ const notConfigured = res => res.status(501).json({ error: 'Billing is not enabl
 const PRO_STATUSES = new Set(['active', 'trialing', 'past_due'])
 const entitled = sub => PRO_STATUSES.has(String(sub?.status || ''))
 const stripeId = value => typeof value === 'string' ? value : value?.id || null
-const successUrl = () => (process.env.BILLING_SUCCESS_URL || 'https://mockmate.app/upgraded') + '?session_id={CHECKOUT_SESSION_ID}'
+const successUrl = () => checkoutSuccessUrl()
 const cancelUrl = () => process.env.BILLING_CANCEL_URL || 'https://mockmate.app/account'
 
 async function setPlan(user, plan, extra = {}) {
@@ -76,6 +77,7 @@ async function attributionFor(user, body) {
 router.post('/checkout', requireAuth, async (req, res) => {
   const s = await stripe(); if (!s) return notConfigured(res)
   if (!process.env.STRIPE_PRICE_ID) return res.status(503).json({ error: 'Billing price is not configured.' })
+  if (!stripeSubscriptionCheckoutReady()) return res.status(503).json({ error: 'Stripe checkout requires a verified webhook secret.' })
   try {
     let user = await store().findUserById(req.userId)
     if (!user) return res.status(401).json({ error: 'Account not found' })
@@ -112,6 +114,7 @@ router.post('/checkout', requireAuth, async (req, res) => {
 
 router.post('/checkout/credits', requireAuth, async (req, res) => {
   const s = await stripe(); if (!s) return notConfigured(res)
+  if (!process.env.STRIPE_WEBHOOK_SECRET) return res.status(503).json({ error: 'Stripe credit checkout requires a verified webhook secret.' })
   try {
     const packs = parseCreditPacks(process.env, 'stripe')
     const pack = getCreditPack(packs, req.body?.pack || req.body?.packId)

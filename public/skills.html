@@ -75,13 +75,32 @@ footer a{color:var(--accent2)}
   if (!data || !data.skills) { document.getElementById('grid').innerHTML = '<div class="empty">Skill metadata failed to load.</div>'; return; }
   var agentSel = document.getElementById('agent');
   data.agents.forEach(function (a) {
+    if (!validName(a.id)) return;
     var o = document.createElement('option');
     o.value = a.id; o.textContent = a.label + (a.flag === 'verified' ? ' (CLI-verified)' : '');
     agentSel.appendChild(o);
   });
+  function validName(value) {
+    return /^[a-z0-9][a-z0-9_-]{0,63}$/.test(String(value || ''));
+  }
   function cmdFor(skillName, agentId) {
+    if (!validName(skillName) || (agentId && !validName(agentId))) return '';
     var base = 'npx skills add vsv2014/MockMate --skill ' + skillName;
     return agentId ? base + ' -a ' + agentId : base;
+  }
+  function safeSkillUrl(value) {
+    try {
+      var url = new URL(String(value || ''));
+      return url.protocol === 'https:' && url.hostname === 'github.com'
+        && url.pathname.indexOf('/vsv2014/MockMate/') === 0 ? url.href : null;
+    } catch (e) { return null; }
+  }
+  function addElement(parent, tag, className, text) {
+    var element = document.createElement(tag);
+    if (className) element.className = className;
+    if (text !== undefined) element.textContent = String(text);
+    parent.appendChild(element);
+    return element;
   }
   function render() {
     var q = document.getElementById('q').value.trim().toLowerCase();
@@ -92,29 +111,45 @@ footer a{color:var(--accent2)}
     data.skills.forEach(function (s) {
       var hay = (s.name + ' ' + s.description).toLowerCase();
       if (q && hay.indexOf(q) === -1) return;
-      shown++;
       var cmd = cmdFor(s.name, agentId);
+      if (!cmd) return;
+      shown++;
       var el = document.createElement('article');
       el.className = 'card';
-      el.innerHTML =
-        '<span class="pill">' + (q ? 'match' : 'skill') + '</span>' +
-        '<h3></h3>' +
-        '<div class="meta"><span>v' + s.version + '</span><span>' + s.license + '</span><span>' + s.name + '</span></div>' +
-        '<p></p>' +
-        '<div class="cmdbox"><code></code><button class="copy" type="button">Copy</button></div>' +
-        '<div class="links"><a href="' + s.readme + '" target="_blank" rel="noopener">Docs</a><a href="' + s.source + '" target="_blank" rel="noopener">Source</a><a href="https://github.com/vsv2014/MockMate/releases" target="_blank" rel="noopener">Releases</a></div>';
-      el.querySelector('h3').textContent = s.name;
-      el.querySelector('p').textContent = s.summary || s.description;
-      var code = el.querySelector('code');
-      code.textContent = cmd;
-      el.querySelector('.copy').addEventListener('click', function () {
-        navigator.clipboard.writeText(cmd).then(function () { el.querySelector('.copy').textContent = 'Copied'; setTimeout(function () { el.querySelector('.copy').textContent = 'Copy'; }, 1400); });
+      addElement(el, 'span', 'pill', q ? 'match' : 'skill');
+      addElement(el, 'h3', '', s.name);
+      var meta = addElement(el, 'div', 'meta', '');
+      addElement(meta, 'span', '', 'v' + s.version);
+      addElement(meta, 'span', '', s.license);
+      addElement(meta, 'span', '', s.name);
+      addElement(el, 'p', '', s.summary || s.description);
+      var commandBox = addElement(el, 'div', 'cmdbox', '');
+      addElement(commandBox, 'code', '', cmd);
+      var copy = addElement(commandBox, 'button', 'copy', 'Copy');
+      copy.type = 'button';
+      var links = addElement(el, 'div', 'links', '');
+      function addLink(label, href) {
+        var safe = safeSkillUrl(href);
+        if (!safe) return;
+        var link = addElement(links, 'a', '', label);
+        link.href = safe;
+        link.target = '_blank';
+        link.rel = 'noopener';
+      }
+      addLink('Docs', s.readme);
+      addLink('Source', s.source);
+      addLink('Releases', 'https://github.com/vsv2014/MockMate/releases');
+      copy.addEventListener('click', function () {
+        navigator.clipboard.writeText(cmd).then(function () { copy.textContent = 'Copied'; setTimeout(function () { copy.textContent = 'Copy'; }, 1400); });
       });
       grid.appendChild(el);
     });
     document.getElementById('empty').hidden = shown > 0;
     var gcmd = document.getElementById('global-cmd');
-    gcmd.textContent = cmdFor(data.skills[0].name, agentId);
+    var first = data.skills.find(function (s) { return cmdFor(s.name, agentId); });
+    var globalCommand = first ? cmdFor(first.name, agentId) : '';
+    gcmd.textContent = globalCommand;
+    document.getElementById('global-copy').disabled = !globalCommand;
   }
   document.getElementById('q').addEventListener('input', render);
   agentSel.addEventListener('change', render);
