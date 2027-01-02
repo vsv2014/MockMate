@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   ReleaseError, applyJsBlock, checkRelease, compareVersions, derivedUrls, distributionBlock,
+  hardcodedCopyAudit, stripGeneratedRegions,
   downloadScriptBlock, productReleaseJson, readmeBlock, readmeStatusBlock, validateRelease,
   workflowLiteralProblems, writeRelease,
 } from './release-metadata.mjs'
@@ -165,7 +166,8 @@ describe('derived copy', () => {
   })
 
   it('names exactly the platforms without a published build', () => {
-    expect(readmeStatusBlock(baseRelease())).toContain('No 1.8.0 builds have been published for Windows, macOS, Linux')
+    // windows is 'preview' in the base fixture, which is a real download.
+    expect(readmeStatusBlock(baseRelease())).toContain('No 1.8.0 builds have been published for macOS, Linux')
     const windowsOnly = baseRelease()
     windowsOnly.platforms = { windows: 'published', macos: 'source-only', linux: 'source-only' }
     const block = readmeStatusBlock(windowsOnly)
@@ -312,6 +314,77 @@ describe('workflow literals', () => {
       '      - run: echo ok',
     ].join('\n'))
     expect(workflowLiteralProblems(root, baseRelease())).toEqual([])
+  })
+})
+
+describe('Windows checkout safety (CRLF)', () => {
+  const toCrlf = text => text.replace(/\r\n/g, '\n').replace(/\n/g, '\r\n')
+
+  it('stays in sync when the working tree uses CRLF line endings', () => {
+    writeRelease(root)
+    for (const file of ['README.md', 'docs/DISTRIBUTION_REGISTRY.md', 'public/download.html']) {
+      const target = path.join(root, file)
+      writeFileSync(target, toCrlf(readFileSync(target, 'utf8')))
+    }
+    // A generator that only understood LF would report "found 0 blocks" here.
+    expect(checkRelease(root).stale).toEqual([])
+  })
+
+  it('writes new content in the existing line endings of each file', () => {
+    for (const file of ['README.md', 'docs/DISTRIBUTION_REGISTRY.md', 'public/download.html']) {
+      const target = path.join(root, file)
+      writeFileSync(target, toCrlf(readFileSync(target, 'utf8')))
+    }
+    writeRelease(root)
+    const readme = readFileSync(path.join(root, 'README.md'), 'utf8')
+    expect(readme).toContain('\r\n')
+    expect(readme.replace(/\r\n/g, '')).not.toContain('\n')
+  })
+})
+
+describe('a preview build counts as published', () => {
+  it('does not claim Windows has no build while linking a Windows preview', () => {
+    const release = baseRelease() // windows: 'preview'
+    expect(release.platforms.windows).toBe('preview')
+    const block = readmeStatusBlock(release)
+    expect(block).not.toContain('for Windows')
+    expect(block).toContain('for macOS, Linux')
+  })
+
+  it('says every platform has a build only when all are available', () => {
+    const release = baseRelease()
+    release.platforms = { windows: 'published', macos: 'preview', linux: 'source-only' }
+    expect(readmeStatusBlock(release)).toContain('for Linux')
+    release.platforms = { windows: 'published', macos: 'published', linux: 'preview' }
+    expect(readmeStatusBlock(release)).toContain('Every supported platform has a 1.8.0 build')
+  })
+})
+
+describe('advisory audit of hand-written copies', () => {
+  it('strips generated regions so generated copy is not counted as manual work', () => {
+    expect(stripGeneratedRegions('a<!-- BEGIN GENERATED: x -->v1.7.0<!-- END GENERATED: x -->b')).toBe('ab')
+    expect(stripGeneratedRegions('a/* BEGIN GENERATED: y */v1.7.0/* END GENERATED: y */b')).toBe('ab')
+  })
+
+  it('finds prose duplicates and ignores allowlisted history and generated files', () => {
+    mkdirSync(path.join(root, 'public', 'docs'), { recursive: true })
+    writeFileSync(path.join(root, 'public', 'landing.html'), '<p>Download v1.7.0</p><p>Source 1.8.0</p>')
+    writeFileSync(path.join(root, 'public', 'docs', 'faq.html'), '<p>v1.7.0</p>')
+    writeFileSync(path.join(root, 'docs', 'RELEASE_NOTES_v1.7.0.md'), 'v1.7.0 history')
+    writeRelease(root)
+    const findings = hardcodedCopyAudit(root)
+    const files = findings.map(finding => finding.file)
+    expect(files).toContain('public/landing.html')
+    expect(files).toContain('public/docs/faq.html')
+    expect(files).not.toContain('docs/RELEASE_NOTES_v1.7.0.md')
+    expect(files).not.toContain('public/download.html') // fully generated
+    expect(findings.find(finding => finding.file === 'public/landing.html').count).toBe(2)
+  })
+
+  it('never fails a build on its own — it is insight, not a gate', () => {
+    writeFileSync(path.join(root, 'public', 'landing.html'), 'v1.7.0')
+    expect(checkRelease(root)).toHaveProperty('stale')
+    expect(hardcodedCopyAudit(root).length).toBeGreaterThan(0)
   })
 })
 

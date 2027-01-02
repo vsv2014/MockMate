@@ -48,6 +48,7 @@ A published tag **may not be newer** than the source version; that guard stops t
 ```bash
 npm run release:check     # CI gate: fails and names every stale file
 npm run release:write     # regenerate every derived file
+npm run release:audit     # advisory: list prose pages that still hardcode the tag
 
 # start a new source version (no artifact published yet)
 npm run release:write -- --set-version 1.9.0
@@ -76,6 +77,28 @@ the exact failure this prevents.
 Download and checksum URLs are **derived** from `repository` + `tag` +
 `installerAsset`, never stored, so a link can only be wrong if the tag or asset
 is wrong.
+
+## The manual remainder is counted, not hidden
+
+`npm run release:audit` lists pages that still spell out the tag/version in
+hand-written prose — marketing and guide copy that needs human wording, not a
+template. Today that is **34 files / 91 occurrences**, concentrated in
+`public/landing.html`, `public/docs/*.html`, `public/changelog.html`,
+`public/dashboard.html` and `docs/guide/*.md`. The audit is advisory: generated
+regions are stripped before counting, allowlisted history (`RELEASE_NOTES_*`,
+`TEST_RELEASE_*`, `CHANGELOG`, the execution ledger, validation evidence) is
+skipped, and it never fails a build. It exists so a release has a countable
+to-do list instead of an unknown one.
+
+Reducing that number means moving more copy behind markers; that is a content
+decision, not a mechanical one, because those pages read better hand-written.
+
+## Line endings
+
+A Windows checkout (`core.autocrlf=true`) has CRLF. Both generators normalize for
+matching and restore the file's own endings, so a CRLF tree is either in sync or
+genuinely drifted — never phantom drift, and never "found 0 blocks" on its own
+file. Covered by tests in `scripts/release-metadata.test.js`.
 
 ## What is not generated — and must not be
 

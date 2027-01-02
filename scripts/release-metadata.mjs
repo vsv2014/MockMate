@@ -19,7 +19,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { applyGeneratedBlock } from './generated-blocks.mjs'
+import { applyGeneratedBlock, updateMarkdown } from './generated-blocks.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 export const RELEASE_FILE = 'release-metadata.json'
@@ -122,11 +122,16 @@ export function readmeBlock(release) {
 /** README "source status" block: what exists vs. what is only in source. */
 const PLATFORM_LABELS = { windows: 'Windows', macos: 'macOS', linux: 'Linux' }
 
+// `preview` is a real downloadable artifact (unsigned/prerelease), so it counts as
+// published here. Treating only `published` as live made the README announce
+// "no builds for Windows" directly above a Windows download link.
+const AVAILABLE_STATES = ['published', 'preview']
+
 export function readmeStatusBlock(release) {
-  const unpublished = PLATFORM_KEYS.filter(key => release.platforms[key] !== 'published')
+  const unpublished = PLATFORM_KEYS.filter(key => !AVAILABLE_STATES.includes(release.platforms[key]))
   const availability = unpublished.length
     ? `No ${release.sourceVersion} builds have been published for ${unpublished.map(key => PLATFORM_LABELS[key] || key).join(', ')}.`
-    : `All supported platforms have a ${release.sourceVersion} build.`
+    : `Every supported platform has a ${release.sourceVersion} build.`
   return [
     `**${release.sourceVersion} source.** ${availability} The earlier v1.7.1 test builds do not include the newest changes. A physical iPhone requires Apple signing/provisioning. [v1.7.1 tester guide](docs/TEST_RELEASE_v1.7.1.md) · [Builds](https://github.com/${release.repository}/actions)`,
     '',
@@ -210,6 +215,19 @@ export function productReleaseJson(release, existing = {}) {
 
 const stripEol = text => String(text).replace(/\r\n/g, '\n')
 
+/**
+ * EOL-preserving wrapper. A Windows checkout (`core.autocrlf=true`) carries CRLF,
+ * and a generator that only understands LF reports "found 0 blocks" on its own
+ * file. Normalize for matching, restore the file's own endings afterwards, so an
+ * in-sync CRLF file compares byte-identical instead of producing phantom drift.
+ */
+function withPreservedEol(source, transform) {
+  const eol = String(source).includes('\r\n') ? '\r\n' : '\n'
+  const normalized = String(source).replace(/\r\n/g, '\n')
+  const updated = transform(normalized)
+  return eol === '\r\n' ? updated.replace(/\n/g, '\r\n') : updated
+}
+
 /** JS-comment marker replacement inside public/download.html. */
 export function applyJsBlock(source, name, body) {
   // The `g` flag matters: without it, String.match() reports capture groups,
@@ -281,14 +299,15 @@ export function releaseTargets(root = ROOT, release = readRelease(root)) {
 
   // Only the two release blocks are touched here. `repo-facts` belongs to
   // scripts/generate-docs-facts.mjs and must never be rewritten by this script.
-  push('README.md', before => applyGeneratedBlock(
-    applyGeneratedBlock(before, 'product-release', readmeBlock(release)),
-    'release-status', readmeStatusBlock(release),
-  ), 'markdown')
+  push('README.md', before => updateMarkdown(before, {
+    blocks: { 'product-release': readmeBlock(release), 'release-status': readmeStatusBlock(release) },
+  }), 'markdown')
 
-  push('docs/DISTRIBUTION_REGISTRY.md', before => applyGeneratedBlock(before, 'release-facts', distributionBlock(release)), 'markdown')
+  push('docs/DISTRIBUTION_REGISTRY.md', before => updateMarkdown(before, {
+    blocks: { 'release-facts': distributionBlock(release) },
+  }), 'markdown')
 
-  push('public/download.html', before => applyJsBlock(before, 'release-urls', downloadScriptBlock(release)), 'html')
+  push('public/download.html', before => withPreservedEol(before, text => applyJsBlock(text, 'release-urls', downloadScriptBlock(release))), 'html')
 
   return targets
 }
@@ -319,6 +338,56 @@ export function workflowLiteralProblems(root = ROOT, release = readRelease(root)
   return problems
 }
 
+/**
+ * Advisory audit: pages that still spell out the published tag or the source
+ * version in hand-written prose. They are not generated (marketing/guide copy
+ * needs human wording), so this exists to make the manual remainder countable
+ * instead of invisible. It never fails a build on its own.
+ */
+/** Remove every generated region, in either marker dialect. */
+export function stripGeneratedRegions(text) {
+  return String(text)
+    .replace(/<!-- BEGIN GENERATED: [^>]+-->[\s\S]*?<!-- END GENERATED: [^>]+-->/g, '')
+    .replace(/\/\* BEGIN GENERATED: [^*]+\*\/[\s\S]*?\/\* END GENERATED: [^*]+\*\//g, '')
+}
+
+const AUDIT_ROOTS = ['public', 'docs', 'README.md']
+const AUDIT_ALLOWLIST = [
+  /RELEASE_NOTES_/, /TEST_RELEASE_/, /CHANGELOG/, /EXECUTION_LEDGER/,
+  /VALIDATION_STATUS/, /RELEASE_AUTOMATION/, /distribution-registry/i,
+  /DISTRIBUTION_REGISTRY/, /release-metadata\.json$/, /product-release\.json$/,
+  /BUSINESS_MARKETING_ARCHIVE/,
+]
+
+export function hardcodedCopyAudit(root = ROOT, release = readRelease(root)) {
+  const needles = [release.published.tag, release.sourceVersion]
+  const findings = []
+  const walk = (directory) => {
+    const absolute = path.join(root, directory)
+    if (!fs.existsSync(absolute)) return
+    for (const entry of fs.readdirSync(absolute, { withFileTypes: true })) {
+      if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue
+      const relative = path.posix.join(directory, entry.name)
+      if (entry.isDirectory()) { walk(relative); continue }
+      if (!/\.(?:md|html|json)$/.test(entry.name)) continue
+      if (AUDIT_ALLOWLIST.some(pattern => pattern.test(relative))) continue
+      const text = stripGeneratedRegions(fs.readFileSync(path.join(root, relative), 'utf8'))
+      const count = needles.reduce((sum, needle) => sum + text.split(needle).length - 1, 0)
+      if (count > 0) findings.push({ file: relative, count })
+    }
+  }
+  if (AUDIT_ROOTS.includes('README.md')) {
+    const readme = readIfPresent(root, 'README.md')
+    if (readme) {
+      // Generated regions are excluded: only prose copies count as manual work.
+      const count = needles.reduce((sum, needle) => sum + stripGeneratedRegions(readme).split(needle).length - 1, 0)
+      if (count > 0) findings.push({ file: 'README.md', count })
+    }
+  }
+  for (const dir of AUDIT_ROOTS.filter(entry => entry !== 'README.md')) walk(dir)
+  return findings.sort((a, b) => b.count - a.count || a.file.localeCompare(b.file))
+}
+
 export function checkRelease(root = ROOT) {
   const release = readRelease(root)
   validateRelease(release)
@@ -342,6 +411,7 @@ function parseArgs(argv) {
     const flag = argv[i]
     if (flag === '--check') args.check = true
     else if (flag === '--write') args.check = false
+    else if (flag === '--audit') args.audit = true
     else if (flag === '--set-version') args.version = String(argv[++i] || '').trim()
     else if (flag === '--set-published') args.published = { tag: String(argv[++i] || '').trim() }
     else if (['--date', '--commit', '--sha256', '--asset'].includes(flag)) {
@@ -382,7 +452,17 @@ function main() {
   try {
     const args = parseArgs(process.argv.slice(2))
     if (args.help) {
-      console.log('Usage: node scripts/release-metadata.mjs [--check | --write] [--set-version x.y.z] [--set-published vX.Y.Z --date YYYY-MM-DD --commit <sha> --sha256 <hash> --asset <file>]')
+      console.log('Usage: node scripts/release-metadata.mjs [--check | --write | --audit] [--set-version x.y.z] [--set-published vX.Y.Z --date YYYY-MM-DD --commit <sha> --sha256 <hash> --asset <file>]')
+      return 0
+    }
+    if (args.audit) {
+      const release = readRelease(root)
+      validateRelease(release)
+      const findings = hardcodedCopyAudit(root, release)
+      const total = findings.reduce((sum, finding) => sum + finding.count, 0)
+      console.log(`Hand-written release copies (advisory): ${findings.length} file(s), ${total} occurrence(s) of ${release.published.tag} / ${release.sourceVersion}.`)
+      console.log('These are prose/marketing pages a generator does not own; edit them by hand when the tag changes.')
+      for (const finding of findings) console.log(`  ${String(finding.count).padStart(3)}  ${finding.file}`)
       return 0
     }
     const changed = applySetCommands(root, args)

@@ -6,10 +6,13 @@ import { FEATURES, PLAN_IDS, PLANS } from './catalog.js'
 // the document part of the contract: adding a feature or changing a gate without
 // updating the doc fails CI instead of quietly drifting.
 const DOC = new URL('../../docs/ENTITLEMENTS.md', import.meta.url)
-const markdown = readFileSync(DOC, 'utf8')
+// A Windows checkout carries CRLF. Normalize before parsing, or every table cell
+// keeps a trailing \r and the comparison fails on the developer's machine only.
+const read = () => readFileSync(DOC, 'utf8').replace(/\r\n/g, '\n')
+const markdown = read()
 
-function matrixRows() {
-  const section = markdown.split('## Matrix')[1]?.split('## Plan summary')[0] || ''
+function matrixRows(text = markdown) {
+  const section = text.split('## Matrix')[1]?.split('## Plan summary')[0] || ''
   return section.split('\n')
     .map(line => line.trim())
     .filter(line => line.startsWith('|'))
@@ -17,8 +20,8 @@ function matrixRows() {
     .filter(cells => cells[0] && !/^-{2,}$/.test(cells[0]) && cells[0] !== 'Feature')
 }
 
-function summaryRows() {
-  const section = markdown.split('## Plan summary')[1]?.split('## Deliberate choices')[0] || ''
+function summaryRows(text = markdown) {
+  const section = text.split('## Plan summary')[1]?.split('## Deliberate choices')[0] || ''
   return section.split('\n')
     .map(line => line.trim())
     .filter(line => line.startsWith('|'))
@@ -29,6 +32,12 @@ function summaryRows() {
 const truthy = cell => cell === '✓'
 
 describe('docs/ENTITLEMENTS.md matches the catalog', () => {
+  it('parses identically on a CRLF checkout', () => {
+    const crlf = markdown.replace(/\n/g, '\r\n')
+    expect(matrixRows(crlf)).toEqual(matrixRows())
+    expect(summaryRows(crlf)).toEqual(summaryRows())
+  })
+
   it('documents every feature exactly once', () => {
     const documented = matrixRows().map(cells => cells[0]).sort()
     expect(documented).toEqual(Object.keys(FEATURES).sort())

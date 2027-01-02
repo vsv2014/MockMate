@@ -62,7 +62,8 @@
     "verify:execution-ledger": "node scripts/verify-execution-ledger.mjs",
     "economics": "node scripts/unit-economics.mjs",
     "release:check": "node scripts/release-metadata.mjs --check",
-    "release:write": "node scripts/release-metadata.mjs"
+    "release:write": "node scripts/release-metadata.mjs",
+    "release:audit": "node scripts/release-metadata.mjs --audit"
   },
   "build": {
     "appId": "com.mockmate.app",
