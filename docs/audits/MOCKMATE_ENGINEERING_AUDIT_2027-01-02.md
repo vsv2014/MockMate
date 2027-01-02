@@ -917,3 +917,56 @@ Status key: **Done** (code or docs merged, tests pass) · **Partial** (part of t
 
 ### S.2 Not verified here
 Real MongoDB integration, Razorpay and Stripe test mode, production deployment, Node 24 CI on this branch, physical-device mobile and desktop flows, browser rendering of the website.
+
+---
+
+## T. Owner direction on data storage, and practice coverage (correction)
+
+### T.1 Standing requirement (owner, 2027-01-02)
+**User data must live in the database or cloud (MongoDB on Railway), not only on the device.** Section R.5 and the handoff previously framed this as an open choice. That was a mistake. The owner's stated direction is server-side storage. This applies to: profile, session history, saved jobs, live checkpoints and other user-generated data.
+
+Exceptions that need an explicit owner decision, not a silent default:
+- **BYOK provider keys on desktop.** Stored with Electron safeStorage. Whether these must move server-side conflicts with the BYOK model and security posture. Owner to decide.
+- **Recording and audio capture** on the device during live sessions. Transient by nature; the owner decides what must be uploaded and when.
+- **Offline use.** If the product must work offline, a local cache is needed. Owner to decide whether that is acceptable as a cache in front of the database.
+
+### T.2 Current state against this requirement (verified)
+| Data | Where it lives now | Gap against T.1 |
+| --- | --- | --- |
+| Session history (desktop, web) | Device (`src/history.js`, `src/lib/desktopSessionStore.js`) | Not in MongoDB. Mobile uses `/sessions`. |
+| Profile | Device (`src/lib/profile.js`, scoped localStorage) | Not in MongoDB. `/me/preferences` exists on the server. |
+| Saved jobs | Device (`src/savedJobs.js`) | Not in MongoDB. |
+| Live checkpoints | Device (`src/lib/liveCheckpoint.js`, `liveSessionPersistence.js`) | Not in MongoDB. |
+| Account, billing, sessions API (mobile) | MongoDB via Railway | Compliant. |
+| Desktop BYOK keys | Device (Electron safeStorage) | Exception pending T.1 decision. |
+
+### T.3 Best practices already in place (verified in code)
+- Server-side sessions scoped to the user on every query.
+- Payment entitlements granted only from provider-verified state (Razorpay re-reads the order, payment and subscription). Stripe webhook signatures verified.
+- Credit purchases idempotent through unique indexes. Atomic credit reservation.
+- Password reset is atomic, and reset revokes existing tokens.
+- Google OAuth state compared in constant time. Production fails closed when the link base is missing.
+- Electron renderer sandboxed with context isolation and no Node integration.
+- No provider keys found in tracked files.
+- Architecture, duplication, public-boundary and docs gates enforced in CI.
+
+### T.4 Wrong practices, and their status
+| Practice | Status |
+| --- | --- |
+| Client-side-only sign-out | Fixed: server revokes tokens (section Q). |
+| Session token in a redirect URL | Fixed: one-time code (section Q). |
+| Deletion that can leave live billing | Fixed for Stripe and Razorpay (section Q). |
+| Stripe webhooks without event dedupe | Fixed, with a processing lease. |
+| Unbounded session refresh | Partly fixed: 30-day absolute limit. Rotation still open. |
+| Backend manifest missing a direct dependency (`stripe`) | Fixed. |
+| Tracked state file with a credential-bearing user record | Fixed: untracked. |
+| Unbounded managed AI allowance | Open: owner decision on the cap. |
+| Public pricing page disagrees with the catalog | Open: owner decision on the price. |
+| Free-tier database without backups | Open: owner decision (runbook added). |
+| Website on a non-commercial host | Open: owner decision. |
+| CSP not enforced; inline handlers on public pages | Open: needs browser verification. |
+| Last-write-wins sync on mobile | Partly fixed: revision check; no merge UI. |
+| Local-only user data (T.2) | Open: direction set in T.1; design needed. |
+
+### T.5 Not yet covered end to end
+Frontend accessibility and keyboard behaviour; privacy notice and data-retention enforcement in code; data export; observability and alerting (no alerting channel in the repo); load behaviour beyond the offline evidence; the Windows, Android and iOS builds; the full web journey in a browser. Coverage of these is a gap, not a pass.
