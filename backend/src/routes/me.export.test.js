@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createTestServer } from '../test-utils/createTestServer.js'
 
@@ -192,5 +193,19 @@ describe('GET /me/export sections', () => {
       ])
       expect(storeMock.getUsage).toHaveBeenLastCalledWith(userId, '2026-11')
     })
+  })
+})
+
+describe('packaged export contract', () => {
+  it('matches the route list the packaged Mongo smoke asserts inside the app archive', () => {
+    const source = readFileSync(new URL('../../../scripts/packaged-mongo-routes-smoke.mjs', import.meta.url), 'utf8')
+    const block = source.match(/const EXPORT_ROUTES = \[([\s\S]*?)\]/)
+    expect(block, 'packaged smoke must declare EXPORT_ROUTES').toBeTruthy()
+    const asserted = [...block[1].matchAll(/'GET (\/[^']+)'/g)].map((match) => `GET ${match[1]}`)
+    const served = router.stack
+      .filter((layer) => layer.route)
+      .map((layer) => `${Object.keys(layer.route.methods)[0].toUpperCase()} ${layer.route.path}`)
+    expect([...asserted].sort()).toEqual([...served].sort())
+    expect(asserted.length).toBe(6)
   })
 })

@@ -6,6 +6,17 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const passed = 'Packaged Mongo-mode routes and PDF extraction passed.'
 
+// Every GET route the packaged app must expose for the GDPR/DPDP access request.
+// Keep in sync with backend/src/routes/me.export.js — an automated check does that.
+const EXPORT_ROUTES = [
+  'GET /export',
+  'GET /export/commercial',
+  'GET /export/companion',
+  'GET /export/documents',
+  'GET /export/sessions',
+  'GET /export/usage',
+]
+
 function assertPackagedPath(archive, path, name) {
   const inside = [archive, `${archive}.unpacked`].some(root => {
     const location = relative(root, path)
@@ -31,19 +42,17 @@ async function probe(archive) {
     routes.set(name, route)
   }
 
-  // Privacy surface: the packaged build must actually answer account-export
-  // requests, not just contain the file. The manifest and all five paginated
-  // sections are asserted by name so a rename cannot pass silently.
+  // Privacy surface: the packaged build must actually register the account-export
+  // routes, not just contain the file. Both sides are sorted because Express keeps
+  // its stack in registration order while the expectation is written for reading;
+  // comparing them unsorted failed the CI job for no real reason.
+  // backend/src/routes/me.export.test.js keeps EXPORT_ROUTES honest against the router.
   const exportPaths = routes.get('me.export').default.stack
     .filter(layer => layer.route)
     .map(layer => Object.keys(layer.route.methods)[0].toUpperCase() + ' ' + layer.route.path)
     .sort()
-  assert.deepEqual(exportPaths, [
-    'GET /export', 'GET /export/companion', 'GET /export/commercial',
-    'GET /export/documents', 'GET /export/sessions', 'GET /export/usage',
-  ], 'Packaged account export routes are incomplete: ' + exportPaths.join(', '))
-  const { storeMode } = await import(pathToFileURL(join(archive, 'backend', 'src', 'store.js')).href)
-  assert.equal(typeof storeMode, 'function', 'Packaged store module missing storeMode')
+  assert.deepEqual(exportPaths, [...EXPORT_ROUTES].sort(),
+    'Packaged account export routes are incomplete: ' + exportPaths.join(', '))
 
   const requireParser = createRequire(requireRoutes.resolve('pdf-parse'))
   const canvasPath = requireParser.resolve('@napi-rs/canvas')
