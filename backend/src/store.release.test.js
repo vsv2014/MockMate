@@ -4,6 +4,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { initStore, store } from './store.js'
 
+// Route mongoose through the same module registry as store.js, so the connect spy is the one store.js calls.
+vi.mock('mongoose', async importOriginal => importOriginal())
+
 describe('durable usage release', () => {
   let dir, oldDir, oldMongo
   beforeEach(async () => {

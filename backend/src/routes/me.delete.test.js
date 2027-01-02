@@ -2,20 +2,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createTestServer } from '../test-utils/createTestServer.js'
 import mongoose from 'mongoose'
 
-const { storeMock, sessionModel, documentModel, companionModel, cancelSubscriptions } = vi.hoisted(() => ({
+const { storeMock, sessionModel, documentModel, companionModel, cancelSubscriptions, cancelRazorpay } = vi.hoisted(() => ({
   storeMock: {
     findUserById: vi.fn(),
     deleteUser: vi.fn(),
+    revokeUserTokens: vi.fn(),
   },
   sessionModel: { deleteMany: vi.fn() },
   documentModel: { deleteMany: vi.fn() },
   companionModel: { deleteMany: vi.fn() },
   cancelSubscriptions: vi.fn(),
+  cancelRazorpay: vi.fn(),
 }))
 
 vi.mock('../store.js', () => ({ store: () => storeMock, storeMode: () => 'mongo', toSafeUser: value => value }))
 vi.mock('../middleware/auth.js', () => ({ requireAuth: (req, _res, next) => { req.userId = '64f000000000000000000001'; next() } }))
 vi.mock('./billing.js', () => ({ cancelUserSubscriptions: (...args) => cancelSubscriptions(...args) }))
+vi.mock('./razorpay.js', () => ({ cancelRazorpaySubscriptionsForUser: (...args) => cancelRazorpay(...args) }))
 vi.mock('../models/Session.js', () => ({ Session: sessionModel }))
 vi.mock('../models/Document.js', () => ({ Document: documentModel }))
 vi.mock('../models/LiveCompanion.js', () => ({ LiveCompanion: companionModel }))
@@ -28,7 +31,10 @@ const withServer = createTestServer('/me', router)
 
 let transaction
 beforeEach(() => {
-  for (const mock of [storeMock.findUserById, storeMock.deleteUser, sessionModel.deleteMany, documentModel.deleteMany, companionModel.deleteMany, cancelSubscriptions]) mock.mockReset()
+  for (const mock of [storeMock.findUserById, storeMock.deleteUser, storeMock.revokeUserTokens, sessionModel.deleteMany, documentModel.deleteMany, companionModel.deleteMany, cancelSubscriptions, cancelRazorpay]) mock.mockReset()
+  storeMock.revokeUserTokens.mockResolvedValue(true)
+  cancelSubscriptions.mockResolvedValue({ cancelled: 0 })
+  cancelRazorpay.mockResolvedValue({ cancelled: 0 })
   storeMock.findUserById.mockResolvedValue({ id: userId, email: 'test@example.invalid' })
   storeMock.deleteUser.mockResolvedValue(true)
   for (const model of [sessionModel, documentModel, companionModel]) {
@@ -78,5 +84,40 @@ describe('DELETE /me companion cleanup', () => {
     expect(documentModel.deleteMany).toHaveBeenCalledWith({ user: userId })
     expect(storeMock.deleteUser).toHaveBeenCalledWith(userId, { session: transaction })
     expect(transaction.endSession).toHaveBeenCalledOnce()
+  })
+})
+
+describe('DELETE /me billing and token ordering', () => {
+  it('revokes tokens, cancels Stripe and Razorpay, and only then purges data', async () => {
+    const order = []
+    storeMock.revokeUserTokens.mockImplementation(async () => { order.push('revoke'); return true })
+    cancelSubscriptions.mockImplementation(async () => { order.push('stripe'); return { cancelled: 0 } })
+    cancelRazorpay.mockImplementation(async () => { order.push('razorpay'); return { cancelled: 1 } })
+    storeMock.deleteUser.mockImplementation(async () => { order.push('delete-user'); return true })
+    await withServer(async base => {
+      const res = await fetch(`${base}/me`, { method: 'DELETE' })
+      expect(res.status).toBe(200)
+    })
+    expect(cancelRazorpay).toHaveBeenCalledWith(userId)
+    expect(order).toEqual(['revoke', 'stripe', 'razorpay', 'delete-user'])
+  })
+
+  it('aborts deletion when Razorpay cannot cancel an open subscription (fail closed)', async () => {
+    cancelRazorpay.mockRejectedValue(Object.assign(new Error('Razorpay request failed'), { status: 502 }))
+    await withServer(async base => {
+      const res = await fetch(`${base}/me`, { method: 'DELETE' })
+      expect(res.status).toBe(502)
+    })
+    expect(storeMock.deleteUser).not.toHaveBeenCalled()
+    expect(sessionModel.deleteMany).not.toHaveBeenCalled()
+  })
+
+  it('reports 503 and keeps data when Razorpay is not configured but subscriptions are open', async () => {
+    cancelRazorpay.mockRejectedValue(Object.assign(new Error('not configured'), { status: 503 }))
+    await withServer(async base => {
+      const res = await fetch(`${base}/me`, { method: 'DELETE' })
+      expect(res.status).toBe(503)
+    })
+    expect(storeMock.deleteUser).not.toHaveBeenCalled()
   })
 })

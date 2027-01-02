@@ -336,7 +336,8 @@ export function InterviewSession({ session, draft, user, onEnd }: {
     }
     setBusy(true); setError('')
     try {
-      let saved = (await api.updateSession(session._id, turnsRef.current)).session
+      // Send the revision we loaded so a change made on another device is rejected (409), not overwritten.
+      let saved = (await api.updateSession(session._id, turnsRef.current, session.revision)).session
       if (mockMode && turnsRef.current.some(turn => turn.role === 'candidate')) {
         // The transcript is already saved; a scoring failure must not trap the user here.
         try {
@@ -350,14 +351,18 @@ export function InterviewSession({ session, draft, user, onEnd }: {
             overallScore: report.overallScore,
             summary: String(report.summary || '').slice(0, 2000),
             improvements: (Array.isArray(report.improvements) ? report.improvements : []).slice(0, 3).map(item => String(item).slice(0, 500)),
-          })).session
+          }, saved.revision)).session
         } catch (cause) {
           Alert.alert('Saved without a score', cause instanceof Error ? cause.message : 'Scoring is unavailable.')
         }
       }
       onEnd(saved)
     }
-    catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save this session.') }
+    catch (cause) {
+      // A 409 means another device changed this session. Retrying here cannot succeed, so say what to do.
+      const conflict = cause instanceof Error && /changed on another device/i.test(cause.message)
+      setError(conflict ? 'This session changed on another device, so it was not saved. Leave this screen and reopen it from History to continue.' : cause instanceof Error ? cause.message : 'Could not save this session.')
+    }
     finally { setBusy(false) }
   }
 

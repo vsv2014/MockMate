@@ -16,6 +16,11 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const RESET_TTL_MS = 30 * 60 * 1000
 const VERIFY_TTL_MS = 24 * 60 * 60 * 1000
 const GOOGLE_STATE_TTL_MS = 10 * 60 * 1000
+const GOOGLE_EXCHANGE_TTL_MS = 60 * 1000
+// Longest time a session may live without a fresh password or Google sign-in. Refresh cannot extend past it.
+const ABSOLUTE_SESSION_SECONDS = Number(process.env.SESSION_ABSOLUTE_SECONDS) > 0 ? Number(process.env.SESSION_ABSOLUTE_SECONDS) : 30 * 24 * 3600
+// One-time Google sign-in codes. Process-local: valid for a single backend replica (see P2-4).
+const googleExchangeCodes = new Map()
 const PASSWORD_MAX_BYTES = 72
 const sha256 = s => crypto.createHash('sha256').update(String(s)).digest('hex')
 const requireEmailVerification = () => envFlag('REQUIRE_EMAIL_VERIFICATION')
@@ -178,13 +183,23 @@ router.get('/me', requireAuth, async (req, res) => {
 
 // Device sign-out is client-token disposal, not global token revocation. Password reset still
 // increments tokenVersion and therefore intentionally signs out all existing devices.
-router.post('/logout', requireAuth, async (_req, res) => res.json({ ok: true }))
+// Real sign-out: revokes every token issued to this account (all devices). Client-side
+// token disposal alone left a stolen token valid for its full lifetime.
+router.post('/logout', requireAuth, async (req, res) => {
+  try {
+    await store().revokeUserTokens(req.userId)
+    res.json({ ok: true })
+  } catch { res.status(500).json({ error: 'Could not sign out. Please try again.' }) }
+})
 
 router.post('/refresh', requireAuth, async (req, res) => {
   try {
     const user = await store().findUserById(req.userId)
     if (!user) return res.status(401).json({ error: 'Your session has expired. Please sign in again.' })
-    res.json({ token: signToken(user.id, user.tokenVersion || 0) })
+    const issuedAt = Number(req.tokenPayload?.iat)
+    const expired = !Number.isFinite(issuedAt) || Date.now() / 1000 - issuedAt > ABSOLUTE_SESSION_SECONDS
+    if (expired) return res.status(401).json({ error: 'Your session has expired. Please sign in again.' })
+    res.json({ token: signToken(user.id, user.tokenVersion || 0, { issuedAt }) })
   } catch { res.status(500).json({ error: 'Could not refresh session.' }) }
 })
 
@@ -290,11 +305,38 @@ router.get('/google/callback', async (req, res) => {
     }
     if (!user) user = await store().createUser({ email: profile.email, googleId: profile.sub, name: profile.name || '', lastLogin: new Date().toISOString() })
     else user = await store().updateUser(user.id, { googleId: profile.sub, lastLogin: new Date().toISOString() })
-    res.redirect(appendQueryParameter(process.env.DESKTOP_REDIRECT, 'token', signToken(user.id, user.tokenVersion || 0)))
+    // The session token never travels in a URL. The client trades this one-time code for it.
+    res.redirect(appendQueryParameter(process.env.DESKTOP_REDIRECT, 'code', issueGoogleExchangeCode(user.id)))
   } catch (e) {
     console.error('[auth/google] callback failed:', e?.message || e)
     res.status(500).send('Google sign-in error')
   }
+})
+
+export function issueGoogleExchangeCode(userId) {
+  const now = Date.now()
+  for (const [key, entry] of googleExchangeCodes) if (entry.expiresAt <= now) googleExchangeCodes.delete(key)
+  const code = crypto.randomBytes(32).toString('base64url')
+  googleExchangeCodes.set(code, { userId: String(userId), expiresAt: now + GOOGLE_EXCHANGE_TTL_MS })
+  return code
+}
+
+// Single use: a code is removed on first presentation, even if it has expired.
+export function redeemGoogleExchangeCode(code) {
+  const entry = googleExchangeCodes.get(String(code || ''))
+  googleExchangeCodes.delete(String(code || ''))
+  if (!entry || entry.expiresAt <= Date.now()) return null
+  return entry.userId
+}
+
+router.post('/google/exchange', loginLimiter, async (req, res) => {
+  const userId = redeemGoogleExchangeCode(req.body?.code)
+  if (!userId) return res.status(400).json({ error: 'Sign-in code is invalid or has expired. Please sign in again.' })
+  try {
+    const user = await store().findUserById(userId)
+    if (!user) return res.status(400).json({ error: 'Sign-in code is invalid or has expired. Please sign in again.' })
+    res.json({ token: signToken(user.id, user.tokenVersion || 0), user: toSafeUser(user) })
+  } catch { res.status(500).json({ error: 'Could not complete sign-in.' }) }
 })
 
 export default router

@@ -29,6 +29,10 @@ export async function requireAuth(req, res, next) {
   next()
 }
 
-export function signToken(userId, tokenVersion = 0) {
-  return jwt.sign({ sub: String(userId), tv: tokenVersion }, process.env.JWT_SECRET, { expiresIn: process.env.JWT_EXPIRES || '7d' })
+// `issuedAt` (seconds) keeps the original login time across refreshes so the
+// server can enforce an absolute session lifetime. Omitted on fresh logins.
+export function signToken(userId, tokenVersion = 0, { issuedAt } = {}) {
+  const payload = { sub: String(userId), tv: tokenVersion }
+  if (Number.isFinite(issuedAt)) payload.iat = issuedAt
+  return jwt.sign(payload, process.env.JWT_SECRET, { expiresIn: process.env.JWT_EXPIRES || '7d' })
 }
