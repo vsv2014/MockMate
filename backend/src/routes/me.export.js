@@ -8,7 +8,7 @@
  *
  * Scope is the honest part: this covers only what the hosted store holds.
  * `localOnly` names the device-side stores that a complete export must merge
- * from the client (see docs/DATA_STORAGE_MAP_2027-01-02.md §4).
+ * from the client (see `docs/ARCHITECTURE.md` §2 and the January 2, 2027 audit section U).
  */
 import { Router } from 'express'
 import { store, storeMode, toSafeUser } from '../store.js'

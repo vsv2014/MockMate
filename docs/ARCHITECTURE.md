@@ -83,6 +83,20 @@ The desktop shell includes Home, Interview Kits, and Ready Room. Interview Kits 
 
 Desktop History defaults to an account-scoped SQLite worker. The main process wraps the encryption key with Electron safeStorage. Session and turn payloads are encrypted. Indexed metadata includes account scope, IDs and timestamps. The browser and explicit legacy override use scoped localStorage. Import receipts and backup rules are recorded in the storage contract. [SQLite storage](DESKTOP_SQLITE_PILOT.md) · [Session contract](SESSION_CONTRACT_v1.md)
 
+**Device-only stores and their server counterparts (mapped 2027-01-02).** Hosted equivalents exist for accounts, usage, sessions, documents and live companions; the following are device-only today, so a second device or a wiped browser contributes nothing to export or sync:
+
+| Local store | Key / cap | Server counterpart today |
+| --- | --- | --- |
+| Session history (desktop, web) | `mm-sessions::account` (60 rows / 90 days), SQLite worker (10,000 rows / 512 MiB) | `/sessions` exists but only mobile writes it; desktop rows carry `rehearsal_*`/`solo_*` ids plus `report`/`config`/`setup`/`captureStatus` fields that `models/Session.js` rejects |
+| Profile | `peerMockProfile` (scoped) | `PATCH /me` accepts 6 fields only; `targetCompany`, `jobDescription`, `customPrompt`, `interviewType`, `voiceStyle`, `focus`, `resumeBackup` have no route, and `/me/preferences` allowlists two mobile keys |
+| Saved jobs | `mm-saved-jobs::account` (500) | none — no model, no route |
+| Live checkpoints | `mm-live-checkpoint-v1` (12 h / 60 rows) | `LiveCompanion` rows hold snapshots only; `normalizeTranscript` would drop `role: 'hint'` rows |
+| Document index, interview kits, career draft | `mm-docs-index-v1`, kits, `mm-career-draft` | `/documents` holds text and chunks; the local index and kit/draft state are not mirrored |
+
+Proposed server shape — design only, nothing implemented here: a `SavedJob` model plus `/jobs` routes (id, role/company, source, status, notes, kit reference, `updatedAt`, `revision`); a profile route carrying the seven fields `PATCH /me` ignores today while `resumeBackup` stays device-side; desktop rows through `/sessions` after `models/Session.js` accepts client run ids (`rehearsal_*`, `solo_*`) and the `report`/`config`/`setup` snapshot; checkpoints through `LiveCompanion` only if transcript normalization stops dropping `role: 'hint'`. Migration in all four cases is upload-once-then-cache: push the account's local rows on first authenticated run, keep the local copy as a readable cache, and reconcile on `revision` rather than last-write-wins — which also fixes the current situation where a wiped browser means total data loss.
+
+Server-side sync for these stays open on the owner's storage decisions in [the audit](audits/MOCKMATE_ENGINEERING_AUDIT_2027-01-02.md) §U.3 (BYOK keys, transient capture, offline cache); caps also disagree (local 60 sessions/90 days vs hosted 500), so migration needs a stated reconciliation rule rather than a silent first-write-wins.
+
 ### Local session recording (source-only in the published installer)
 
 `src/components/LocalRecordingControls.jsx` coordinates the visible consent gate and capture UI; `electron/recording-controller.cjs` owns trusted-frame, account-scope and source authorization; `electron/recording-store.cjs` writes authenticated WebM chunks and encrypted manifests. This media is separate from encrypted History SQLite and is not uploaded by the recorder. Schema-v3 uses a random per-account-scope AES-256-GCM key wrapped by Electron `safeStorage`; hashed scope directories are namespace separation, not encryption. New manifests retain operational metadata and the local user's consent assertion (not verified proof of participant consent). The account-level retention preference offers 7, 30 or 90 days, or keep-until-deleted, and applies only to new recordings. Migrated legacy recordings remain protected until explicit adoption. Playback uses short-lived opaque capabilities; export is cancellable and writes to a user-selected path. Account deletion drains local operations and removes app-managed media and its scope key before the server request. This source is not in v1.7.0 or the published installer. Physical Windows capture acceptance, packaged safeStorage/DPAPI validation, independent security/privacy review, and exact FFmpeg licensing/distribution approval remain open. [Scope and privacy boundary](LOCAL_SESSION_RECORDING.md) · [Release checklist](RELEASE_CHECKLIST.md) · [Validation evidence](evidence/VALIDATION_STATUS.md)
@@ -127,7 +141,7 @@ Delete/replace invalidates in-flight generations so stale async embedding work c
 
 Two execution shapes share common logic:
 
-- **Express:** auth, `/me`, sessions, documents, uploads/transcribe, billing, metering and `/api/*` mounted behind middleware.
+- **Express:** auth, `/me`, sessions, documents, uploads/transcribe, billing, metering and `/api/*` mounted behind middleware. Account data is exported through `GET /me/export` (manifest) and `GET /me/export/{sessions,documents,companion,commercial,usage}`; every section is owner-scoped, cursor-paged (`before` for time-ordered rows, `skip` for ledger rows) and `Cache-Control: no-store`. On a file-store deployment the hosted sections answer `export_store_unavailable` instead of pretending, and the manifest names the device-only stores so an export is never mistaken for the whole account. The client merges both halves in `src/lib/accountExport.js`.
 - **Vercel:** top-level `api/*.js` Serverless Functions backed by `api/_lib/*`.
 
 For the Hobby plan, the deployed Vercel surface is intentionally kept at **12 Serverless Functions**. Four career endpoints (`/api/ats-score`, `/api/referral`, `/api/resume-latex`, `/api/tailor-resume`) are rewritten to one consolidated `api/career.js` function while preserving their external URLs.
@@ -199,6 +213,8 @@ The repository contains a hosted PDF/DOCX upload path and an authenticated HTTPS
 - RAG persistence is account-scoped.
 - Product Intelligence and diagnostics prohibit content-like/private fields.
 - Hosted API configuration fails closed on invalid public URLs/security prerequisites.
+- Account deletion purges commercial ledger rows in both store backends through one shared carve-out (`commercialSurvivesDeletion` in `backend/src/store.js`); only the financial kinds (`revenue`, `commission`, `refund`, `credit_purchase`, `subscription`) survive a deletion, pseudonymised, pending the owner's retention decision. Before this, Mongo deletions left growth and referral rows behind while file mode removed them.
+- Hosted `Session`, `Document` and `User.resume` content has **no expiry rule in code** — no TTL, no sweep. Retention is enforced only where data is ephemeral by design: companion rows and STT tickets (TTL indexes), local drafts/checkpoints (dropped on read), local recordings (days-mode sweep). Publishing a period for hosted content is an owner and counsel decision (audit §U.3), so the export manifest states the absence instead of implying a policy.
 - Vercel public API remains default-deny unless explicitly enabled.
 
 ## 12. Release/validation boundaries

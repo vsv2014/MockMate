@@ -5,6 +5,11 @@
 - Hinglish interview language (desktop, web, mobile) and company name as a speech keyterm.
 - Desktop/web: Solo score progress and common HR starter questions.
 - Desktop, web metadata and mobile versions aligned at 1.8.0. No 1.8.0 native builds or signed releases exist; the published v1.7.0 installer is unchanged.
+- Privacy: `GET /me/export` plus cursor-paged `sessions`/`documents`/`companion`/`commercial`/`usage` sections (owner-scoped, `no-store`), and **Account → Export my data (JSON)** in the desktop/web app, which merges those hosted sections with the device-only stores. Provider keys and recording media are excluded by design.
+- Fix: account deletion on MongoDB left non-financial commercial rows (growth events, referral profile) behind while the file store removed them; both backends now share one carve-out, and `listCommercialRecords` honours `skip`. Financial ledger kinds stay, pending the retention decision.
+- Fix: the account usage bars fell back to a hand-typed 100,000-call / 30,000-minute Pro ceiling; the fallback is derived from `shared/commercial/catalog.js` now, so it cannot drift from what the meter enforces.
+- Website: the closed mobile docs drawer was still in the tab order, 18 pages repeated a nav with no skip link, 19 decorative inline SVGs were announced as unnamed graphics, and the docs pager emitted an anchor with no destination. All fixed, and pinned by `scripts/public-pages.test.js` (10 checks) so the counts cannot silently regress: 31 inline script blocks on 29 pages, 0 inline event attributes.
+- Docs: storage map, export/deletion coverage and the verification pass are recorded in [Architecture](docs/ARCHITECTURE.md), [Validation status](docs/evidence/VALIDATION_STATUS.md) and audit section U rather than as separate dated reports.
 
 ## v1.7.1 source test candidate — unreleased
 

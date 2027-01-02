@@ -19,6 +19,13 @@ MockMate is local-first, and its trust story is deliberately narrow: this page s
 - MockMate does not send a recording notification to participants or the meeting service. Tell everyone and obtain their agreement before recording — the app cannot verify participant consent.
 - AI and transcription requests can still transmit selected inputs to configured providers.
 
+## Your data: export and deletion
+
+- **Export.** In the app: **Account → Export my data (JSON)**. It returns your hosted profile, practice sessions with transcripts, documents, live-companion snapshots, ledger rows and metered usage, merged with the stores this device holds (history, saved jobs, Interview Kits, drafts, checkpoints). Responses are never cached and every section is scoped to your account.
+- **What export does not include.** Your provider (BYOK) keys and local recording media. Keys are billing-bearing credentials kept in OS-backed secure storage; media export remains an explicit user-chosen path. Exporting from one device also cannot include another device's local rows until server-side sync lands.
+- **Deletion.** Deleting your account removes hosted account, usage, session, document, live-companion and growth/referral rows, and clears this device's scoped stores. Financial ledger rows (payments, commissions, refunds, credit purchases) are retained pseudonymised for reconciliation until a retention policy is published.
+- **Retention today.** Ephemeral things expire: live-companion rows and managed speech tickets through database TTLs, local drafts and checkpoints on read, local recordings on the 7/30/90-day or keep-until-deleted rule you chose. **Your own practice content does not expire** — hosted sessions, documents and résumé text are kept until you delete them. No retention period has been published, so none is enforced.
+
 ## Responsible use
 
 - Interview material, screenshots, and customer data do not belong in the repository.
@@ -31,5 +38,6 @@ MockMate is local-first, and its trust story is deliberately narrow: this page s
 | Trust posture summary | [Trust & security page](/trust.html) |
 | Vulnerability reporting | [Security policy](../../SECURITY.md) |
 | Recording scope & gates | [Local session recording](../LOCAL_SESSION_RECORDING.md) |
+| Export and deletion behaviour | [Architecture §5 and §11](../ARCHITECTURE.md) · [open retention work](../ROADMAP.md) |
 | Commercial boundary | [Public core / commercial boundary](../PUBLIC_CORE_COMMERCIAL_BOUNDARY.md) |
 | Architecture & storage | [Architecture](../ARCHITECTURE.md) |
