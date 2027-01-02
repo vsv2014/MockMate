@@ -8,6 +8,7 @@ import { checkoutSuccessUrl, stripeSubscriptionCheckoutReady } from '../billingC
 import {
   activateCreditPurchase, checkoutAttribution, recordRefund, recordSettlement,
 } from '../commercialService.js'
+import { logEvent } from '../../../api/_lib/traceContext.js'
 
 const router = Router()
 let _stripe = null
@@ -241,7 +242,7 @@ async function userForSession(session) {
 async function handleCheckoutCompleted(s, session) {
   const user = await userForSession(session)
   if (!user) {
-    console.warn('[billing] checkout completed with no resolvable user:', session.client_reference_id || session.metadata?.mockmateUserId || 'unknown')
+    logEvent('warn', 'billing', 'checkout_completed_unresolvable_user', {})
     return
   }
   const customerId = stripeId(session.customer)

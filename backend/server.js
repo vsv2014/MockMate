@@ -1,4 +1,7 @@
 import 'dotenv/config'
+// Must stay the first local import: installs hosted warn→stdout rerouting
+// before rate limiters/SDKs imported below can warn at import time.
+import './src/consoleRouting.js'
 import dotenv from 'dotenv'
 import os from 'os'
 import path from 'path'
@@ -15,6 +18,7 @@ import meExportRoutes from './src/routes/me.export.js'
 import { requireAuth } from './src/middleware/auth.js'
 import { checkCap, reserveSttLease, settleSttLease, recordLlm, releaseLlm, enforceManagedModelPolicy, describeManagedTextRouting } from './src/middleware/meter.js'
 import { registerApiRoutes } from '../api/_lib/apiRoutes.js'
+import { logEvent } from '../api/_lib/traceContext.js'
 import billingRoutes, { stripeWebhook } from './src/routes/billing.js'
 import commercialRoutes from './src/routes/commercial.js'
 import razorpayRoutes, { razorpayWebhook } from './src/routes/razorpay.js'
@@ -82,7 +86,7 @@ process.env.MOCKMATE_MANAGED = '1'
 // server; keep request-content logging off (diagnostics are content-free by
 // design) or treat those logs as the sensitive data they are.
 if (hostedByok) console.log('[backend] Hosted BYOK profile: managed AI and transcription disabled.')
-else console.warn('[backend] Managed mode: provider keys below are spent on end-user requests. Use paid-tier product keys on your own contracts only — never pooled free/consumer keys. See docs/MANAGED_VS_BYOK.md.')
+else logEvent('warn', 'backend', 'managed_mode_notice', { message: 'Managed mode: provider keys below are spent on end-user requests. Use paid-tier product keys on your own contracts only — never pooled free/consumer keys. See docs/MANAGED_VS_BYOK.md.' })
 
 const app = express()
 
@@ -121,7 +125,7 @@ app.use((req, res, next) => {
   req.requestId = /^[a-zA-Z0-9_-]{6,96}$/.test(supplied) ? supplied : `srv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
   res.setHeader('X-MockMate-Request-Id', req.requestId)
   const started = Date.now()
-  res.on('finish', () => console.log(JSON.stringify({ ts: new Date().toISOString(), component: 'http', event: 'request_completed', requestId: req.requestId, method: req.method, path: req.path, status: res.statusCode, durationMs: Date.now() - started, authenticated: !!req.userId })))
+  res.on('finish', () => console.log(JSON.stringify({ ts: new Date().toISOString(), component: 'http', event: 'request_completed', level: res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info', requestId: req.requestId, method: req.method, path: req.path, status: res.statusCode, durationMs: Date.now() - started, authenticated: !!req.userId })))
   next()
 })
 
@@ -239,6 +243,30 @@ async function shutdown(signal) {
 }
 process.once('SIGTERM', () => shutdown('SIGTERM'))
 process.once('SIGINT', () => shutdown('SIGINT'))
+
+// Fatal-runtime safety net. Without handlers, an uncaught throw or stray
+// rejection dumps a raw stack to stderr and exits mid-flight, and Node
+// warnings print to stderr as well — hosted collectors tag all of it as
+// error-level noise. These handlers emit one structured line instead:
+// warnings to stdout, fatal failures to stderr before exit(1) so the
+// supervisor restarts from a known state.
+const errorMessageText = error => String(error?.message || error || 'unknown').slice(0, 500)
+const nodeWarningsSuppressed = (process.env.NODE_OPTIONS || '').includes('--no-warnings') || process.execArgv.includes('--no-warnings')
+if (nodeWarningsSuppressed) {
+  process.on('warning', warning => logEvent('warn', 'runtime', 'node_warning', { warningName: warning.name, message: errorMessageText(warning) }))
+}
+process.on('uncaughtException', error => {
+  processReady = false
+  logEvent('error', 'backend', 'uncaught_exception', { errorName: error?.name || 'Error', message: errorMessageText(error) })
+  sendToDesktop({ type: 'server-error', message: errorMessageText(error) })
+  process.exit(1)
+})
+process.on('unhandledRejection', reason => {
+  processReady = false
+  logEvent('error', 'backend', 'unhandled_rejection', { errorName: reason?.name || 'Error', message: errorMessageText(reason) })
+  sendToDesktop({ type: 'server-error', message: errorMessageText(reason) })
+  process.exit(1)
+})
 
 initStore()
   .then(async () => {

@@ -250,6 +250,16 @@ users with old unbound tokens or a changed API origin must sign in again.
 
 `/health` answers `200 { ok: true }` only when the process is up **and** the store reports ready; `/ready` additionally reports the store mode (`mongo` vs file) and whether hosted mode is on. The Railway healthcheck path is `/livez` (liveness only — see the health contract above).
 
+## Logging contract
+
+Hosted collectors (Railway) derive log level from the stream: stdout reads as `info`, stderr as `error`. The hosted process therefore keeps **stderr for unrecovered failures only**:
+
+- `info`/`warn` — structured JSON on stdout via `logEvent` in [`api/_lib/traceContext.js`](../api/_lib/traceContext.js); the `level` field carries the true severity (desktop runs deliver the same row over IPC diagnostics). Never call the warn-level console method in hosted trees (`backend/`, `api/`, `shared/`) — `verify-backend-packaging.mjs` and `backend/src/packaging.test.js` fail if one appears.
+- `error` — genuine unrecovered failures (`console.error` or `logEvent('error', …)`), e.g. a failed mutation, a webhook handler failure, or the terminal all-providers-failed LLM error. Recoverable events (provider failover that may succeed via the next provider, quota/rate-limit notices) are `warn`, not `error`.
+- Library warnings: in hosted mode [`backend/src/consoleRouting.js`](../backend/src/consoleRouting.js) (imported first by `backend/server.js`) reroutes third-party warn calls to structured stdout, and the image sets `NODE_OPTIONS=--no-warnings` paired with a `warning` listener that re-emits process warnings as structured warn events.
+- Fatal runtime faults: `uncaughtException`/`unhandledRejection` handlers log one structured error line and exit `1` for the supervisor, instead of a raw stderr stack dump.
+- dotenv stays quiet (`quiet: true` + `DOTENV_QUIET=true`); its startup banner is informational and must never reach stderr.
+
 ## Docker image and rollback
 
 [`backend/Dockerfile`](../backend/Dockerfile) is the live Railway builder (`railway.toml`: `builder = "DOCKERFILE"`, `dockerfilePath = "backend/Dockerfile"`), built from a **repository-root context** — never `backend/` alone — because the service imports `../../shared/*` and `../api/_lib/apiRoutes.js`, and `api/_lib/core.js` statically imports `openai` from the root install. [`.github/workflows/backend-docker.yml`](../.github/workflows/backend-docker.yml) builds the image and smoke-boots it (`/livez`, `/health`, `/ready`) whenever `backend/`, `shared/`, `api/` or the packaging files change; no image is pushed anywhere. The full adoption, local-run and rollback procedure (redeploy previous commit, or revert `railway.toml` to the documented Nixpacks fallback) lives in [DEPLOY_ROLLBACK.md](DEPLOY_ROLLBACK.md).

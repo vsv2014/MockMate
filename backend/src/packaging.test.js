@@ -98,4 +98,27 @@ describe('backend container packaging', () => {
     const dockerfile = fs.readFileSync(path.join(ROOT, 'backend/Dockerfile'), 'utf8')
     expect(dockerfile).toMatch(/DOTENV_QUIET=true/)
   })
+
+  it('keeps warnings off stderr in hosted code (Railway logs stderr as error)', () => {
+    const walk = dir => fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true }).flatMap(entry => {
+      const rel = path.join(dir, entry.name)
+      if (entry.isDirectory()) return walk(rel)
+      return /\.(js|cjs|mjs)$/.test(entry.name) && !entry.name.includes('.test.') ? [rel] : []
+    })
+    const files = [...walk('backend/src'), ...walk('api'), ...walk('shared'), 'backend/server.js', 'backend/server-entry.cjs']
+    const offenders = files.filter(f => /console\.warn\s*\(/.test(fs.readFileSync(path.join(ROOT, f), 'utf8')))
+    expect(offenders).toEqual([])
+  })
+
+  it('installs fatal/warning handlers and the hosted warn reroute before route modules', () => {
+    const server = fs.readFileSync(path.join(ROOT, 'backend/server.js'), 'utf8')
+    expect(server).toMatch(/process\.on\('unhandledRejection'/)
+    expect(server).toMatch(/process\.on\('uncaughtException'/)
+    expect(server).toMatch(/process\.on\('warning'/)
+    const routingAt = server.indexOf('./src/consoleRouting.js')
+    expect(routingAt).toBeGreaterThan(-1)
+    expect(routingAt).toBeLessThan(server.search(/from '\.\/src\/routes\//))
+    const dockerfile = fs.readFileSync(path.join(ROOT, 'backend/Dockerfile'), 'utf8')
+    expect(dockerfile).toMatch(/NODE_OPTIONS=--no-warnings/)
+  })
 })

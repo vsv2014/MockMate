@@ -10,6 +10,7 @@ import { effectivePlan, limitFor } from '../plans.js'
 import { signToken, requireAuth } from '../middleware/auth.js'
 import { sendResetEmail, sendVerificationEmail } from '../mailer.js'
 import { claimReferral } from '../commercialService.js'
+import { logEvent } from '../../../api/_lib/traceContext.js'
 
 const router = Router()
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
@@ -80,7 +81,7 @@ router.post('/signup', signupLimiter, async (req, res) => {
     // Referral discovery is best-effort and must never prevent account creation.
     // A subsequent authenticated claim can reconcile a missed discovery event.
     if (referralCode) await claimReferral(user.id, { referralCode }).catch(error => {
-      console.warn('[signup] referral attribution not claimed:', error.code || error.message)
+      logEvent('warn', 'signup', 'referral_attribution_not_claimed', { reason: String(error.code || error.name || 'unknown').slice(0, 100) })
     })
     if (verifyRequired) {
       // Never swallow delivery failures: with REQUIRE_EMAIL_VERIFICATION on, an undelivered
