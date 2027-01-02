@@ -310,9 +310,18 @@ describeMongo('real Mongo managed STT ticket contract', () => {
         userId: other.id, streamId: `other-${crypto.randomUUID()}`, ownerId: 'owner-b', ttlMs: 60_000,
       })
       updateOne.mockClear()
-      await session.withTransaction(async () => {
+      // The desktop CI fixture is standalone, while deployment CI exercises
+      // actual replica-set account deletion. Run inside a transaction when
+      // the supplied integration database can support it.
+      const topology = await mongoose.connection.db.command({ hello: 1 })
+      const deleteWithSession = async () => {
         await expect(store().deleteUser(user.id, { session })).resolves.toBe(true)
-      })
+      }
+      if (topology.setName || topology.msg === 'isdbgrid') {
+        await session.withTransaction(deleteWithSession)
+      } else {
+        await deleteWithSession()
+      }
       expect(updateOne).toHaveBeenCalledWith(
         { _id: 'global' },
         { $pull: { claims: { userId: String(user.id) } } },
