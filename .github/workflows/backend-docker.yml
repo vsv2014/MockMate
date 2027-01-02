@@ -69,3 +69,81 @@ jobs:
           docker rm -f mockmate-backend-smoke >/dev/null 2>&1 || true
           test -n "$healthy"
           echo "backend image booted and reported healthy"
+      - name: Smoke hosted BYOK against disposable MongoDB
+        run: |
+          set -euo pipefail
+          cleanup() {
+            status=$?
+            if [ "$status" -ne 0 ]; then
+              docker logs --tail 80 mockmate-ci-mongo 2>&1 || true
+              docker logs --tail 80 mockmate-hosted-smoke 2>&1 || true
+            fi
+            docker rm -f mockmate-hosted-smoke mockmate-ci-mongo >/dev/null 2>&1 || true
+            docker network rm mockmate-ci-net >/dev/null 2>&1 || true
+            return "$status"
+          }
+          trap cleanup EXIT
+          # Isolate the fixture from host Mongo services/ports. No Mongo port is published.
+          docker network create mockmate-ci-net
+          docker run -d --name mockmate-ci-mongo --network mockmate-ci-net \
+            mongo:8.0 mongod --replSet rs0 --bind_ip_all
+          for i in $(seq 1 30); do
+            if docker exec mockmate-ci-mongo mongosh --quiet --eval 'quit(db.adminCommand({ping:1}).ok ? 0 : 1)' >/dev/null 2>&1; then break; fi
+            test "$(docker inspect -f '{{.State.Running}}' mockmate-ci-mongo)" = true
+            sleep 2
+          done
+          docker exec mockmate-ci-mongo mongosh --quiet --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"mockmate-ci-mongo:27017"}]})' >/dev/null
+          for i in $(seq 1 30); do
+            if docker exec mockmate-ci-mongo mongosh --quiet --eval 'quit(db.hello().isWritablePrimary ? 0 : 1)' >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          docker exec mockmate-ci-mongo mongosh --quiet --eval 'quit(db.hello().isWritablePrimary ? 0 : 1)'
+          docker run -d --name mockmate-hosted-smoke --network mockmate-ci-net \
+            -p 127.0.0.1::4000 \
+            -e HOST=0.0.0.0 -e PORT=4000 -e MOCKMATE_HOSTED=1 \
+            -e MOCKMATE_HOSTED_PROFILE=byok \
+            -e MONGO_URI='mongodb://mockmate-ci-mongo:27017/mockmate_ci?replicaSet=rs0' \
+            -e JWT_SECRET="$(openssl rand -hex 48)" \
+            -e CORS_ORIGIN='https://app.example.test' \
+            mockmate-backend:ci
+          export SMOKE_PORT="$(docker port mockmate-hosted-smoke 4000/tcp | sed -n 's/^127\.0\.0\.1://p')"
+          test -n "$SMOKE_PORT"
+          for i in $(seq 1 40); do
+            if curl -fsS "http://127.0.0.1:$SMOKE_PORT/ready" >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          curl -fsS "http://127.0.0.1:$SMOKE_PORT/ready" >/dev/null
+          curl -fsS "http://127.0.0.1:$SMOKE_PORT/health" >/dev/null
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          const base = 'http://127.0.0.1:' + process.env.SMOKE_PORT
+          const call = (path, method = 'GET', token, body) => fetch(base + path, {
+            method, headers: { 'content-type': 'application/json', ...(token ? { authorization: 'Bearer ' + token } : {}) },
+            ...(body ? { body: JSON.stringify(body) } : {}),
+          })
+          const waitReady = async () => {
+            for (let n = 0; n < 40; n++) {
+              try { if ((await call('/ready')).ok) return } catch {}
+              await new Promise(resolve => setTimeout(resolve, 2000))
+            }
+            throw new Error('Hosted readiness timed out')
+          }
+          await waitReady()
+          const signup = await call('/auth/signup', 'POST', undefined, { email: 'ci@example.test', password: 'ci-fixture-password', name: 'CI fixture' })
+          assert.ok(signup.ok, 'signup must succeed')
+          const { token } = await signup.json()
+          assert.ok(token, 'signup must issue token')
+          assert.equal((await call('/api/interview', 'POST', undefined, {})).status, 401)
+          for (const route of ['/api/interview', '/api/deepgram-token', '/api/embed', '/api/token', '/transcribe']) {
+            const response = await call(route, 'POST', token, {})
+            assert.equal(response.status, 503, route)
+            assert.equal((await response.json()).code, 'managed_ai_disabled', route)
+          }
+          const create = await call('/sessions', 'POST', token, { mode: 'solo', title: 'CI fixture' })
+          assert.equal(create.status, 201)
+          const { session } = await create.json()
+          const read = await call('/sessions/' + session._id, 'GET', token)
+          assert.equal(read.status, 200)
+          assert.equal((await read.json()).session.title, 'CI fixture')
+          console.log('Hosted BYOK auth, session, and managed-off smoke passed')
+          JS

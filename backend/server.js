@@ -17,7 +17,7 @@ import billingRoutes, { stripeWebhook } from './src/routes/billing.js'
 import commercialRoutes from './src/routes/commercial.js'
 import razorpayRoutes, { razorpayWebhook } from './src/routes/razorpay.js'
 import composioRoutes from './src/routes/connectors.composio.js'
-import { assertHostedConfig, envFlag, isPublicBind, parseCorsOrigins } from './src/hostedConfig.js'
+import { assertHostedConfig, envFlag, isPublicBind, parseCorsOrigins, hostedByokApiGate, managedAiDisabled } from './src/hostedConfig.js'
 import { publicCapabilityStatus, reasoningPolicy } from './src/arch.js'
 import { makeManagedSttGateway } from './src/managedSttGateway.js'
 import { createHealthRouter } from './src/health.js'
@@ -65,6 +65,9 @@ let hostedConfig
 try { hostedConfig = assertHostedConfig() }
 catch (error) { console.error(`[backend] FATAL: ${error.message}`); process.exit(1) }
 if (hostedConfig?.hosted) process.env.MOCKMATE_HOSTED = '1'
+const hostedByok = hostedConfig?.hosted && hostedConfig.managed === false
+// Keep the server-side routing policy even in BYOK: never turn a public
+// server into a local-key proxy. The managed API is gated separately.
 process.env.MOCKMATE_MANAGED = '1'
 // Operator guardrail (docs/MANAGED_VS_BYOK.md): managed mode spends THIS
 // deployment's provider keys on end-user traffic. Keys must be paid-tier
@@ -73,7 +76,8 @@ process.env.MOCKMATE_MANAGED = '1'
 // circumvention, and one suspension stops every user). Prompts transit this
 // server; keep request-content logging off (diagnostics are content-free by
 // design) or treat those logs as the sensitive data they are.
-console.warn('[backend] Managed mode: provider keys below are spent on end-user requests. Use paid-tier product keys on your own contracts only — never pooled free/consumer keys. See docs/MANAGED_VS_BYOK.md.')
+if (hostedByok) console.log('[backend] Hosted BYOK profile: managed AI and transcription disabled.')
+else console.warn('[backend] Managed mode: provider keys below are spent on end-user requests. Use paid-tier product keys on your own contracts only — never pooled free/consumer keys. See docs/MANAGED_VS_BYOK.md.')
 
 const app = express()
 
@@ -157,16 +161,21 @@ app.use('/connectors/composio', rateLimit({ windowMs: 60_000, limit: 30, standar
 // the Reactive Resume connector. Paid pilots fail closed (503) until the
 // operator enables them with server-side keys; see docs/PARTNER_ACCEPTANCE.md.
 
+if (hostedByok) {
+  app.use('/api', hostedByokApiGate(requireAuth))
+  app.use('/transcribe', requireAuth, managedAiDisabled)
+}
+
 registerApiRoutes(app, {
   auth: [requireAuth, checkCap, enforceManagedModelPolicy],
   authLight: [requireAuth],
-  ...(hostedConfig?.hosted && process.env.MONGO_URI ? { describeManagedTextRouting } : {}),
+  ...(!hostedByok && hostedConfig?.hosted && process.env.MONGO_URI ? { describeManagedTextRouting } : {}),
   // Managed STT quota enforcement (round-5/6 review): the streaming lease is
   // reserved ATOMICALLY before the Deepgram grant is minted (no concurrent overrun,
   // no unmetered grants), and released again if minting fails. /transcribe keeps
   // the read-only pre-check plus actual-duration accounting.
   sttGuard: [reserveSttLease],
-  issueManagedSttTicket: process.env.MONGO_URI ? req => managedSttGateway.issueTicket(req) : null,
+  issueManagedSttTicket: !hostedByok && process.env.MONGO_URI ? req => managedSttGateway.issueTicket(req) : null,
   onSttConsume: req => settleSttLease(req, 0, 'stt_grant_minted'),
   onSttRelease: req => settleSttLease(req, req._sttLeaseSeconds || 0, 'stt_grant_mint_failed'),
   onLlm: recordLlm,
@@ -286,10 +295,13 @@ initStore()
     if (storeMode() !== 'mongo' && HOST !== '127.0.0.1' && HOST !== 'localhost') throw new Error(`Refusing to bind ${HOST} without Mongo storage (usage caps would be disabled).`)
     server = app.listen(PORT, HOST, () => {
       processReady = true
-      console.log(`[backend] auth${storeMode() === 'mongo' ? '+managed AI' : ''} API on http://${HOST}:${PORT} (store: ${storeMode()})`)
+      console.log(`[backend] auth${storeMode() === 'mongo' ? (hostedByok ? '+BYOK accounts' : '+managed AI') : ''} API on http://${HOST}:${PORT} (store: ${storeMode()})`)
       sendToDesktop({ type: 'ready', port: PORT })
     })
-    server.on('upgrade', (req, socket, head) => managedSttGateway.handleUpgrade(req, socket, head))
+    server.on('upgrade', (req, socket, head) => {
+      if (hostedByok) return socket.destroy()
+      return managedSttGateway.handleUpgrade(req, socket, head)
+    })
     server.on('error', e => {
       processReady = false
       console.error('[backend] listen failed:', e.message)
