@@ -8,7 +8,7 @@ import { publicProxyDisabled } from './_lib/publicProxyGuard.js'
 import { applyArchReasoningPolicy, isProviderFailureError, OPERATION_BY_PATH } from './_lib/routePolicy.js'
 import { errorPayload, setRetryAfterHeader } from './_lib/http.js'
 import { recordArchMetric } from '../backend/src/arch.js'
-import { withRequestTrace } from './_lib/traceContext.js'
+import { withRequestTrace, logEvent } from './_lib/traceContext.js'
 import { hasStagedGradingRequest } from '../shared/rehearsal/request.js'
 
 export function postHandler(fn, key, { cancelOnDisconnect = false, requireManagedStageMetering = false } = {}) {
@@ -40,6 +40,12 @@ export function postHandler(fn, key, { cancelOnDisconnect = false, requireManage
       } catch (e) {
         if (controller?.signal.aborted) return
         if (isProviderFailureError(e)) recordArchMetric('provider_failure_count', 1)
+        // Mirror of logApiFailure in _lib/apiRoutes.js (serverless surface):
+        // 5xx to stderr, 4xx as structured warn — never silent, never both.
+        const failureStatus = Number(e?.status || e?.statusCode) || 500
+        const failureMessage = String(e?.message || e).slice(0, 300)
+        if (failureStatus >= 500) console.error(`[api] ${routePath} → ${failureStatus}: ${failureMessage}`)
+        else logEvent('warn', 'api', 'request_failed', { path: routePath, status: failureStatus, message: failureMessage })
         setRetryAfterHeader(res, e)
         res.status(e.status || 500).json(errorPayload(e))
       } finally {

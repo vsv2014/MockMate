@@ -228,7 +228,7 @@ function selectActiveModel(alias, { vision = false } = {}) {
 function scheduleModelDiscovery() {
   if (process.env.NODE_ENV === 'test') return
   if (Date.now() < nextModelDiscoveryAt) return
-  void listModels().catch(() => {})
+  void listModels().catch(error => providerDiagnostic('model_discovery_warm_failed', { message: String(error?.message || error).slice(0, 200) }, 'warn'))
 }
 
 function newestDiscovered(provider, orderedIds) {
@@ -591,7 +591,9 @@ export async function listModels() {
       if (credential !== catalogCredential(provider) || (knownModelCatalog(provider)?.generation || 0) > generation) return
       successful.add(provider)
       modelCatalogs.set(provider, { credential, generation, models: staged.get(provider) || new Map() })
-    } catch {}
+    } catch (error) {
+      providerDiagnostic('model_discovery_failed', { provider, message: String(error?.message || error).slice(0, 200) }, 'warn')
+    }
   }
 
   await Promise.all([
@@ -1342,7 +1344,6 @@ export async function completeJSON({ messages, maxTokens = 1600, provider, prima
           // A 400 on optional JSON-mode/thinking can indicate incompatible provider features.
           // Drop the extras and retry once before treating it as a real failure.
           if (e?.status === 400 && useExtras && (jsonMode || claudeThinking)) {
-            console.warn(`[llm] ${provId} rejected optional JSON-mode/reasoning/thinking params (400) → retrying without them`)
             if (claudeThinking) providerDiagnostic('thinking_setting_rejected', { attemptId, operation: 'json', provider: provId, model, ...thinkingRejectionDetails(e) }, 'warn')
             useExtras = false
             attempt--   // param-probe shouldn't consume a real transient/rate retry
@@ -1381,19 +1382,17 @@ export async function completeJSON({ messages, maxTokens = 1600, provider, prima
       providerDiagnostic('attempt_failed', { attemptId, operation: 'json', provider: provId, model, status: e?.status || 0, durationMs: Date.now() - providerStartedAt, class: isQuotaExhausted(e) ? 'quota' : isRateLimit(e) ? 'rate_limit' : isTransient(e) ? 'transient' : 'hard_failure' }, 'warn')
       // Check quota BEFORE rate-limit: "insufficient_quota" also matches the rate-limit regex,
       // but out-of-credits is a different, more actionable problem.
-      if (isQuotaExhausted(e)) { sawQuota = true; noteTextProviderFailure(provId, e, model); console.warn(`[MockMate] ${provId} out of quota → trying next provider`); continue }
+      if (isQuotaExhausted(e)) { sawQuota = true; noteTextProviderFailure(provId, e, model); continue }
       if (isRateLimit(e)) {
         sawRate = true
         const providerWaitMs = Math.max(RATE_LIMIT_BAN_MS, getRetryAfterMs(e))
         retryAfterMs = retryAfterMs > 0 ? Math.min(retryAfterMs, providerWaitMs) : providerWaitMs
         noteTextProviderFailure(provId, e, model)
-        console.warn(`[MockMate] ${provId} rate-limited → trying next provider`)
         continue
       }
       if (isTransient(e)) {
         sawTransient = true
         noteTextProviderFailure(provId, e, model)
-        console.warn(`[MockMate] ${provId} transient error (${e?.status || ''}) → trying next provider`)
         continue
       }
       // Genuine error (bad model id, invalid key, bad request) on THIS provider. Fail over to the
@@ -1401,7 +1400,9 @@ export async function completeJSON({ messages, maxTokens = 1600, provider, prima
       // provider briefly — otherwise a permanently-broken key (e.g. a Gemini model your key can't
       // use) gets retried on every single request, spamming logs and adding latency to each turn.
       if (isProviderHardFail(e)) noteTextProviderFailure(provId, e, model)
-      console.error(`[llm] ${provId} (${model}) failed (${e?.status || ''}): ${e?.message || e} → trying next provider`)
+      // Failover may still recover via the next provider: warn-level structured
+      // detail here, stderr reserved for the terminal all-providers-failed line.
+      providerDiagnostic('attempt_hard_failed', { attemptId, operation: 'json', provider: provId, model, status: e?.status || 0, message: String(e?.message || e).slice(0, 300) }, 'warn')
       continue
     }
   }
@@ -1850,23 +1851,21 @@ export async function streamText({ messages, maxTokens = 700, provider, primaryO
       }
       // Before any token: same failover classes as completeJSON (rate / transient / hard fail / quota).
       if (!shouldFailoverTextError(e, { emitted: false })) throw e
-      if (isQuotaExhausted(e)) { sawQuota = true; noteTextProviderFailure(provId, e, model); console.warn(`[MockMate] ${provId} out of quota → trying next provider`); continue }
+      if (isQuotaExhausted(e)) { sawQuota = true; noteTextProviderFailure(provId, e, model); continue }
       if (isRateLimit(e)) {
         sawRate = true
         const providerWaitMs = Math.max(RATE_LIMIT_BAN_MS, getRetryAfterMs(e))
         retryAfterMs = retryAfterMs > 0 ? Math.min(retryAfterMs, providerWaitMs) : providerWaitMs
         noteTextProviderFailure(provId, e, model)
-        console.warn(`[MockMate] ${provId} rate-limited → trying next provider`)
         continue
       }
       if (isTransient(e)) {
         sawTransient = true
         noteTextProviderFailure(provId, e, model)
-        console.warn(`[MockMate] ${provId} transient error (${e?.status || ''}) → trying next provider`)
         continue
       }
       if (isProviderHardFail(e)) noteTextProviderFailure(provId, e, model)
-      console.error(`[llm] ${provId} (${model}) stream failed (${e?.status || ''}): ${e?.message || e} → trying next provider`)
+      providerDiagnostic('attempt_hard_failed', { attemptId, operation: 'stream', provider: provId, model, status: e?.status || 0, emitted, message: String(e?.message || e).slice(0, 300) }, 'warn')
     } finally {
       deadline.cleanup()
     }

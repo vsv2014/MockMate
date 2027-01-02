@@ -1,4 +1,5 @@
 import { Router } from 'express'
+import { logEvent } from '../../../api/_lib/traceContext.js'
 import { rateLimit } from 'express-rate-limit'
 import { requireAuth } from '../middleware/auth.js'
 import { store } from '../store.js'
@@ -21,7 +22,12 @@ const accountLimiter = rateLimit({
 })
 
 function failure(res, error, fallback = 'Could not complete that request.') {
-  const status = Number(error?.status) || (error?.code === 'REFERRAL_NOT_FOUND' ? 404 : 400)
+  // Unexpected errors (no status/code) are 500s, not 400s: domain validation
+  // always carries httpError's status, so a statusless throw is a server
+  // failure and must be logged + hidden behind the generic fallback.
+  const status = Number(error?.status) || (error?.code === 'REFERRAL_NOT_FOUND' ? 404 : 500)
+  const message = String(error?.message || fallback).slice(0, 300)
+  logEvent(status >= 500 ? 'error' : 'warn', 'commercial', 'request_failed', { status, code: error?.code || null, message })
   return res.status(status).json({ error: status >= 500 ? fallback : error.message, code: error?.code })
 }
 

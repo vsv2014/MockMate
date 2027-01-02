@@ -307,7 +307,7 @@ router.post('/', requireAuth, upload.single('audio'), async (req, res) => {
         // A provider result may already have consumed paid audio. Never turn a
         // later metering/top-up error into a full refund of that work.
         for (const target of [lease, ...(lease.topUps || [])]) {
-          await settleLease(target, 0, 'upload_provider_completed').catch(() => {})
+          await settleLease(target, 0, 'upload_provider_completed').catch(error => console.error('[transcribe] provider-completed settlement failed:', error?.message))
         }
       } else {
         await releaseLease(req, lease).catch(() => {})

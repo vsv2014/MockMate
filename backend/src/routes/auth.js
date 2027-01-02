@@ -10,6 +10,7 @@ import { effectivePlan, limitFor } from '../plans.js'
 import { signToken, requireAuth } from '../middleware/auth.js'
 import { sendResetEmail, sendVerificationEmail } from '../mailer.js'
 import { claimReferral } from '../commercialService.js'
+import { logEvent } from '../../../api/_lib/traceContext.js'
 import { cancelResponse, readBoundedJSON } from '../../../shared/transport/httpCore.js'
 
 const router = Router()
@@ -80,7 +81,7 @@ router.post('/signup', signupLimiter, async (req, res) => {
     // Referral discovery is best-effort and must never prevent account creation.
     // A subsequent authenticated claim can reconcile a missed discovery event.
     if (referralCode) await claimReferral(user.id, { referralCode }).catch(error => {
-      console.warn('[signup] referral attribution not claimed:', error.code || error.message)
+      logEvent('warn', 'signup', 'referral_attribution_not_claimed', { reason: String(error.code || error.name || 'unknown').slice(0, 100) })
     })
     if (verifyRequired) {
       // Never swallow delivery failures: with REQUIRE_EMAIL_VERIFICATION on, an undelivered
@@ -159,7 +160,12 @@ router.post('/resend-verification', recoveryLimiter, async (req, res) => {
       }
     }
     res.json({ ok: true })
-  } catch { res.json({ ok: true }) }
+  } catch (error) {
+    // The uniform ok:true response is enumeration-proofing and must not
+    // change — but the failure (e.g. datastore down) must never be silent.
+    logEvent('error', 'auth', 'resend_verification_failed', { message: String(error?.message || error).slice(0, 300) })
+    res.json({ ok: true })
+  }
 })
 
 router.get('/me', requireAuth, async (req, res) => {
@@ -228,7 +234,10 @@ router.post('/forgot-password', recoveryLimiter, async (req, res) => {
       }
     }
     res.json({ ok: true })
-  } catch { res.json({ ok: true }) }
+  } catch (error) {
+    logEvent('error', 'auth', 'forgot_password_failed', { message: String(error?.message || error).slice(0, 300) })
+    res.json({ ok: true })
+  }
 })
 
 router.post('/reset-password', recoveryLimiter, async (req, res) => {

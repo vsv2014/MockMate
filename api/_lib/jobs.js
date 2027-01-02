@@ -1,5 +1,6 @@
 import { completeJSON, availableProviders } from './core.js'
 import { fetchWithTimeout as fetchT } from './http.js'
+import { logEvent } from './traceContext.js'
 import { cancelResponse, readBoundedJSON } from '../../shared/transport/httpCore.js'
 import { fetchCompanyBoard } from '../../shared/companyBoards.js'
 import { fetchYcJobs } from '../../shared/ycJobs.js'
@@ -309,17 +310,18 @@ export async function findJobs({ resume = '', targetRole = '', query = '', locat
   let remoteErr = null
   let [company, local, remote, yc] = await Promise.all([
     companyUrl
-      ? fetchCompanyBoard(companyUrl, (u, o) => fetchT(u, o)).catch(() => [])       // non-fatal
+      ? fetchCompanyBoard(companyUrl, (u, o) => fetchT(u, o)).catch(error => { logEvent('warn', 'jobs', 'source_fetch_failed', { source: 'company-board', message: String(error?.message || error).slice(0, 200) }); return [] })       // non-fatal
       : Promise.resolve([]),
     (localEnabled && country)
-      ? fetchAdzuna({ what: queryText, where: cityFor(loc) || undefined, country }, 50).catch(() => [])   // non-fatal
+      ? fetchAdzuna({ what: queryText, where: cityFor(loc) || undefined, country }, 50).catch(error => { logEvent('warn', 'jobs', 'source_fetch_failed', { source: 'adzuna', message: String(error?.message || error).slice(0, 200) }); return [] })   // non-fatal
       : Promise.resolve([]),
     fetchJobs({ category, query: queryText }, 100)
       .then(js => js.map(j => ({ ...j, source: 'remote' })))
       .catch(e => { remoteErr = e; return [] }),
-    fetchYcJobs((u, o) => fetchT(u, o)).catch(() => [])                                  // non-fatal
+    fetchYcJobs((u, o) => fetchT(u, o)).catch(error => { logEvent('warn', 'jobs', 'source_fetch_failed', { source: 'yc', message: String(error?.message || error).slice(0, 200) }); return [] })                                  // non-fatal
   ])
   if (!remote.length && !local.length && !company.length && !yc.length && remoteErr) throw remoteErr   // only hard-fail if we have nothing at all
+  else if (remoteErr) logEvent('warn', 'jobs', 'source_fetch_failed', { source: 'remote', message: String(remoteErr?.message || remoteErr).slice(0, 200) })
 
   let tokens = null, note = ''
   if (loc) {
@@ -354,7 +356,7 @@ export async function findJobs({ resume = '', targetRole = '', query = '', locat
     try {
       const ranked = await rankWithLLM(pool, resume, targetRole, location, providers[0].id, max, effYears)
       if (ranked.length) return { search, jobs: ranked, ranker: 'ai', note: (note || '') + companyNote, localEnabled, companyCount }
-    } catch { /* fall through to heuristic so the feature never hard-fails */ }
+    } catch (error) { logEvent('warn', 'jobs', 'ranker_failed', { message: String(error?.message || error).slice(0, 200) }) /* fall through to heuristic so the feature never hard-fails */ }
   }
   return { search, jobs: rankHeuristic(pool, resume, targetRole, max, tokens, candBand), ranker: 'keyword', note: (note || '') + companyNote, localEnabled, companyCount }
 }

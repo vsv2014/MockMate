@@ -11,6 +11,8 @@ import { getScenario } from '../../shared/rehearsal/scenarios.js'
 
 const MINIMUM_COMPLETIONS = 5
 const MAX_TENANTS = 20
+import { logEvent } from '../../api/_lib/traceContext.js'
+
 const MAX_COHORTS = 100
 const MAX_ENROLLMENTS = 1000
 const MAX_AUDIT_EVENTS = 5000
@@ -47,6 +49,7 @@ export function createLocalInstitutionalPilot({ tenants, readOwnedPractice, init
     for (const saved of initialState) {
       const org = organizations.get(saved?.tenantId)
       if (!org || !Array.isArray(saved.cohorts) || saved.cohorts.length > MAX_COHORTS) continue
+      let skippedCohorts = 0
       for (const row of saved.cohorts) {
         try {
           const assignment = {
@@ -68,8 +71,9 @@ export function createLocalInstitutionalPilot({ tenants, readOwnedPractice, init
             }
           }
           org.cohorts.set(assignment.id, assignment)
-        } catch { /* skip malformed persisted cohort rows */ }
+        } catch { skippedCohorts += 1 /* skip malformed persisted cohort rows */ }
       }
+      if (skippedCohorts) logEvent('warn', 'institutional', 'malformed_cohort_rows_skipped', { skippedRows: skippedCohorts })
       if (Array.isArray(saved.events)) {
         org.events = saved.events.filter(row => row && typeof row.action === 'string'
           && typeof row.cohortId === 'string').slice(-MAX_AUDIT_EVENTS)

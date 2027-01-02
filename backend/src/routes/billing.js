@@ -8,6 +8,7 @@ import { checkoutSuccessUrl, stripeSubscriptionCheckoutReady } from '../billingC
 import {
   activateCreditPurchase, checkoutAttribution, recordRefund, recordSettlement,
 } from '../commercialService.js'
+import { logEvent } from '../../../api/_lib/traceContext.js'
 
 const router = Router()
 let _stripe = null
@@ -190,7 +191,7 @@ router.post('/portal', requireAuth, async (req, res) => {
   try {
     const user = await store().findUserById(req.userId)
     if (!user?.stripeCustomerId) return res.status(400).json({ error: 'No subscription yet.' })
-    await reconcileCustomerPlan(s, user.stripeCustomerId).catch(() => null)
+    await reconcileCustomerPlan(s, user.stripeCustomerId).catch(error => { logEvent('warn', 'billing', 'portal_reconcile_failed', { message: String(error?.message || error).slice(0, 200) }); return null })
     const session = await s.billingPortal.sessions.create({
       customer: user.stripeCustomerId,
       return_url: cancelUrl(),
@@ -227,8 +228,9 @@ async function stripePaymentDetails(s, session) {
     const charge = typeof intent.latest_charge === 'object' ? intent.latest_charge : null
     const fee = charge?.balance_transaction?.fee
     return { paymentIntentId, feesMinor: Number.isSafeInteger(fee) ? fee : null }
-  } catch {
+  } catch (error) {
     // A missing processor fee must never become a zero-fee commission assumption.
+    logEvent('warn', 'billing', 'payment_details_unavailable', { message: String(error?.message || error).slice(0, 200) })
     return { paymentIntentId, feesMinor: null }
   }
 }
@@ -241,7 +243,7 @@ async function userForSession(session) {
 async function handleCheckoutCompleted(s, session) {
   const user = await userForSession(session)
   if (!user) {
-    console.warn('[billing] checkout completed with no resolvable user:', session.client_reference_id || session.metadata?.mockmateUserId || 'unknown')
+    logEvent('warn', 'billing', 'checkout_completed_unresolvable_user', {})
     return
   }
   const customerId = stripeId(session.customer)
@@ -308,7 +310,7 @@ async function handleRefund(s, refund) {
   const paymentIntentId = stripeId(current.payment_intent)
   let user = null
   const customerId = stripeId(current.customer)
-  if (customerId) user = await store().findUserByStripeCustomerId(customerId).catch(() => null)
+  if (customerId) user = await store().findUserByStripeCustomerId(customerId).catch(error => { logEvent('warn', 'billing', 'refund_user_lookup_failed', { message: String(error?.message || error).slice(0, 200) }); return null })
   await recordRefund({
     provider: 'stripe', eventId: current.id, refundMinor: current.amount,
     paymentIntentId, userId: user?.id,
@@ -340,7 +342,7 @@ export async function stripeWebhook(req, res) {
   try {
     event = s.webhooks.constructEvent(req.body, req.headers['stripe-signature'], process.env.STRIPE_WEBHOOK_SECRET)
   } catch (e) {
-    console.error('[billing] webhook signature:', e.message)
+    logEvent('warn', 'billing', 'webhook_signature_invalid', { message: String(e?.message || e).slice(0, 200) })
     return res.status(400).send('Webhook signature invalid')
   }
 
