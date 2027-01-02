@@ -6,6 +6,7 @@ import { workspaceTheme as T } from './auth/tokens'
 import { isManaged } from './lib/aiMode'
 import { scoreColor } from './lib/ui'
 import { configuredProviderNames } from './lib/modelPicker'
+import { planLabelFor } from '../shared/commercial/catalog.js'
 
 // ── Phase-1 windowed app shell (sidebar + top bar) and the Dashboard/Home screen.
 // Matches the product mockup: a real desktop app for everything you do BEFORE/AFTER
@@ -241,7 +242,7 @@ export function AppShell({ active, onNav, auth, meetingActive, stealth, onStealt
                 {!sidebarIcons && (
                   <span style={{ flex: 1, minWidth: 0 }}>
                     <span style={{ display: 'block', fontSize: workspaceTextSize(12), fontWeight: 500, color: T.text1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{auth?.user?.name || auth?.user?.email || 'Account'}</span>
-                    <span style={{ display: 'block', fontSize: workspaceTextSize(10), color: T.text3 }}>{auth?.guest ? 'Guest' : auth?.plan === 'max' ? 'Max plan' : auth?.plan === 'pro' ? 'Pro plan' : 'Free plan'}</span>
+                    <span style={{ display: 'block', fontSize: workspaceTextSize(10), color: T.text3 }}>{auth?.guest ? 'Guest' : `${planLabelFor(auth?.plan)} plan`}</span>
                   </span>
                 )}
               </button>

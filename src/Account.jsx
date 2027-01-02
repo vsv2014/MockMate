@@ -2,7 +2,7 @@ import { workspaceTextSize } from './lib/typography.js'
 import React, { useState, useEffect } from 'react'
 import { startCheckout, openBillingPortal, deleteAccount, getReferralDashboard } from './auth/api'
 import { buildAccountExport } from './lib/accountExport.js'
-import { PLANS, normalizePlanId } from '../shared/commercial/catalog.js'
+import { PLANS, isPaidPlan, normalizePlanId, planLabelFor } from '../shared/commercial/catalog.js'
 import { downloadTextFile } from './lib/clipboard.js'
 import { T } from './auth/tokens'
 import InstitutionalPilotPanel from './InstitutionalPilotPanel'
@@ -24,9 +24,14 @@ function openPricing() {
 export default function Account({ auth, onManageKeys }) {
   const user = auth?.user || {}
   const isGuest = !!auth?.guest
-  const plan = auth?.plan === 'max' ? 'max' : auth?.plan === 'pro' ? 'pro' : 'free'
-  const planLabel = isGuest ? 'Guest' : (plan === 'max' ? 'Max' : plan === 'pro' ? 'Pro' : 'Free')
-  const limits = auth?.limits || FALLBACK[normalizePlanId(auth?.plan)] || FALLBACK.free
+  // The server resolves plans through effectivePlan (free | byok | student |
+  // pro, with stored `max`/`basic` aliases normalized). A two-branch ternary
+  // here labelled every paying Student and BYOK subscriber "Free plan" and
+  // offered them an upgrade to a plan they had already bought, so the label and
+  // the paid/unpaid split both come from the catalog.
+  const planId = normalizePlanId(auth?.plan) || 'free'
+  const planLabel = isGuest ? 'Guest' : planLabelFor(auth?.plan)
+  const limits = auth?.limits || FALLBACK[planId] || FALLBACK.free
   const usage = auth?.usage || { llmCalls: 0, sttSeconds: 0 }
   const credits = auth?.credits
   const sttMinutes = Math.round((usage.sttSeconds || 0) / 60)
@@ -34,7 +39,7 @@ export default function Account({ auth, onManageKeys }) {
 
   const name = (user.name || '').trim()
   const initials = (name || user.email || (isGuest ? 'G' : '?')).split(/[\s@.]+/).filter(Boolean).slice(0, 2).map(s => s[0]?.toUpperCase()).join('') || '?'
-  const isPro = !isGuest && (plan === 'pro' || plan === 'max')
+  const isPaid = !isGuest && isPaidPlan(auth?.plan)
 
   const [signingOut, setSigningOut] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -115,7 +120,7 @@ export default function Account({ auth, onManageKeys }) {
             <div style={{ fontSize: workspaceTextSize(14), fontWeight: 700, color: T.text1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{isGuest ? 'Guest session' : (name || 'Your account')}</div>
             <div style={{ fontSize: workspaceTextSize(11), color: T.text3, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{isGuest ? 'Local only · BYOK on this device' : (user.email || '')}</div>
           </div>
-          {isGuest ? <GuestBadge /> : <PlanBadge pro={isPro} />}
+          {isGuest ? <GuestBadge /> : <PlanBadge label={planLabel} paid={isPaid} />}
         </div>
       </div>
 
@@ -133,7 +138,15 @@ export default function Account({ auth, onManageKeys }) {
         <UsageBar label="AI responses" used={usage.llmCalls || 0} limit={limits.llmCalls} unit="calls" />
         <div style={{ height: 10 }} />
         <UsageBar label="Live transcription" used={sttMinutes} limit={sttLimitMinutes} unit="min" />
-        {!isPro ? (
+        {isPaid && (
+          <>
+            <div style={{ marginTop: 14, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 7, padding: '9px', background: 'rgba(251,191,36,0.1)', border: '1px solid rgba(251,191,36,0.3)', borderRadius: 8, fontSize: workspaceTextSize(12), color: '#fbbf24', fontWeight: 600 }}>✦ {planLabel} is active</div>
+            {auth?.billing?.stripePortal ? <button onClick={manageSubscription} disabled={billingBusy} style={{ width: '100%', marginTop: 10, padding: '9px', background: 'rgba(255,255,255,0.04)', border: `1px solid ${T.borderStrong}`, color: T.text1, borderRadius: 8, fontSize: workspaceTextSize(12), fontWeight: 600, cursor: billingBusy ? 'default' : 'pointer', opacity: billingBusy ? 0.6 : 1 }}>{billingBusy ? 'Opening…' : 'Manage subscription'}</button> : <div style={{ fontSize: workspaceTextSize(10), color: T.text3, textAlign: 'center', marginTop: 8 }}>Subscription management is not configured on this deployment.</div>}
+          </>
+        )}
+        {/* Student and BYOK are paid tiers but not the top one, so they keep an
+            honest upgrade path instead of the offer disappearing. */}
+        {planId !== 'pro' && (
           auth?.billing?.stripeCheckout ? (
             <>
               <button onClick={upgrade} disabled={billingBusy} style={{ ...upgradeBtn, opacity: billingBusy ? 0.6 : 1, cursor: billingBusy ? 'default' : 'pointer' }}>{billingBusy ? 'Opening checkout…' : '⚡ Upgrade to Pro'}</button>
@@ -141,16 +154,12 @@ export default function Account({ auth, onManageKeys }) {
             </>
           ) : (
             <>
-              <button onClick={openPricing} style={{ ...upgradeBtn, cursor: 'pointer' }}>Pricing & checkout status</button>
-              <div style={{ fontSize: workspaceTextSize(10), color: T.text3, textAlign: 'center', marginTop: 6 }}>Paid checkout is not enabled on this deployment. Free practice remains available.</div>
+              <button onClick={openPricing} style={{ ...upgradeBtn, cursor: 'pointer' }}>{isPaid ? 'Pricing & plan changes' : 'Pricing & checkout status'}</button>
+              <div style={{ fontSize: workspaceTextSize(10), color: T.text3, textAlign: 'center', marginTop: 6 }}>{isPaid ? 'Plan changes are not enabled on this deployment; your current plan stays active.' : 'Paid checkout is not enabled on this deployment. Free practice remains available.'}</div>
             </>
           )
-        ) : (
-          <>
-            <div style={{ marginTop: 14, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 7, padding: '9px', background: 'rgba(251,191,36,0.1)', border: '1px solid rgba(251,191,36,0.3)', borderRadius: 8, fontSize: workspaceTextSize(12), color: '#fbbf24', fontWeight: 600 }}>✦ Pro is active</div>
-            {auth?.billing?.stripePortal ? <button onClick={manageSubscription} disabled={billingBusy} style={{ width: '100%', marginTop: 10, padding: '9px', background: 'rgba(255,255,255,0.04)', border: `1px solid ${T.borderStrong}`, color: T.text1, borderRadius: 8, fontSize: workspaceTextSize(12), fontWeight: 600, cursor: billingBusy ? 'default' : 'pointer', opacity: billingBusy ? 0.6 : 1 }}>{billingBusy ? 'Opening…' : 'Manage subscription'}</button> : <div style={{ fontSize: workspaceTextSize(10), color: T.text3, textAlign: 'center', marginTop: 8 }}>Subscription management is not configured on this deployment.</div>}
-          </>
         )}
+
         {billingMsg && <div role="alert" aria-live="assertive" style={{ fontSize: workspaceTextSize(11), color: '#fbbf24', textAlign: 'center', marginTop: 8 }}>{billingMsg}</div>}
         <div style={{ marginTop: 16, paddingTop: 12, borderTop: `1px solid ${T.borderStrong}` }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center' }}>
@@ -211,7 +220,9 @@ function UsageBar({ label, used, limit, unit }) {
   )
 }
 
-function PlanBadge({ pro }) { return <span style={{ fontSize: workspaceTextSize(9), fontWeight: 700, letterSpacing: '0.06em', padding: '2px 8px', borderRadius: 5, color: pro ? '#fbbf24' : T.text2, background: pro ? 'rgba(251,191,36,0.15)' : 'rgba(255,255,255,0.06)', border: `1px solid ${pro ? 'rgba(251,191,36,0.3)' : 'rgba(255,255,255,0.1)'}` }}>{pro ? 'PRO' : 'FREE'}</span> }
+// The badge names the plan the customer actually holds. It used to print a
+// binary PRO/FREE, which mislabelled Student and BYOK subscribers.
+function PlanBadge({ label, paid }) { return <span style={{ fontSize: workspaceTextSize(9), fontWeight: 700, letterSpacing: '0.06em', padding: '2px 8px', borderRadius: 5, color: paid ? '#fbbf24' : T.text2, background: paid ? 'rgba(251,191,36,0.15)' : 'rgba(255,255,255,0.06)', border: `1px solid ${paid ? 'rgba(251,191,36,0.3)' : 'rgba(255,255,255,0.1)'}` }}>{String(label || 'Free').toUpperCase()}</span> }
 function GuestBadge() { return <span style={{ fontSize: workspaceTextSize(9), fontWeight: 700, letterSpacing: '0.06em', padding: '2px 8px', borderRadius: 5, color: '#5eead4', background: 'rgba(20,184,166,0.12)', border: '1px solid rgba(20,184,166,0.3)' }}>GUEST</span> }
 
 const card = { background: 'rgba(255,255,255,0.04)', border: `1px solid ${T.borderStrong}`, borderRadius: 10, padding: '14px', fontFamily: T.font }

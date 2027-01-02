@@ -43,6 +43,41 @@ issues, changing third-party systems or credentials, merging, tagging, publishin
 installers, deploying, and marking release gates complete all require explicit user
 authorization for that action or workflow.
 
+## Code Review Rules
+
+These rules apply to GitHub automated reviewers as well as the internal review
+role. Review the actual PR diff and relevant callers, tests and contracts at its
+current head. Report actionable regressions introduced by the change, with an
+exact file/line, trigger, impact and a minimal corrective direction. Prioritize
+P0/P1 correctness, security, privacy, data loss and release blockers; avoid
+style-only comments, speculative issues, unrelated legacy findings and duplicate
+threads. A clean review is valid; missing review evidence is not a clean review.
+
+- **Auth, storage and payments (`backend/`, `api/`, `shared/`):** verify server-side
+  ownership, authorization, validation, revocation, usage/billing idempotency,
+  concurrency, bounded quotas, deletion/export parity and secret/data redaction.
+  Never trust a client-supplied identity, plan, revision or provider choice.
+- **Electron and desktop (`electron/`, `src/`):** check IPC boundaries, renderer
+  isolation, account-scoped persistence, cancellation and exactly-once cleanup,
+  recording consent/media isolation, updater trust and packaged behavior.
+- **Mobile and shared contracts (`mobile/`, `shared/`):** inspect offline replay,
+  revision conflicts, SecureStore/account isolation, wire/storage compatibility,
+  recovery and intentional differences across Android, iOS, desktop and hosted
+  adapters. Require regression evidence for changed invariants.
+- **CI and releases (`.github/`, `scripts/`, packaging and public metadata):**
+  verify exact-head identity, least-privilege permissions, untrusted PR boundaries,
+  gated signing/publishing, digest/provenance, rollback and distinctions between
+  source, CI candidates, published previews and signed releases. Do not infer
+  physical or deployed acceptance from CI or mocks.
+- Review changes to security controls and tests themselves. A deleted assertion,
+  broad exception, fail-open fallback, swallowed real error or skipped critical
+  regression is not an acceptable way to make CI green.
+
+Reviews are advisory evidence, not authorization to merge, deploy, change
+credentials, automatically apply suggestions or mark release gates complete.
+Request a fresh review of meaningful changes and resolve or explicitly triage
+findings before owner merge. See [review setup and acceptance](ONBOARDING.md#pull-request-reviews).
+
 ## Optional gstack integration (development only)
 
 - Keep the existing project roles, architecture rules, CI checks, and release
@@ -138,6 +173,7 @@ here through named checks, not aspirations.
 | Cancellation/deadlines | `AbortController` ownership in gateway, recording controller, API routes | Every long operation has one owner that can abort it; purge/close abort in-flight work |
 | Model lifecycle + provider transports | `shared/modelRegistry.js`, `scripts/audit-model-lifecycle.mjs`, `api/_lib/anthropicAdapter.js` | `suggestedAlternative` is advisory only; automatic routing stays same-provider/same-endpoint/same-modality |
 | Shared contracts | `shared/` + `scripts/verify-architecture-boundaries.mjs` | Single runtime-neutral owner; adapters adapt, never redeclare |
+| Commercial price & plan copy | `shared/commercial/catalog.js` + `scripts/generate-pricing-pages.mjs` | Published price cards, price meta, the commercial pricing table and the entitlement matrix/summary are rendered from the catalog (`npm run pricing:check`); `planLabelFor`/`isPaidPlan` are the only plan display mapping in any runtime |
 | Duo/Room practice | `src/Duo.jsx`, `src/Room.jsx` | Practice meeting experience; same sandbox/privacy rules as Live |
 
 ### Architectural invariants (each maps to a deterministic check)
