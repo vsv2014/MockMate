@@ -1,14 +1,19 @@
 import { workspaceTextSize } from './lib/typography.js'
 import React, { useState, useEffect } from 'react'
 import { startCheckout, openBillingPortal, deleteAccount, getReferralDashboard } from './auth/api'
+import { buildAccountExport } from './lib/accountExport.js'
+import { PLANS, normalizePlanId } from '../shared/commercial/catalog.js'
+import { downloadTextFile } from './lib/clipboard.js'
 import { T } from './auth/tokens'
 import InstitutionalPilotPanel from './InstitutionalPilotPanel'
 
-const FALLBACK = {
-  free: { llmCalls: 40, sttSeconds: 30 * 60 },
-  pro: { llmCalls: 100000, sttSeconds: 30000 * 60 },
-  max: { llmCalls: 100000, sttSeconds: 30000 * 60 },
-}
+// Usage bars need a ceiling even before the session response lands. Take it from
+// the same catalog the server meters against — the previous hand-typed copy
+// showed 100,000 calls / 30,000 minutes for Pro, which is 50x the enforced
+// allowance and no longer exists anywhere in the product.
+const FALLBACK = Object.freeze(Object.fromEntries(Object.entries(PLANS).map(([id, plan]) => [
+  id, Object.freeze({ llmCalls: plan.allowances.llmCalls, sttSeconds: plan.allowances.sttSeconds }),
+])))
 const PRICING_URL = 'https://mock-mate-theta-nine.vercel.app/pricing.html'
 function openPricing() {
   if (typeof window === 'undefined') return
@@ -21,7 +26,7 @@ export default function Account({ auth, onManageKeys }) {
   const isGuest = !!auth?.guest
   const plan = auth?.plan === 'max' ? 'max' : auth?.plan === 'pro' ? 'pro' : 'free'
   const planLabel = isGuest ? 'Guest' : (plan === 'max' ? 'Max' : plan === 'pro' ? 'Pro' : 'Free')
-  const limits = auth?.limits || FALLBACK[plan]
+  const limits = auth?.limits || FALLBACK[normalizePlanId(auth?.plan)] || FALLBACK.free
   const usage = auth?.usage || { llmCalls: 0, sttSeconds: 0 }
   const credits = auth?.credits
   const sttMinutes = Math.round((usage.sttSeconds || 0) / 60)
@@ -33,6 +38,7 @@ export default function Account({ auth, onManageKeys }) {
 
   const [signingOut, setSigningOut] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [exporting, setExporting] = useState(false)
   const [accountMsg, setAccountMsg] = useState('')
   const [billingBusy, setBillingBusy] = useState(false)
   const [billingMsg, setBillingMsg] = useState('')
@@ -65,6 +71,20 @@ export default function Account({ auth, onManageKeys }) {
       setAccountMsg(e?.message || 'Could not delete the account.')
       setDeleting(false)
     }
+  }
+
+  // Privacy access request: hosted sections from the server plus this device's
+  // own stores. Provider keys and recording media are excluded by design.
+  async function exportData() {
+    if (isGuest || exporting) return
+    setExporting(true); setAccountMsg('')
+    try {
+      const payload = await buildAccountExport()
+      const stamp = new Date().toISOString().slice(0, 10)
+      downloadTextFile(`mockmate-account-export-${stamp}.json`, JSON.stringify(payload, null, 2), 'application/json')
+    } catch (error) {
+      setAccountMsg(error?.message || 'Could not prepare your export. Please try again.')
+    } finally { setExporting(false) }
   }
 
   async function upgrade() {
@@ -156,6 +176,11 @@ export default function Account({ auth, onManageKeys }) {
       <button onClick={signOut} disabled={signingOut || deleting} style={{ width: '100%', padding: '10px', background: '#3a1518', border: '1px solid #5a2228', color: '#ff8b8b', borderRadius: 8, fontSize: workspaceTextSize(12), fontWeight: 600, cursor: signingOut ? 'default' : 'pointer', opacity: signingOut ? 0.6 : 1 }}>
         {signingOut ? (isGuest ? 'Leaving…' : 'Signing out…') : (isGuest ? 'Leave guest session' : 'Sign out')}
       </button>
+      {!isGuest && (
+        <button onClick={exportData} disabled={exporting || deleting || signingOut} style={{ width: '100%', padding: '9px', background: 'transparent', border: `1px solid ${T.border}`, color: T.text2, borderRadius: 8, fontSize: workspaceTextSize(11), cursor: exporting ? 'default' : 'pointer', opacity: exporting ? 0.6 : 1 }}>
+          {exporting ? 'Preparing your export…' : 'Export my data (JSON)'}
+        </button>
+      )}
       {!isGuest && (
         <button onClick={removeAccount} disabled={deleting || signingOut} style={{ width: '100%', padding: '9px', background: 'transparent', border: `1px solid ${T.borderStrong}`, color: '#f87171', borderRadius: 8, fontSize: workspaceTextSize(11), cursor: deleting ? 'default' : 'pointer', opacity: deleting ? 0.6 : 1 }}>
           {deleting ? 'Deleting account…' : 'Delete account and data'}

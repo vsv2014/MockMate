@@ -41,9 +41,9 @@ a.inline{color:var(--accent2);font-weight:700}
 .honest b{color:var(--ink)}
 footer{border-top:1px solid var(--border);padding:26px 22px;color:var(--faint);font-size:13px;text-align:center}
 footer a{color:var(--accent2)}
-</style>
+.skip{position:fixed;left:12px;top:10px;z-index:2000;transform:translateY(-160%);background:var(--paper,#fff);color:var(--ink,#0f766e);border:1px solid var(--border,#ddd);border-radius:10px;padding:9px 13px;text-decoration:none;font-weight:600}.skip:focus{transform:none}</style>
 </head>
-<body>
+<body><a class="skip" href="#main">Skip to content</a>
 <nav>
   <a class="logo" href="/"><img src="/icon.png" width="24" height="24" alt="" /><span>MockMate</span></a>
   <span class="spacer"></span>
@@ -53,7 +53,7 @@ footer a{color:var(--accent2)}
   <a class="nl" href="/investors.html">Investors</a>
   <a class="btn btn-p" href="https://github.com/vsv2014/MockMate/releases" target="_blank" rel="noopener">Releases</a>
 </nav>
-<main>
+<main id="main">
   <span class="tag">Download</span>
   <h1>Get MockMate — <span id="os-title">your platform</span></h1>
   <p class="lede">Honest availability: what is published today, what is preview, and what does not exist yet. No untested architectures are listed.</p>
@@ -68,7 +68,7 @@ footer a{color:var(--accent2)}
   </div>
 
   <div id="panels"></div>
-  <div class="honest"><b>v1.8.0 source — not publicly released.</b> No 1.8.0 Windows, Android or iOS builds have been made yet. Physical iPhones require Apple signing.</div>
+  <div class="honest"><!-- generated:release-summary -->v1.8.0 source — not publicly released. The downloadable Windows preview remains v1.7.0. CI candidates are not public releases.<!-- /generated:release-summary --> Physical iPhones require Apple signing.</div>
 
   <div class="honest"><b>Why this page looks like this:</b> MockMate does not advertise platforms it has not shipped on. Installers are currently unsigned previews; macOS/Linux builds exist in source but have no published installer; Android and iOS are private betas. When signing, notarization, or a store listing ships, it appears here with checksums and a date.</div>
 </main>
@@ -122,8 +122,8 @@ footer a{color:var(--accent2)}
     android: {
       title: 'Android',
       badges: [['b-beta','PRIVATE BETA · NO STORE LISTING']],
-      sub: 'Mobile companion is in private beta for testers. There is no public store release.',
-      actions: '<a class="btn btn-s" href="https://github.com/vsv2014/MockMate/blob/main/docs/MOBILE_BETA.md">Beta runbook →</a>',
+      sub: 'Mobile companion is in private beta for testers. Source version ' + SOURCE_VERSION + '; CI APKs are test candidates, not store releases.',
+      actions: '<a class="btn btn-s" href="https://github.com/vsv2014/MockMate/blob/main/docs/MOBILE_BETA.md">Beta runbook →</a> <a class="btn btn-s" href="https://github.com/vsv2014/MockMate/actions">CI test builds →</a>',
       cmd: '# private beta — testers get APKs through the beta channel (see docs/MOBILE_BETA.md)',
       steps: ['No Play Store listing exists; none is claimed.',
         'Physical-device acceptance is tracked in docs/evidence/VALIDATION_STATUS.md.']
@@ -131,8 +131,8 @@ footer a{color:var(--accent2)}
     ios: {
       title: 'iOS / iPadOS',
       badges: [['b-beta','PRIVATE BETA · NO APP STORE LISTING']],
-      sub: 'An unsigned simulator build can only run in Xcode Simulator on a Mac. Testing on an iPhone or iPad requires Apple signing and provisioning or a signed TestFlight build.',
-      actions: '<a class="btn btn-s" href="https://github.com/vsv2014/MockMate/blob/main/docs/MOBILE_BETA.md">Beta runbook →</a>',
+      sub: 'Source version ' + SOURCE_VERSION + '. An unsigned simulator build can only run in Xcode Simulator on a Mac. Testing on an iPhone or iPad requires Apple signing and provisioning or a signed TestFlight build.',
+      actions: '<a class="btn btn-s" href="https://github.com/vsv2014/MockMate/blob/main/docs/MOBILE_BETA.md">Beta runbook →</a> <a class="btn btn-s" href="https://github.com/vsv2014/MockMate/actions">CI test builds →</a>',
       cmd: 'npm run mobile:ios',
       steps: ['No public IPA or App Store listing is claimed.', 'Use the mobile runbook for signed-device testing.']
     },

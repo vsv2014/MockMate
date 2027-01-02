@@ -40,6 +40,13 @@
     });
   }
   if (scrim) scrim.addEventListener('click', closeSidebar);
+  /* Escape closes the mobile drawer and hands focus back to its trigger, so a
+     keyboard user is never left inside an off-screen panel. */
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape' || !sidebar || !sidebar.classList.contains('open')) return;
+    closeSidebar();
+    if (menuBtn && typeof menuBtn.focus === 'function') menuBtn.focus();
+  });
   if (sidebar) sidebar.addEventListener('click', function (e) { if (e.target.closest('a')) closeSidebar(); });
 
   /* ---- Search ---- */

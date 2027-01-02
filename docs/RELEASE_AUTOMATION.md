@@ -71,7 +71,8 @@ the exact failure this prevents.
 | `mobile/package.json`, `mobile/package-lock.json`, `mobile/app.json` | `version` / `expo.version` |
 | `public/product-release.json` | `sourceVersion`, `channel`, `published.*` (URLs derived), `platforms`; hand-maintained sections such as `sourceFeatures` are preserved |
 | `README.md` | `GENERATED: product-release` download block and `GENERATED: release-status` block |
-| `public/download.html` | `GENERATED: release-urls` JS constants (`RELEASE_TAG`, `RELEASE_DATE`, `EXE`, `SUMS`, `SHA256`, …) |
+| `public/download.html` | Generated release URLs and status; mobile source-versus-store disclosure |
+| `public/landing.html`, `public/dashboard.html`, `public/changelog.html` | Current release status and download links; historical entries retained |
 | `docs/DISTRIBUTION_REGISTRY.md` | `GENERATED: release-facts` table |
 
 Download and checksum URLs are **derived** from `repository` + `tag` +
@@ -90,8 +91,7 @@ regions are stripped before counting, allowlisted history (`RELEASE_NOTES_*`,
 skipped, and it never fails a build. It exists so a release has a countable
 to-do list instead of an unknown one.
 
-Reducing that number means moving more copy behind markers; that is a content
-decision, not a mechanical one, because those pages read better hand-written.
+Customer-facing current-version and download claims are now generated; the remaining copies may be historical or feature-specific and require editorial review.
 
 ## Line endings
 
@@ -133,10 +133,7 @@ that is how a release job silently ships last month's tag. Derive it at runtime:
 
 ## Deliberately not automated
 
-- Creating the GitHub release, uploading the installer and writing the checksum
-  file stay human/CI actions: they publish to the world. The generator only makes
-  the repository consistent *about* what was published, and refuses to claim a
-  build exists when `published` is unchanged.
+- Creating a GitHub release and uploading its installer remain guarded, explicitly authorized CI actions. Reconciliation only records an already-published, verified artifact.
 - Signing, notarisation and physical-device acceptance cannot be generated. See
   `docs/RELEASE.md` and `docs/RELEASE_CHECKLIST.md`.
 
@@ -154,3 +151,49 @@ that is how a release job silently ships last month's tag. Derive it at runtime:
    local check passed, and CI failed with `ENOENT` because the file was never
    committed. A test now runs `git check-ignore` on it, so an ignored source file
    fails the suite instead of failing the release.
+
+## Automatic public preview reconciliation
+
+The public Windows preview publisher can be dispatched from **main** with
+`approve_public_preview=true`: it derives its tag from the current source
+version rather than editing last month's request. It still refuses an existing
+tag and requires the reviewed FFmpeg distribution and physical recording gates.
+Tagging source alone is not publication. Signed stable Windows distribution
+remains a separate authorization/signing pipeline; this reconciler tracks the
+isolated unsigned-preview channel only.
+
+After a successful public preview publication, the publisher calls
+`sync-release-metadata.yml` directly (release events created with the Actions
+token do not reliably start another workflow). The same reconciliation is
+available on a release event, manual dispatch, and daily schedule. It lists
+GitHub releases including prereleases rather than using GitHub's stable-only
+"Latest" endpoint. Only a newer numeric, non-draft prerelease at or below the
+source version is considered; the exact tag commit must be an ancestor of main
+and its package version must match. The installer, checksum and notice must
+all be uploaded, no updater files are allowed, and the checksum must equal
+GitHub's installer asset digest. A validation failure leaves the committed
+metadata unchanged.
+
+The job regenerates current website status, download links, README and
+distribution registry, checks consistency, and makes a normal bot commit to
+main **only when facts change**. No force push; branch protection or concurrent
+main changes may reject the push, in which case review the failed run and rerun.
+The daily job is a recovery path, not permission to publish. The website must
+still successfully redeploy from main via its existing hosting integration;
+the job polls the live release manifest and fails if it stays stale or unreachable. Set the public HTTPS origin using the optional `MOCKMATE_RELEASE_WEBSITE_URL` repository variable if the website moves. A successful commit alone is not evidence of a hosting deployment. Historical changelog entries remain
+historical; feature acceptance, signing and store claims are not inferred.
+
+## Exact-commit test candidates
+
+Source version is coordinated across desktop and both mobile manifests/locks. Desktop-relevant merges to main also run the Windows packaged smoke workflow and retain an exact-commit validation artifact (not for public redistribution).
+Mobile-relevant pushes to main now trigger the existing local Android APK
+workflow (emulator startup smoke and SHA-256) and iOS simulator workflow
+(native compilation and SHA-256) using the exact source commit. Look for
+`mockmate-android-personal-<commit>` and
+`mockmate-ios-simulator-<commit>` in their workflow artifacts (seven-day
+retention). A desktop-only change does not invent a mobile native feature.
+Android test APK signing may change between builds; this is not a stable
+upgrade channel. Simulator ZIPs cannot install on iPhones. EAS signed-device
+and store submission remain manual, separately authorized, credential-gated
+actions, with physical device acceptance required. No paid provider, store or
+EAS submission is triggered by these automatic candidate builds.

@@ -144,6 +144,32 @@ export function readmeStatusBlock(release) {
   ].join('\n')
 }
 
+/** Customer-facing status distinguishes artifacts from source and CI candidates. */
+export function websiteStatus(release) {
+  const tag = release.published.tag
+  const source = `v${release.sourceVersion}`
+  return source === tag
+    ? `${source} Windows preview published. Newer commits may not be included; mobile store and macOS/Linux releases are separate.`
+    : `${source} source — not publicly released. The downloadable Windows preview remains ${tag}. CI candidates are not public releases.`
+}
+
+function landingReleaseInlines(release) {
+  const urls = derivedUrls(release)
+  return {
+    'release-badge': `Source: v${release.sourceVersion} · Windows preview: ${release.published.tag}`,
+    'release-note': `${release.published.tag} · unsigned Windows x64 preview · BYOK · manual updates`,
+    'release-summary': `${websiteStatus(release)} <a href="${urls.tagUrl}">Release notes</a> · <a href="/download.html">Platform availability</a>.`,
+  }
+}
+
+function dashboardDownloadBlock(release) {
+  const urls = derivedUrls(release)
+  return [
+    `<p style="font-size:12.5px;color:var(--t2);margin-bottom:10px">${websiteStatus(release)} <a href="/download.html">Check platform availability</a>.</p>`,
+    `<div class="dl"><a href="${urls.tagUrl}" target="_blank" rel="noopener">↓ Windows preview ${release.published.tag} <span class="os">Unsigned .exe</span></a><a href="${urls.checksumUrl}" target="_blank" rel="noopener">Verify installer checksum <span class="os">SHA-256</span></a><a href="https://github.com/${release.repository}#run-from-source" target="_blank" rel="noopener">macOS / Linux <span class="os">Source; no current public installer</span></a></div>`,
+  ].join('\n')
+}
+
 /** public/download.html script constants, generated between JS markers. */
 export function downloadScriptBlock(release) {
   const urls = derivedUrls(release)
@@ -312,7 +338,14 @@ export function releaseTargets(root = ROOT, release = readRelease(root)) {
     blocks: { 'release-facts': distributionBlock(release) },
   }), 'markdown')
 
-  push('public/download.html', before => withPreservedEol(before, text => applyJsBlock(text, 'release-urls', downloadScriptBlock(release))), 'html')
+  push('public/download.html', before => {
+    const updated = withPreservedEol(before, text => applyJsBlock(text, 'release-urls', downloadScriptBlock(release)))
+    // Fixture repositories may contain only the script block.
+    return updated.includes('class="honest"') ? updateMarkdown(updated, { inlines: { 'release-summary': websiteStatus(release) } }) : updated
+  }, 'html')
+  push('public/landing.html', before => updateMarkdown(before, { inlines: landingReleaseInlines(release) }), 'html')
+  push('public/dashboard.html', before => updateMarkdown(before, { blocks: { 'desktop-download': dashboardDownloadBlock(release) } }), 'html')
+  push('public/changelog.html', before => updateMarkdown(before, { inlines: { 'current-release-status': websiteStatus(release) } }), 'html')
 
   return targets
 }
@@ -353,6 +386,7 @@ export function workflowLiteralProblems(root = ROOT, release = readRelease(root)
 export function stripGeneratedRegions(text) {
   return String(text)
     .replace(/<!-- BEGIN GENERATED: [^>]+-->[\s\S]*?<!-- END GENERATED: [^>]+-->/g, '')
+    .replace(/<!-- generated:[^>]+-->[\s\S]*?<!-- \/generated:[^>]+-->/g, '')
     .replace(/\/\* BEGIN GENERATED: [^*]+\*\/[\s\S]*?\/\* END GENERATED: [^*]+\*\//g, '')
 }
 

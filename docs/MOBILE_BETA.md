@@ -27,7 +27,7 @@ EXPO_OFFLINE=1 npx expo export --platform ios --output-dir dist-ios
 EXPO_OFFLINE=1 npx expo export --platform android --output-dir dist-android
 ```
 
-The mobile workflow runs verification on mobile or workflow PR changes, fails on any mobile dependency advisory, exports offline JavaScript bundles for iOS and Android, and also runs root tests, API smoke and the renderer build. Exports and PR checks provide source evidence. Record the EAS build ID and physical test results separately. [Mobile workflow](../.github/workflows/mobile-beta.yml)
+The mobile workflow runs verification on mobile-relevant PR changes and merges to main, fails on any mobile dependency advisory, exports offline JavaScript bundles for iOS and Android, and also runs root tests, API smoke and the renderer build. Exports and PR checks provide source evidence. Main merges affecting shared/mobile code also produce personal Android APK and iOS simulator candidates; see [release automation](RELEASE_AUTOMATION.md#exact-commit-test-candidates). Record the EAS build ID and physical test results separately. [Mobile workflow](../.github/workflows/mobile-beta.yml)
 
 On December 2, 2026, source revision `f7f9b30` passed TypeScript, all eight mobile domain tests and offline Expo exports for iOS and Android on Node 24.22.3.
 

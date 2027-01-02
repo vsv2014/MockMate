@@ -4,6 +4,18 @@ on:
   pull_request:
     paths-ignore:
       - 'mobile/**'
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'electron/**'
+      - 'shared/**'
+      - 'api/**'
+      - 'backend/**'
+      - 'server.js'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/desktop-ci.yml'
   workflow_dispatch:
 
 permissions:
@@ -236,7 +248,7 @@ jobs:
           $manifest | ConvertTo-Json -Depth 6 | Set-Content release/validation-baseline.json
           @"
           MOCKMATE WINDOWS DESKTOP CI VALIDATION — NOT A PUBLIC RELEASE
-          Source commit: $env:GITHUB_SHA
+          Source commit: $(git rev-parse HEAD)
           This is a short-lived unsigned CI installer; use an isolated test profile and verify its checksum.
           It may include provisional ffmpeg-static. Do not redistribute while the FFmpeg distribution review and Windows acceptance gates are pending.
           If local recording is present in this source revision, its media has no upload path and is encrypted at rest with account-scoped AES-256-GCM keys wrapped by Electron safeStorage. CI does not certify physical Windows DPAPI/capture behavior. The consent record is the local user's unverified assertion; MockMate does not notify participants. Obtain everyone's agreement before any test recording.
@@ -245,7 +257,7 @@ jobs:
           Get-Content release/validation-baseline.json
       - uses: actions/upload-artifact@v4
         with:
-          name: mockmate-windows-pr-${{ github.event.pull_request.number || github.run_number }}
+          name: mockmate-windows-${{ github.event.pull_request.head.sha || github.sha }}
           path: |
             release/*.exe
             release/*.blockmap
