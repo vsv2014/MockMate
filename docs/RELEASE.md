@@ -92,6 +92,18 @@ secrets/variables, cannot dispatch workflows, and cannot merge pull requests.
    [VALIDATION_STATUS.md](evidence/VALIDATION_STATUS.md).
    [Release checklist](RELEASE_CHECKLIST.md)
 
+## Other open pull requests against the same files
+
+Three of us are landing on `main` at once, and two files collide mechanically:
+`docs/ARCHITECTURE.md` (its `repo-facts` table is generated) and
+`docs/evidence/VALIDATION_STATUS.md` (each PR prepends a dated section). The rule for
+both: never hand-edit the generated table — resolve to one side, then run
+`node scripts/generate-docs-facts.mjs` on the merged tree and commit that; for the
+evidence file, keep every dated section and delete only the conflict markers.
+`npm run verify:docs` is the arbiter. Tested recipes are recorded in the review
+comments on [PR #233](https://github.com/vsv2014/MockMate/pull/233) and
+[PR #235](https://github.com/vsv2014/MockMate/pull/235).
+
 A merge that changes `.github/release-request.json` or
 `.github/unsigned-release-request.json` **starts** the matching workflow; both stop
 at `Require reviewed FFmpeg license` until step 4 lands, so an early merge fails
