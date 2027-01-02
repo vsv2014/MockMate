@@ -59,7 +59,8 @@
     "skills:discovery:check": "node scripts/generate-skill-discovery.mjs --check",
     "provenance:sbom": "node scripts/generate-provenance.mjs",
     "check:composio": "node scripts/check-composio-config.mjs",
-    "verify:execution-ledger": "node scripts/verify-execution-ledger.mjs"
+    "verify:execution-ledger": "node scripts/verify-execution-ledger.mjs",
+    "economics": "node scripts/unit-economics.mjs"
   },
   "build": {
     "appId": "com.mockmate.app",
