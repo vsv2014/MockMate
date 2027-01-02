@@ -19,6 +19,17 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Only an actual transport failure may use offline account/history recovery.
+ * Status 0 also covers credential cleanup, secure storage, and cancellation;
+ * treating all of those as offline could expose a cached account after a 401.
+ */
+export function isOfflineApiError(error) {
+  const candidate = error
+  return candidate?.name === 'ApiError' && candidate.status === 0
+    && (candidate.code === 'network_unavailable' || candidate.code === 'network_timeout')
+}
+
 export function httpError(status, data, headers) {
   const retryAfterMs = getRetryAfterMs({ retryAfterMs: data?.retryAfterMs, headers })
   return new ApiError(data?.error || `MockMate request failed (${status}).`, status, {

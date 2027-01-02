@@ -16,6 +16,7 @@ import {
   View,
 } from 'react-native'
 import { ApiError, api, apiConfigured, setUnauthorizedHandler, type Account, type LiveCompanionSnapshot, type SyncedSession } from './src/api'
+import { isOfflineApiError } from '../shared/transport/errors.js'
 import { stopAndClearCompanion, type CompanionCleanupResult } from './src/domain/companionSession'
 import { scoreProgress } from '../shared/scoreProgress.js'
 import { DocumentSetup } from './src/components/DocumentSetup'
@@ -80,7 +81,7 @@ export default function App() {
       if (await api.hasToken()) {
         // A previously loaded profile remains readable offline. Do not use it
         // after a 401: that response has already revoked the credential.
-        const ownerId = error instanceof ApiError && error.status === 0 ? await api.storedOwnerId() : ''
+        const ownerId = isOfflineApiError(error) ? await api.storedOwnerId() : ''
         const cached = ownerId ? await sessionSyncStore.cachedAccount(ownerId).catch(() => null) : null
         if (cached) {
           setAccount(cached)
@@ -342,6 +343,10 @@ function MainApp({ account, onAccount, onSignedOut, connectionNotice = '' }: { a
       try {
         result = await api.sessions()
       } catch (error) {
+        if (!isOfflineApiError(error)) {
+          setHistoryError(error instanceof Error ? error.message : 'Could not load history.')
+          return
+        }
         let cached: SyncedSession[] = []
         let pending: PendingSessionWrite[] = []
         try {

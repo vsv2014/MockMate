@@ -11,6 +11,7 @@ import {
 } from './sessionSync'
 import type { Account, SyncedSession, TranscriptTurn } from '../api'
 import { normalizeSessionDraft } from '../../../shared/contracts/session.js'
+import { ApiError } from '../../../shared/transport/errors.js'
 
 class MemoryStorage implements SessionSyncStorage {
   values = new Map<string, string>()
@@ -120,6 +121,23 @@ describe('offline mobile session cache and outbox', () => {
     now = first!.nextRetryAt!
     expect(await sync.retryDue(owner, now)).toHaveLength(1)
     expect((await sync.pending(owner))[0]?.transcript).toEqual(turns)
+  })
+
+  it('distinguishes network retries from local credential and storage failures', async () => {
+    const { store: sync } = store()
+    await sync.enqueue(owner, { sessionId: '1', expectedRevision: 0, transcript: turns })
+    const localFailure = await synchronizePendingSessions(sync, owner, async () => {
+      throw new ApiError('Could not clear the saved session.', 0)
+    })
+    expect(localFailure.failed[0]).toMatchObject({ state: 'error' })
+    expect((await sync.pending(owner))[0]?.transcript).toEqual(turns)
+
+    await sync.enqueue(owner, { sessionId: '2', expectedRevision: 0, transcript: turns })
+    const networkFailure = await synchronizePendingSessions(sync, owner, async () => {
+      throw new ApiError('Can’t reach MockMate.', 0, { code: 'network_unavailable' })
+    })
+    expect(networkFailure.failed[0]).toMatchObject({ state: 'offline' })
+    expect((await sync.pending(owner)).find(item => item.sessionId === '2')?.transcript).toEqual(turns)
   })
 
   it('normalizes transcript limits and rejects oversized score data', async () => {

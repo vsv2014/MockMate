@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { verifyStalledJsonBodyTimeout } from '../../../scripts/test-utils/stalledJsonBody.js'
+import { isOfflineApiError } from '../../../shared/transport/errors.js'
 
 const secure = vi.hoisted(() => {
   const values = new Map<string, string>()
@@ -296,9 +297,23 @@ describe('mobile restore and account deletion', () => {
     secure.values.set('mockmate.auth.owner-id', 'account-a')
     fetchMock.mockRejectedValue(new Error('offline'))
     const { api } = await import('../api')
-    await expect(api.account()).rejects.toMatchObject({ status: 0 })
+    const error = await api.account().catch(cause => cause)
+    expect(error).toMatchObject({ status: 0, code: 'network_unavailable' })
+    expect(isOfflineApiError(error)).toBe(true)
     expect(await api.hasToken()).toBe(true)
     expect(secure.values.get('mockmate.auth.owner-id')).toBe('account-a')
+  })
+
+  it('does not classify an unauthorized credential-cleanup failure as offline', async () => {
+    secure.values.set(TOKEN_KEY, 'token-a')
+    secure.values.set('mockmate.auth.owner-id', 'account-a')
+    secure.deleteItemAsync.mockRejectedValueOnce(new Error('secure deletion failed'))
+    fetchMock.mockResolvedValue(Response.json({ error: 'expired' }, { status: 401 }))
+    const { api } = await import('../api')
+    const error = await api.account().catch(cause => cause)
+    expect(error).toMatchObject({ status: 0 })
+    expect(isOfflineApiError(error)).toBe(false)
+    expect(await api.hasToken()).toBe(true)
   })
 
   it('preserves the credential when hosted account deletion fails', async () => {

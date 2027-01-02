@@ -1,4 +1,5 @@
 import { SESSION_LIMITS, normalizeSessionDraft, normalizeTranscript } from '../../../shared/contracts/session.js'
+import { isOfflineApiError } from '../../../shared/transport/errors.js'
 import type { Account, PracticeReport, SyncedSession, TranscriptTurn } from '../api'
 import type { SessionDraft } from './session'
 
@@ -310,7 +311,7 @@ export async function synchronizePendingSessions(
       session = await patch(entry)
     } catch (cause) {
       const error = cause as { status?: unknown; code?: unknown }
-      const kind: SessionSyncFailureKind = error?.status === 0 ? 'offline'
+      const kind: SessionSyncFailureKind = isOfflineApiError(cause) ? 'offline'
         : error?.status === 409 || error?.code === 'revision_conflict' ? 'conflict' : 'error'
       const next = await store.markFailed(ownerId, entry.sessionId, { kind }, entry.updatedAt)
       if (next) failed.push(next)

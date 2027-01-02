@@ -224,9 +224,13 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     return data as T
   } catch (error) {
     if (error instanceof ApiError) throw error
-    throw new ApiError(error instanceof Error && error.name === 'AbortError'
-      ? (outerSignal?.aborted ? 'Request cancelled.' : 'MockMate took too long to respond. Try again.')
-      : 'Can’t reach MockMate. Check your connection and try again.', 0)
+    const aborted = error instanceof Error && error.name === 'AbortError'
+    const cancelled = aborted && outerSignal?.aborted
+    throw new ApiError(aborted
+      ? (cancelled ? 'Request cancelled.' : 'MockMate took too long to respond. Try again.')
+      : 'Can’t reach MockMate. Check your connection and try again.', 0, {
+      code: cancelled ? 'request_cancelled' : aborted ? 'network_timeout' : 'network_unavailable',
+    })
   } finally {
     releaseResponse(response)
   }

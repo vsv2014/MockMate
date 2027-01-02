@@ -7,6 +7,7 @@ import { sessionSyncStore } from '../domain/sessionSyncAdapter'
 import { LOCAL_RECORDING_LIMITS, type LocalRecording, type LocalRecordingPurpose } from '../domain/localRecordings'
 import { discardTemporaryRecording, localRecordingStore } from '../domain/localRecordingAdapter'
 import { isGuidedPracticeMode, sttLanguage, type SessionDraft } from '../domain/session'
+import { isOfflineApiError } from '../../../shared/transport/errors.js'
 import { buildNextFocus } from '../../../shared/contracts/nextFocus.js'
 import { theme as T } from '../theme'
 
@@ -365,7 +366,7 @@ export function InterviewSession({ session, draft, user, onEnd }: {
       } catch (cause) {
         const revisionConflict = cause instanceof ApiError
           && (cause.status === 409 || cause.code === 'revision_conflict')
-        if (!(cause instanceof ApiError) || (cause.status !== 0 && !revisionConflict)) throw cause
+        if (!revisionConflict && !isOfflineApiError(cause)) throw cause
         // A connectivity failure or revision conflict is not a hosted save.
         // Persist the complete transcript locally first; History owns the
         // explicit retry/conflict review. A missing legacy revision is safely
@@ -404,7 +405,7 @@ export function InterviewSession({ session, draft, user, onEnd }: {
           } catch (scoreCause) {
             const scoreConflict = scoreCause instanceof ApiError
               && (scoreCause.status === 409 || scoreCause.code === 'revision_conflict')
-            if (!(scoreCause instanceof ApiError) || (scoreCause.status !== 0 && !scoreConflict)) {
+            if (!scoreConflict && !isOfflineApiError(scoreCause)) {
               Alert.alert('Saved without a score', scoreCause instanceof Error ? scoreCause.message : 'Scoring is unavailable.')
             } else {
               // Do not catch a local queue/storage failure here: the outer End
