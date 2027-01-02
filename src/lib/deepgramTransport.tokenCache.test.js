@@ -55,6 +55,20 @@ describe('per-session Deepgram grant lease reuse', () => {
     expect(apiFetch).toHaveBeenCalledTimes(3)
   })
 
+  it('does not reuse a cached grant after its generation becomes stale', async () => {
+    apiFetch.mockResolvedValue(grantResponse('fresh-grant'))
+    const cacheRef = {
+      current: {
+        tokenRes: { access_token: 'stale-grant' },
+        expiresAt: Date.now() + 300_000,
+      },
+    }
+    const result = await requestDeepgramToken({ cacheRef, generation: 2, isCurrent: () => false })
+    expect(result.reused).toBe(false)
+    expect(result.tokenRes.access_token).toBe('fresh-grant')
+    expect(apiFetch).toHaveBeenCalledTimes(1)
+  })
+
   it('does not cache local raw API-key fallback credentials', async () => {
     apiFetch.mockResolvedValue({
       ok: true, status: 200,

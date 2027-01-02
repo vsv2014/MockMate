@@ -19,7 +19,7 @@ Published 2026-12-03 from `e411dcf` · channel: unsigned Windows x64 preview · 
 <!-- END GENERATED: product-release -->
 
 <!-- BEGIN GENERATED: release-status -->
-**1.8.0 source.** No 1.8.0 builds have been published for macOS, Linux. The earlier v1.7.1 test builds do not include the newest changes. A physical iPhone requires Apple signing/provisioning. [v1.7.1 tester guide](docs/TEST_RELEASE_v1.7.1.md) · [Builds](https://github.com/vsv2014/MockMate/actions)
+**v1.8.0 source — not publicly released.** The public desktop release remains v1.7.0. A physical iPhone requires Apple signing/provisioning. [Builds](https://github.com/vsv2014/MockMate/actions)
 
 _Generated from `release-metadata.json` by `scripts/release-metadata.mjs` — do not edit between markers. Run `npm run release:write`; CI (`npm run release:check`) fails on drift._
 <!-- END GENERATED: release-status -->

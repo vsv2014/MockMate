@@ -53,19 +53,47 @@
     });
   });
 
+  function safeHref(value) {
+    var href = String(value || '#');
+    try {
+      var url = new URL(href, document.baseURI || window.location.href);
+      return url.protocol === 'http:' || url.protocol === 'https:' ? href : '#';
+    } catch (e) { return '#'; }
+  }
+
   function bindSearch(input, resultsBox, onPick) {
     if (!input || !resultsBox) return;
     var current = -1;
     function render(q) {
       q = (q || '').trim().toLowerCase();
-      var links = resultsBox.querySelectorAll('a');
-      if (!q) { resultsBox.classList.remove('open'); resultsBox.innerHTML = ''; current = -1; return; }
+      if (!q) {
+        resultsBox.classList.remove('open');
+        resultsBox.textContent = '';
+        current = -1;
+        return;
+      }
       var hits = PAGES.filter(function (p) { return p.hay.indexOf(q) !== -1; }).slice(0, 8);
-      resultsBox.innerHTML = hits.length
-        ? hits.map(function (p) {
-            return '<a href="' + p.href + '"><span class="r-group">' + p.group + '</span><span class="r-title">' + p.title + '</span></a>';
-          }).join('')
-        : '<div class="r-none">No docs match “' + q.replace(/</g, '&lt;') + '”.</div>';
+      resultsBox.textContent = '';
+      if (hits.length) {
+        hits.forEach(function (p) {
+          var link = document.createElement('a');
+          link.href = safeHref(p.href);
+          var group = document.createElement('span');
+          group.className = 'r-group';
+          group.textContent = p.group;
+          var title = document.createElement('span');
+          title.className = 'r-title';
+          title.textContent = p.title;
+          link.appendChild(group);
+          link.appendChild(title);
+          resultsBox.appendChild(link);
+        });
+      } else {
+        var none = document.createElement('div');
+        none.className = 'r-none';
+        none.textContent = 'No docs match “' + q + '”.';
+        resultsBox.appendChild(none);
+      }
       resultsBox.classList.add('open');
       current = hits.length ? 0 : -1;
       markCurrent();

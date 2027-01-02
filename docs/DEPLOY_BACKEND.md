@@ -9,6 +9,16 @@ MockMate supports two runtime shapes:
 - **Desktop/local BYOK** — Electron can use the local backend and locally stored provider keys.
 - **Hosted Managed AI** — the Express backend provides accounts, Mongo-backed state, billing, managed LLM/STT usage and shared APIs. Vercel hosts selected serverless/web endpoints.
 
+- **Hosted BYOK pilot** — explicitly set `MOCKMATE_HOSTED_PROFILE=byok`. The same
+  authenticated Mongo-backed Express service supports accounts, sessions, documents
+  and existing non-managed routes; AI and voice stay in the desktop/local BYOK
+  runtime. Managed model discovery, inference, embeddings, meeting tokens,
+  transcription uploads and STT upgrades are disabled before metering or provider
+  work. Managed credentials are rejected at startup. Paid partner integrations
+  have independent credentials and entitlement gates; leave them and billing
+  disabled during a zero-provider-spend pilot. Public web/mobile support for
+  local BYOK features still requires separate client acceptance.
+
 Deploy from the repository root on Node.js 24. The Express service imports `api/_lib/` and `shared/` modules, and the root and backend each have a lockfile. These commands match the [Railway configuration](../railway.toml). Nixpacks installs the root dependencies itself (`npm ci`) before the build command; on another host, run that first.
 
 ```text
@@ -50,8 +60,9 @@ At minimum, configure:
 - `HOST=0.0.0.0`
 - `MOCKMATE_HOSTED=1`
 - explicit production `CORS_ORIGIN` (include `http://localhost:3002` and `http://127.0.0.1:3002` for installed Electron desktop clients, plus the web app HTTPS origin)
-- the provider credentials used by Managed AI (the `*_API_KEY` set and per-model overrides are listed in [`.env.example`](../.env.example); how keys map to providers and models is summarized in [README → AI keys: where they go](../README.md#ai-keys-where-they-go))
-- `DEEPGRAM_API_KEY` for managed voice
+- for the default `managed` profile only, the provider credentials used by Managed AI (the `*_API_KEY` set and per-model overrides are listed in [`.env.example`](../.env.example); how keys map to providers and models is summarized in [README → AI keys: where they go](../README.md#ai-keys-where-they-go))
+- `DEEPGRAM_API_KEY` for managed voice (managed profile only)
+- for a BYOK pilot, set `MOCKMATE_HOSTED_PROFILE=byok` instead; do not invent placeholder keys. The JWT, Mongo, and origin checks remain mandatory. Missing or invalid profile values default to managed or fail validation, respectively.
 
 These server-side keys power Managed AI for your users only. Never package Mongo credentials or platform provider keys in the desktop application, and never point end users at this file for their own BYOK keys — theirs belong in the app's Settings → API keys. Managed keys must be paid-tier product keys on your own contracts with prepaid caps — never pooled free/consumer keys (terms ban key transfer + limit circumvention; see [Managed SaaS vs BYOK](MANAGED_VS_BYOK.md)).
 
@@ -153,6 +164,24 @@ provider cost per completed session. Test 429 and 503 before the first token
 and stream interruption after partial text. Use the packaged client to verify
 that Ready Room and Live use the same hosted lane. Test screenshots and audio
 separately. Check provider data-use terms before replaying any real interview data.
+
+## Trial deployment safety
+
+Keep Atlas and Railway in the same region; use an application database user with
+`readWrite` on the named application database, not an Atlas administrator.
+Restrict Atlas IP access to verified host egress whenever available. Do not
+assume a dynamic/shared outbound address is static; an unrestricted Atlas
+allowlist is not production-ready. Use a strong unique secret and
+TLS, and review access before real customer data. Do not enable paid plans or
+provider keys just to satisfy startup. Never commit any connection string.
+
+Enable Railway **Wait for CI** on the connected main branch, preserve the
+repository-root build context, and stage all required variables before deploying.
+Use the container checks in `.github/workflows/backend-docker.yml` as a
+pre-deployment gate; they test a disposable local database, not the hosted Atlas
+cluster. For the BYOK profile, expect authenticated managed routes to return
+503 with `managed_ai_disabled` without consuming quota. Verify actual hosted
+health, public origin configuration, account and session lifecycle separately.
 
 ## Verify a hosted deployment
 

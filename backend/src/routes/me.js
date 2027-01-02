@@ -80,11 +80,11 @@ router.delete('/', requireAuth, async (req, res) => {
       const session = await mongoose.startSession()
       try {
         await session.withTransaction(async () => {
-          await Promise.all([
-            Session.deleteMany({ user: req.userId }).session(session),
-            Document.deleteMany({ user: req.userId }).session(session),
-            LiveCompanion.deleteMany({ owner: req.userId }).session(session),
-          ])
+          // MongoDB sessions do not support parallel transaction operations.
+          // Await each mutation before issuing the next on this session.
+          await Session.deleteMany({ user: req.userId }).session(session)
+          await Document.deleteMany({ user: req.userId }).session(session)
+          await LiveCompanion.deleteMany({ owner: req.userId }).session(session)
           const deleted = await store().deleteUser(req.userId, { session })
           if (!deleted) throw Object.assign(new Error('Account not found'), { status: 404 })
         })

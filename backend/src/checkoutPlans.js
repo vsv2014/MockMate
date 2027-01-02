@@ -46,8 +46,8 @@ export function priceEnvKeys({ provider, planId, currency, interval }) {
   const plan = upper(planId); const code = upper(currency); const period = upper(interval)
   return [
     `${config.prefix}_${plan}_${code}_${period}`,
-    `${config.prefix}_${plan}_${code}`,
-    `${config.prefix}_${plan}`,
+    ...(period === 'MONTH' ? [`${config.prefix}_${plan}_${code}`] : []),
+    ...(period === 'MONTH' && code === BASE_CURRENCY ? [`${config.prefix}_${plan}`] : []),
   ]
 }
 
@@ -91,6 +91,12 @@ export function resolveCheckout({ provider, planId, currency = BASE_CURRENCY, in
       detail: `Set ${keys[0]} to enable ${plan}/${code}/${period}.`,
     })
   }
+  const match = planForProviderPriceId(config.provider, found.value, env)
+  if (!match || match.planId !== plan || match.currency !== code || match.interval !== period) {
+    throw new CheckoutError('This provider price is not uniquely configured for the requested plan.', {
+      status: 503, code: 'PRICE_CONFIGURATION_AMBIGUOUS',
+    })
+  }
   return Object.freeze({
     provider: config.provider, planId: plan, currency: code, interval: period,
     amountMinor: price.amountMinor, monthlyEquivalentMinor: price.monthlyEquivalentMinor,
@@ -107,32 +113,38 @@ export function planForProviderPriceId(provider, priceId, env = process.env) {
   const config = providerConfig(provider)
   const wanted = String(priceId || '').trim()
   if (!wanted) return null
-  for (const planId of PLAN_IDS) {
+  let match = null
+  for (const planId of PLAN_IDS.filter(id => id !== 'free')) {
     for (const currency of Object.keys(CURRENCIES)) {
       for (const interval of INTERVALS) {
         const keys = priceEnvKeys({ provider: config.provider, planId, currency, interval })
         if (planId === config.legacyPlan && currency === BASE_CURRENCY && interval === 'month' && config.legacy) keys.push(config.legacy)
         for (const key of keys) {
           if (String(env?.[key] || '').trim() === wanted) {
-            return Object.freeze({ planId, currency, interval, envKey: key })
+            if (match && (match.planId !== planId || match.currency !== currency || match.interval !== interval)) return null
+            match ||= Object.freeze({ planId, currency, interval, envKey: key })
           }
         }
       }
     }
   }
-  return null
+  return match
 }
 
 /** Names of every price ID currently configured, for readiness diagnostics. */
 export function configuredPrices(provider, env = process.env) {
   const config = providerConfig(provider)
   const entries = []
-  for (const planId of PLAN_IDS) {
+  for (const planId of PLAN_IDS.filter(id => id !== 'free')) {
     for (const currency of Object.keys(CURRENCIES)) {
       for (const interval of INTERVALS) {
         const keys = priceEnvKeys({ provider: config.provider, planId, currency, interval })
-        const found = configuredValue(env, keys)
-        if (found) entries.push({ planId, currency, interval, envKey: found.key, source: keys[0] === found.key ? 'explicit' : 'fallback' })
+        try {
+          const resolved = resolveCheckout({ provider: config.provider, planId, currency, interval, env })
+          entries.push({ planId, currency, interval, envKey: resolved.envKey, source: keys[0] === resolved.envKey ? 'explicit' : 'fallback' })
+        } catch (error) {
+          if (!(error instanceof CheckoutError)) throw error
+        }
       }
     }
   }

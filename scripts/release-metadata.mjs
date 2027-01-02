@@ -128,12 +128,17 @@ const PLATFORM_LABELS = { windows: 'Windows', macos: 'macOS', linux: 'Linux' }
 const AVAILABLE_STATES = ['published', 'preview']
 
 export function readmeStatusBlock(release) {
+  // Platform availability belongs to the published tag, not the newer source
+  // manifest. Do not present an older preview as a build of the source version.
+  const current = release.published.tag === `v${release.sourceVersion}`
   const unpublished = PLATFORM_KEYS.filter(key => !AVAILABLE_STATES.includes(release.platforms[key]))
-  const availability = unpublished.length
-    ? `No ${release.sourceVersion} builds have been published for ${unpublished.map(key => PLATFORM_LABELS[key] || key).join(', ')}.`
-    : `Every supported platform has a ${release.sourceVersion} build.`
+  const availability = !current
+    ? `**v${release.sourceVersion} source — not publicly released.** The public desktop release remains ${release.published.tag}.`
+    : unpublished.length
+      ? `**${release.sourceVersion} source.** No ${release.sourceVersion} builds have been published for ${unpublished.map(key => PLATFORM_LABELS[key] || key).join(', ')}.`
+      : `**${release.sourceVersion} source.** Every supported platform has a ${release.sourceVersion} build.`
   return [
-    `**${release.sourceVersion} source.** ${availability} The earlier v1.7.1 test builds do not include the newest changes. A physical iPhone requires Apple signing/provisioning. [v1.7.1 tester guide](docs/TEST_RELEASE_v1.7.1.md) · [Builds](https://github.com/${release.repository}/actions)`,
+    `${availability} A physical iPhone requires Apple signing/provisioning. [Builds](https://github.com/${release.repository}/actions)`,
     '',
     note('scripts/release-metadata.mjs'),
   ].join('\n')

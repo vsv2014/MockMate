@@ -834,16 +834,16 @@ async function makeMongoBackend() {
       return lean(updated)
     },
     async deleteUser(id, { session } = {}) {
-      const [result] = await Promise.all([
-        User.deleteOne({ _id: id }, { session }),
-        Usage.deleteMany({ userId: id }, { session }),
-        SttTicket.deleteMany({ userId: id }, { session }),
-        SttStreamRegistry.updateOne(
-          { _id: streamRegistryId },
-          { $pull: { claims: { userId: String(id) } } },
-          { session },
-        ),
-      ])
+      // The caller may be inside a multi-document transaction. Parallel
+      // operations on the same ClientSession are unsupported by MongoDB.
+      const result = await User.deleteOne({ _id: id }, { session })
+      await Usage.deleteMany({ userId: id }, { session })
+      await SttTicket.deleteMany({ userId: id }, { session })
+      await SttStreamRegistry.updateOne(
+        { _id: streamRegistryId },
+        { $pull: { claims: { userId: String(id) } } },
+        { session },
+      )
       return result.deletedCount === 1
     },
     async putCommercialRecord(record) {

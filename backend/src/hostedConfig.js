@@ -1,5 +1,8 @@
 import { isEnabledEnvValue } from '../../shared/envFlags.js'
+import { configuredPrices } from './checkoutPlans.js'
 
+const LLM_KEYS = ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GROQ_API_KEY', 'CEREBRAS_API_KEY', 'OPENROUTER_API_KEY', 'LLM_API_KEY']
+const MANAGED_KEYS = [...LLM_KEYS, 'DEEPGRAM_API_KEY', 'VISION_API_KEY', 'TAVILY_API_KEY', 'SERPER_API_KEY']
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1'])
 
 export function envFlag(name) {
@@ -30,6 +33,9 @@ export function validateHostedConfig() {
   if (!hosted) return { hosted: false, corsOrigins: parseCorsOrigins(), errors: [] }
 
   const errors = []
+  const profile = String(process.env.MOCKMATE_HOSTED_PROFILE || 'managed').trim().toLowerCase()
+  if (!['managed', 'byok'].includes(profile)) errors.push('MOCKMATE_HOSTED_PROFILE must be managed or byok.')
+  const managed = profile !== 'byok'
   requireSecret('JWT_SECRET', errors, 32)
 
   const mongoUri = String(process.env.MONGO_URI || '').trim()
@@ -46,19 +52,28 @@ export function validateHostedConfig() {
     } catch { errors.push(`CORS_ORIGIN contains an invalid URL: ${origin}`) }
   }
 
-  const hasLlmProvider = ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GROQ_API_KEY', 'CEREBRAS_API_KEY', 'OPENROUTER_API_KEY', 'LLM_API_KEY']
-    .some(name => String(process.env[name] || '').trim())
-  if (!hasLlmProvider) errors.push('At least one server-side LLM provider key is required for hosted Managed AI.')
-  if (!String(process.env.DEEPGRAM_API_KEY || '').trim()) errors.push('DEEPGRAM_API_KEY is required for hosted mobile transcription.')
+  if (managed) {
+    const hasLlmProvider = LLM_KEYS.some(name => String(process.env[name] || '').trim())
+    if (!hasLlmProvider) errors.push('At least one server-side LLM provider key is required for hosted Managed AI.')
+    if (!String(process.env.DEEPGRAM_API_KEY || '').trim()) errors.push('DEEPGRAM_API_KEY is required for hosted mobile transcription.')
+  } else {
+    // Explicitly refuse accidental platform credentials even if someone adds
+    // them to the host later. Managed routes are also gated before metering.
+    for (const name of MANAGED_KEYS) {
+      if (String(process.env[name] || '').trim()) errors.push(`${name} must be unset in hosted BYOK mode.`)
+    }
+  }
 
   // Optional integrations may remain fully absent in a free/private beta. Once any
   // member of a group is configured, require a coherent set so readiness never says
   // healthy for a half-wired billing/OAuth flow.
-  requireIfGroupConfigured(
-    ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_PRICE_ID', 'BILLING_SUCCESS_URL', 'BILLING_CANCEL_URL'],
-    errors,
-    'Stripe billing',
-  )
+  const stripeFields = ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'BILLING_SUCCESS_URL', 'BILLING_CANCEL_URL']
+  const stripePriceConfigured = Object.keys(process.env).some(name =>
+    /^STRIPE_PRICE_ID(?:_|$)/.test(name) && String(process.env[name] || '').trim())
+  if (stripePriceConfigured || stripeFields.some(name => String(process.env[name] || '').trim())) {
+    for (const name of stripeFields) if (!String(process.env[name] || '').trim()) errors.push(`${name} is required when Stripe billing is configured.`)
+    if (!configuredPrices('stripe', process.env).length) errors.push('A uniquely configured Stripe subscription price is required when Stripe billing is configured.')
+  }
   requireIfGroupConfigured(
     ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REDIRECT_URI', 'DESKTOP_REDIRECT'],
     errors,
@@ -96,7 +111,7 @@ export function validateHostedConfig() {
     }
   }
 
-  return { hosted: true, corsOrigins, errors }
+  return { hosted: true, managed, corsOrigins, errors }
 }
 
 export function assertHostedConfig() {
@@ -107,4 +122,23 @@ export function assertHostedConfig() {
     throw error
   }
   return result
+}
+
+// Mount under /api before route registration. Allow only read-only metadata
+// and the existing non-LLM public job-description adapter; new endpoints
+// default to disabled until reviewed. Blocked requests authenticate first
+// and never reach provider construction or quota reservation.
+export function hostedByokApiGate(requireAuth) {
+  return (req, res, next) => {
+    if ((req.method === 'GET' || req.method === 'HEAD') && ['/providers', '/arch'].includes(req.path)) return next()
+    if (req.method === 'POST' && req.path === '/public-job-description') return next()
+    return requireAuth(req, res, () => managedAiDisabled(req, res))
+  }
+}
+
+export function managedAiDisabled(_req, res) {
+  return res.status(503).json({
+    code: 'managed_ai_disabled',
+    error: 'Managed AI is disabled on this deployment. Use your own provider keys in the local app.',
+  })
 }

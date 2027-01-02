@@ -167,8 +167,9 @@ describe('derived copy', () => {
 
   it('names exactly the platforms without a published build', () => {
     // windows is 'preview' in the base fixture, which is a real download.
-    expect(readmeStatusBlock(baseRelease())).toContain('No 1.8.0 builds have been published for macOS, Linux')
+    expect(readmeStatusBlock(baseRelease())).toContain('v1.8.0 source — not publicly released')
     const windowsOnly = baseRelease()
+    windowsOnly.sourceVersion = '1.7.0'
     windowsOnly.platforms = { windows: 'published', macos: 'source-only', linux: 'source-only' }
     const block = readmeStatusBlock(windowsOnly)
     expect(block).toContain('for macOS, Linux')
@@ -345,6 +346,7 @@ describe('Windows checkout safety (CRLF)', () => {
 describe('a preview build counts as published', () => {
   it('does not claim Windows has no build while linking a Windows preview', () => {
     const release = baseRelease() // windows: 'preview'
+    release.sourceVersion = '1.7.0'
     expect(release.platforms.windows).toBe('preview')
     const block = readmeStatusBlock(release)
     expect(block).not.toContain('for Windows')
@@ -353,10 +355,11 @@ describe('a preview build counts as published', () => {
 
   it('says every platform has a build only when all are available', () => {
     const release = baseRelease()
+    release.sourceVersion = '1.7.0'
     release.platforms = { windows: 'published', macos: 'preview', linux: 'source-only' }
     expect(readmeStatusBlock(release)).toContain('for Linux')
     release.platforms = { windows: 'published', macos: 'published', linux: 'preview' }
-    expect(readmeStatusBlock(release)).toContain('Every supported platform has a 1.8.0 build')
+    expect(readmeStatusBlock(release)).toContain('Every supported platform has a 1.7.0 build')
   })
 })
 

@@ -1,5 +1,10 @@
 // Minimal email delivery — no SDK, just fetch.
 // Returns { delivered: 'email' | 'console' | 'unavailable' }.
+function escapeHtml(value) {
+  return String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;')
+}
+
 async function deliverEmail({ to, subject, html, tag, link }) {
   if (process.env.RESEND_API_KEY) {
     try {
@@ -35,7 +40,7 @@ export async function sendResetEmail(to, link) {
     to,
     subject: 'Reset your MockMate password',
     html: `<p>We received a request to reset your MockMate password.</p>
-           <p><a href="${link}">Reset your password</a> — this link expires in 30 minutes.</p>
+           <p><a href="${escapeHtml(link)}">Reset your password</a> — this link expires in 30 minutes.</p>
            <p>If you didn't request this, you can ignore this email.</p>`,
     tag: 'reset',
     link,
@@ -47,7 +52,7 @@ export async function sendVerificationEmail(to, link) {
     to,
     subject: 'Verify your MockMate email address',
     html: `<p>Welcome to MockMate!</p>
-           <p><a href="${link}">Verify your email address</a> — this link expires in 24 hours.</p>
+           <p><a href="${escapeHtml(link)}">Verify your email address</a> — this link expires in 24 hours.</p>
            <p>If you didn't create a MockMate account, you can ignore this email.</p>`,
     tag: 'verify',
     link,

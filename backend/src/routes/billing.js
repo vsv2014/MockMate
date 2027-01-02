@@ -1,9 +1,10 @@
 import { Router } from 'express'
 import { store } from '../store.js'
 import { requireAuth } from '../middleware/auth.js'
-import { effectivePlan, normalizePlan } from '../plans.js'
+import { effectivePlan } from '../plans.js'
 import { resolveCheckout, planForProviderPriceId } from '../checkoutPlans.js'
 import { getCreditPack, parseCreditPacks } from '../commercial.js'
+import { checkoutSuccessUrl, stripeSubscriptionCheckoutReady } from '../billingConfig.js'
 import {
   activateCreditPurchase, checkoutAttribution, recordRefund, recordSettlement,
 } from '../commercialService.js'
@@ -19,7 +20,7 @@ const notConfigured = res => res.status(501).json({ error: 'Billing is not enabl
 const PRO_STATUSES = new Set(['active', 'trialing', 'past_due'])
 const entitled = sub => PRO_STATUSES.has(String(sub?.status || ''))
 const stripeId = value => typeof value === 'string' ? value : value?.id || null
-const successUrl = () => (process.env.BILLING_SUCCESS_URL || 'https://mockmate.app/upgraded') + '?session_id={CHECKOUT_SESSION_ID}'
+const successUrl = () => checkoutSuccessUrl()
 const cancelUrl = () => process.env.BILLING_CANCEL_URL || 'https://mockmate.app/account'
 
 async function setPlan(user, plan, extra = {}) {
@@ -57,10 +58,11 @@ async function reconcileCustomerPlan(s, customerId) {
   if (!user) return null
   const subs = await subscriptionsForCustomer(s, customerId)
   const active = subs.filter(entitled)
-  // Legacy single-price configuration keeps working: when no price ID is
-  // registered for a catalog plan, an entitled subscription falls back to pro.
-  const plan = active.length ? (planForSubscription(active[0]) || 'pro') : 'free'
-  return setPlan(user, plan, { planExpiry: null })
+  // Only a recognized provider price grants an entitlement. Never promote an
+  // account because some unrelated active subscription happens to exist.
+  const plan = active.map(sub => planForSubscription(sub)).find(Boolean)
+  if (active.length && !plan) return user
+  return setPlan(user, plan || 'free', { planExpiry: null })
 }
 
 export async function cancelUserSubscriptions(user) {
@@ -110,6 +112,7 @@ router.post('/checkout', requireAuth, async (req, res) => {
   } catch (error) {
     return res.status(error.status || 400).json({ error: error.message, code: error.code })
   }
+  if (!stripeSubscriptionCheckoutReady()) return res.status(503).json({ error: 'Stripe checkout requires a verified webhook secret.' })
   try {
     let user = await store().findUserById(req.userId)
     if (!user) return res.status(401).json({ error: 'Account not found' })
@@ -120,7 +123,8 @@ router.post('/checkout', requireAuth, async (req, res) => {
     if (user.stripeCustomerId) {
       const active = (await subscriptionsForCustomer(s, user.stripeCustomerId)).filter(entitled)
       if (active.length) {
-        await setPlan(user, planForSubscription(active[0]) || 'pro', { planExpiry: null })
+        const plan = active.map(sub => planForSubscription(sub)).find(Boolean)
+        if (plan) await setPlan(user, plan, { planExpiry: null })
         return res.status(409).json({ error: 'An active subscription already exists. Use Manage subscription instead.' })
       }
     }
@@ -155,6 +159,7 @@ router.post('/checkout', requireAuth, async (req, res) => {
 
 router.post('/checkout/credits', requireAuth, async (req, res) => {
   const s = await stripe(); if (!s) return notConfigured(res)
+  if (!process.env.STRIPE_WEBHOOK_SECRET) return res.status(503).json({ error: 'Stripe credit checkout requires a verified webhook secret.' })
   try {
     const packs = parseCreditPacks(process.env, 'stripe')
     const pack = getCreditPack(packs, req.body?.pack || req.body?.packId)
@@ -233,21 +238,6 @@ async function userForSession(session) {
   return userId ? store().findUserById(userId).catch(() => null) : null
 }
 
-/**
- * Entitlement for a paid subscription: price ID first (money → plan), then the
- * server-written metadata plan, and only then the historical pro default.
- */
-function resolveSubscriptionPlan(sub, metadata = {}, env = process.env) {
-  const byPrice = planForSubscription(sub, env)
-  if (byPrice) return byPrice
-  const claimed = metadata?.mockmatePlan
-  if (claimed) {
-    const plan = normalizePlan(claimed)
-    if (plan !== 'free') return plan
-  }
-  return 'pro'
-}
-
 async function handleCheckoutCompleted(s, session) {
   const user = await userForSession(session)
   if (!user) {
@@ -283,8 +273,8 @@ async function handleCheckoutCompleted(s, session) {
   const subscriptionId = stripeId(session.subscription)
   if (subscriptionId) {
     const sub = await s.subscriptions.retrieve(subscriptionId)
-    const plan = entitled(sub) ? resolveSubscriptionPlan(sub, session.metadata || sub.metadata) : 'free'
-    await setPlan(user, plan, { stripeCustomerId: customerId, planExpiry: null })
+    const plan = entitled(sub) ? planForSubscription(sub) : 'free'
+    if (plan) await setPlan(user, plan, { stripeCustomerId: customerId, planExpiry: null })
   }
 }
 
@@ -298,7 +288,8 @@ async function handleInvoicePaymentSucceeded(s, invoice) {
   let subscription = null
   if (typeof s.subscriptions?.retrieve === 'function') subscription = await s.subscriptions.retrieve(subscriptionId)
   if (subscription && entitled(subscription)) {
-    await setPlan(user, resolveSubscriptionPlan(subscription, subscription.metadata), { planExpiry: null })
+    const plan = planForSubscription(subscription)
+    if (plan) await setPlan(user, plan, { planExpiry: null })
   }
   await recordSettlement({
     provider: 'stripe', eventId: invoice.id, userId: user.id, purchaseKind: 'subscription',

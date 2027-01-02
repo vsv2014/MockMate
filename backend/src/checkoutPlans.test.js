@@ -29,10 +29,24 @@ describe('server-owned checkout resolution', () => {
     })
     expect(currencyFallback.priceId).toBe('price_usd')
     const planFallback = resolveCheckout({
-      provider: 'stripe', planId: 'pro', currency: 'EUR', interval: 'month',
+      provider: 'stripe', planId: 'pro', currency: 'INR', interval: 'month',
       env: env({ STRIPE_PRICE_ID_PRO: 'price_any' }),
     })
     expect(planFallback.priceId).toBe('price_any')
+  })
+
+  it('does not reuse a monthly or INR shorthand for another interval or currency', () => {
+    const aliases = { STRIPE_PRICE_ID_PRO: 'price_inr', STRIPE_PRICE_ID_PRO_USD: 'price_month' }
+    expect(() => resolveCheckout({ provider: 'stripe', planId: 'pro', currency: 'USD', interval: 'year', env: aliases })).toThrow(CheckoutError)
+    expect(() => resolveCheckout({ provider: 'stripe', planId: 'pro', currency: 'EUR', env: aliases })).toThrow(CheckoutError)
+    expect(planForProviderPriceId('stripe', 'price_month', aliases)).toMatchObject({ currency: 'USD', interval: 'month' })
+  })
+
+  it('rejects a provider price ID shared by distinct plan tuples', () => {
+    const ambiguous = { STRIPE_PRICE_ID_PRO_INR_MONTH: 'same_price', STRIPE_PRICE_ID_STUDENT_INR_MONTH: 'same_price' }
+    expect(planForProviderPriceId('stripe', 'same_price', ambiguous)).toBeNull()
+    expect(() => resolveCheckout({ provider: 'stripe', planId: 'pro', env: ambiguous })).toThrow(expect.objectContaining({ status: 503, code: 'PRICE_CONFIGURATION_AMBIGUOUS' }))
+    expect(configuredPrices('stripe', ambiguous)).toEqual([])
   })
 
   it('keeps the legacy single-price configuration working for pro/month in INR only', () => {

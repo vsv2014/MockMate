@@ -2,8 +2,7 @@ import crypto from 'node:crypto'
 import { Router } from 'express'
 import { requireAuth } from '../middleware/auth.js'
 import { store } from '../store.js'
-import { normalizePlan } from '../plans.js'
-import { resolveCheckout } from '../checkoutPlans.js'
+import { resolveCheckout, planForProviderPriceId } from '../checkoutPlans.js'
 import { getCreditPack, parseCreditPacks } from '../commercial.js'
 import { activateCreditPurchase, checkoutAttribution, recordRefund, recordSettlement } from '../commercialService.js'
 
@@ -71,6 +70,9 @@ async function syncSubscription(eventType, entity, paymentEntity, request) {
   if (existing && userId && String(existing.userId) !== String(userId)) {
     throw new Error('Razorpay subscription belongs to another account')
   }
+  if (existing?.data?.planId && current.plan_id && existing.data.planId !== current.plan_id) {
+    return { activated: false, reason: 'subscription_plan_mismatch', record: existing }
+  }
   const data = {
     ...(existing?.data || {}), provider: 'razorpay', providerEventId: current.id,
     planId: current.plan_id || existing?.data?.planId || null,
@@ -89,10 +91,11 @@ async function syncSubscription(eventType, entity, paymentEntity, request) {
 
   if (eventType === 'subscription.charged') {
     if (!paymentEntity?.id) return { activated: false, reason: 'missing_payment', record }
-    const configuredPlanId = String(process.env.RAZORPAY_SUBSCRIPTION_PLAN_ID || '').trim()
+    const mapped = planForProviderPriceId('razorpay', current.plan_id)
+    if (!mapped) return { activated: false, reason: 'subscription_price_unknown', record }
     // The record is written by the server at checkout, so it is authoritative;
-    // the single legacy env plan ID is only a fallback for pre-upgrade records.
-    const expectedPlanId = existing?.data?.planId || configuredPlanId
+    // pre-upgrade records must still map to a configured catalog price.
+    const expectedPlanId = existing?.data?.planId || current.plan_id
     if (!expectedPlanId || current.plan_id !== expectedPlanId || !['active', 'authenticated'].includes(current.status)) {
       return { activated: false, reason: 'subscription_plan_or_state_mismatch', record }
     }
@@ -105,9 +108,16 @@ async function syncSubscription(eventType, entity, paymentEntity, request) {
       return { activated: false, reason: 'payment_not_captured_or_linked', record }
     }
     const expiry = current.current_end ? new Date(Number(current.current_end) * 1000).toISOString() : null
-    // Grant the plan the subscription was created for, not a hardcoded pro.
-    const claimed = notes.mockmatePlan || existing?.data?.mockmatePlan || current.notes?.mockmatePlan
-    const grantedPlan = claimed && normalizePlan(claimed) !== 'free' ? normalizePlan(claimed) : 'pro'
+    // The server-owned provider-price mapping, not externally supplied notes,
+    // determines the entitlement. New checkouts also bind amount and currency.
+    if (existing?.data?.amountMinor != null &&
+      (Number(payment.amount) !== existing.data.amountMinor || String(payment.currency).toUpperCase() !== existing.data.currency)) {
+      return { activated: false, reason: 'subscription_amount_or_currency_mismatch', record }
+    }
+    if (existing?.data?.mockmatePlan && existing.data.mockmatePlan !== mapped.planId) {
+      return { activated: false, reason: 'subscription_entitlement_mismatch', record }
+    }
+    const grantedPlan = mapped.planId
     await store().updateUser(user.id, { plan: grantedPlan, planExpiry: expiry })
     await recordSettlement({
       provider: 'razorpay', eventId: payment.id, userId: user.id, purchaseKind: 'subscription',
@@ -173,6 +183,7 @@ export async function handleRazorpayEvent(event, { request = razorpayRequest } =
 
 router.post('/checkout', requireAuth, async (req, res) => {
   if (!configured()) return res.status(501).json({ error: 'Razorpay checkout is not configured on this server.' })
+  if (!process.env.RAZORPAY_WEBHOOK_SECRET) return res.status(503).json({ error: 'Razorpay checkout requires a verified webhook secret.' })
   try {
     const pack = getCreditPack(parseCreditPacks(process.env, 'razorpay'), req.body?.pack || req.body?.packId)
     if (!pack) return res.status(404).json({ error: 'That credit pack is not configured.', code: 'CREDIT_PACK_NOT_FOUND' })
@@ -206,6 +217,7 @@ router.post('/checkout', requireAuth, async (req, res) => {
 
 router.post('/subscription/checkout', requireAuth, async (req, res) => {
   if (!configured()) return res.status(501).json({ error: 'Razorpay checkout is not configured on this server.' })
+  if (!String(process.env.RAZORPAY_WEBHOOK_SECRET || '').trim()) return res.status(503).json({ error: 'Razorpay subscription checkout requires a verified webhook secret.' })
   // Server-owned resolution: the client chooses the plan, never the price.
   let resolved
   try {
@@ -250,7 +262,7 @@ router.post('/subscription/checkout', requireAuth, async (req, res) => {
     })
     const data = {
       provider: 'razorpay', providerEventId: subscription.id, planId,
-      mockmatePlan: resolved.planId, currency: resolved.currency, interval: resolved.interval,
+      mockmatePlan: resolved.planId, currency: resolved.currency, interval: resolved.interval, amountMinor: resolved.amountMinor,
       status: subscription.status, paidCount: Number(subscription.paid_count || 0), totalCount,
       currentStart: subscription.current_start || null, currentEnd: subscription.current_end || null,
       referralCode: attribution.referralCode || null,
