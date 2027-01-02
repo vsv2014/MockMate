@@ -223,7 +223,7 @@
     "@vitejs/plugin-react": "6.3.1",
     "concurrently": "10.1.0",
     "electron": "45.8.1",
-    "electron-builder": "26.18.0",
+    "electron-builder": "26.18.1",
     "tailwindcss": "^4.3.5",
     "vite": "8.4.4",
     "vitest": "5.1.2",
@@ -233,8 +233,9 @@
     "@electron/asar": "4.3.4",
     "@electron/universal": "3.0.6",
     "glob": "15.0.14",
+    "minimatch": "11.0.33",
     "app-builder-lib": {
-      "minimatch": "11.0.18"
+      "minimatch": "11.0.33"
     },
     "filelist": {
       "minimatch": "5.1.9"
@@ -248,6 +249,6 @@
     "proxy-addr": "2.0.8",
     "shell-quote": "1.12.0",
     "semver": "7.8.6",
-    "tar": "8.1.9"
+    "tar": "8.2.5"
   }
 }

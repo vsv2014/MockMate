@@ -466,3 +466,30 @@ describe('mobile logout credential-restore failures', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 })
+
+
+describe('revision-checked hosted session patches', () => {
+  beforeEach(() => {
+    secure.values.set(TOKEN_KEY, 'token-a')
+  })
+
+  it('sends the expected revision with a complete transcript patch', async () => {
+    fetchMock.mockResolvedValue(Response.json({ session: { _id: 'session-1', revision: 5 } }))
+    const { api } = await import('../api')
+    const transcript = [{ role: 'candidate' as const, text: 'My answer', kind: 'answer' as const }]
+    await api.updateSession('session-1', transcript, 4)
+    const [url, options] = fetchMock.mock.calls[0]!
+    expect(String(url)).toBe('https://api.mockmate.test/sessions/session-1')
+    expect(JSON.parse(String(options.body))).toEqual({ transcript, expectedRevision: 4 })
+    expect(new Headers(options.headers).get('Authorization')).toBe('Bearer token-a')
+  })
+
+  it('preserves a deterministic revision conflict for the offline outbox', async () => {
+    fetchMock.mockResolvedValue(Response.json({ error: 'Changed elsewhere', code: 'revision_conflict' }, { status: 409 }))
+    const { api } = await import('../api')
+    await expect(api.patchSession('session-1', { expectedRevision: 4, score: null })).rejects.toMatchObject({
+      status: 409,
+      code: 'revision_conflict',
+    })
+  })
+})

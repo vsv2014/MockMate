@@ -22,6 +22,8 @@ import { DocumentSetup } from './src/components/DocumentSetup'
 import { InterviewSession } from './src/components/InterviewSession'
 import { LocalRecordingLibrary } from './src/components/LocalRecordingLibrary'
 import { localRecordingStore } from './src/domain/localRecordingAdapter'
+import { sessionSyncStore } from './src/domain/sessionSyncAdapter'
+import { overlayPendingSessionWrites, patchPendingSession, sessionSyncStatus, synchronizePendingSessions, type PendingSessionWrite, type SessionDraftRecord } from './src/domain/sessionSync'
 import {
   PLAYBOOK_LIMIT,
   RESPONSE_STYLES,
@@ -76,6 +78,16 @@ export default function App() {
         return
       }
       if (await api.hasToken()) {
+        // A previously loaded profile remains readable offline. Do not use it
+        // after a 401: that response has already revoked the credential.
+        const ownerId = error instanceof ApiError && error.status === 0 ? await api.storedOwnerId() : ''
+        const cached = ownerId ? await sessionSyncStore.cachedAccount(ownerId).catch(() => null) : null
+        if (cached) {
+          setAccount(cached)
+          setAuthenticated(true)
+          setBootError('Offline — showing the saved profile and history. Reconnect to refresh.')
+          return
+        }
         setBootError(error instanceof Error ? error.message : 'Could not reach MockMate. Check your connection and retry.')
         return
       }
@@ -115,7 +127,7 @@ export default function App() {
     </View>
   </SafeAreaView>
   if (!authenticated) return <AuthScreen onAuthenticated={async () => { await loadAccount() }} />
-  return <MainApp account={account} onAccount={setAccount} onSignedOut={() => { setAccount(null); setAuthenticated(false) }} />
+  return <MainApp key={account?.user.id || 'offline'} account={account} onAccount={setAccount} connectionNotice={bootError} onSignedOut={() => { setAccount(null); setAuthenticated(false) }} />
 }
 
 function AuthScreen({ onAuthenticated }: { onAuthenticated: () => Promise<void> }) {
@@ -220,7 +232,7 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: () => Promise<void> 
   </SafeAreaView>
 }
 
-function MainApp({ account, onAccount, onSignedOut }: { account: Account | null; onAccount: (a: Account | null) => void; onSignedOut: () => void }) {
+function MainApp({ account, onAccount, onSignedOut, connectionNotice = '' }: { account: Account | null; onAccount: (a: Account | null) => void; onSignedOut: () => void; connectionNotice?: string }) {
   const ownerId = account?.user.id || ''
   const [tab, setTab] = useState<Tab>('prepare')
   const [activeSession, setActiveSession] = useState<{ session: SyncedSession; draft: SessionDraft } | null>(null)
@@ -230,6 +242,12 @@ function MainApp({ account, onAccount, onSignedOut }: { account: Account | null;
   const [sessions, setSessions] = useState<SyncedSession[]>([])
   const [loadingHistory, setLoadingHistory] = useState(false)
   const [historyError, setHistoryError] = useState('')
+  const [historyOffline, setHistoryOffline] = useState(false)
+  const [pendingWrites, setPendingWrites] = useState<PendingSessionWrite[]>([])
+  const [recoverableDrafts, setRecoverableDrafts] = useState<SessionDraftRecord[]>([])
+  const [syncing, setSyncing] = useState(false)
+  const [syncMessage, setSyncMessage] = useState('')
+  const syncingRef = useRef(false)
 
   useEffect(() => {
     let active = true
@@ -248,6 +266,32 @@ function MainApp({ account, onAccount, onSignedOut }: { account: Account | null;
       .finally(() => { if (active) setCompanionRestored(true) })
     return () => { active = false }
   }, [ownerId])
+
+  useEffect(() => {
+    let active = true
+    setSessions([])
+    setPendingWrites([])
+    setRecoverableDrafts([])
+    setSyncMessage('')
+    if (!ownerId) return () => { active = false }
+    void Promise.all([
+      sessionSyncStore.cachedHistory(ownerId),
+      sessionSyncStore.pending(ownerId),
+      sessionSyncStore.drafts(ownerId),
+    ]).then(([history, pending, drafts]) => {
+      if (!active) return
+      setSessions(history)
+      setPendingWrites(pending)
+      setRecoverableDrafts(drafts)
+    }).catch(() => {
+      if (active) setSyncMessage('Offline session data could not be restored. Use Retry synchronization after reconnecting.')
+    })
+    return () => { active = false }
+  }, [ownerId])
+
+  useEffect(() => {
+    if (account && ownerId) void sessionSyncStore.cacheAccount(ownerId, account).catch(() => {})
+  }, [account, ownerId])
 
   const onCompanionChange = useCallback(async (id: string): Promise<boolean> => {
     if (id) {
@@ -280,22 +324,217 @@ function MainApp({ account, onAccount, onSignedOut }: { account: Account | null;
     return cleared
   }, [ownerId])
 
+  const refreshPending = useCallback(async () => {
+    if (!ownerId) return
+    setPendingWrites(await sessionSyncStore.pending(ownerId))
+  }, [ownerId])
+
+  const refreshDrafts = useCallback(async () => {
+    if (!ownerId) return
+    setRecoverableDrafts(await sessionSyncStore.drafts(ownerId))
+  }, [ownerId])
+
   const loadHistory = useCallback(async () => {
-    setLoadingHistory(true); setHistoryError('')
-    try { setSessions((await api.sessions()).sessions) }
-    catch (e) { setHistoryError(e instanceof Error ? e.message : 'Could not load history.') }
-    finally { setLoadingHistory(false) }
-  }, [])
+    if (!ownerId) return
+    setLoadingHistory(true); setHistoryError(''); setHistoryOffline(false)
+    try {
+      let result: { sessions: SyncedSession[] }
+      try {
+        result = await api.sessions()
+      } catch (error) {
+        let cached: SyncedSession[] = []
+        let pending: PendingSessionWrite[] = []
+        try {
+          ;[cached, pending] = await Promise.all([
+            sessionSyncStore.cachedHistory(ownerId),
+            sessionSyncStore.pending(ownerId),
+          ])
+        } catch { /* surface storage failure below */ }
+        if (cached.length || pending.length) {
+          setSessions(cached)
+          setPendingWrites(pending)
+          setHistoryOffline(true)
+          setHistoryError('Offline — showing the last saved history. Reconnect to synchronize.')
+        } else {
+          setHistoryError(error instanceof Error ? error.message : 'Could not load history.')
+        }
+        return
+      }
+      try {
+        await sessionSyncStore.cacheHistory(ownerId, result.sessions)
+        // List rows are summaries. Read the cache back so pending transcript and
+        // score overlays are visible immediately, not only after another refresh.
+        const [cached, pending] = await Promise.all([
+          sessionSyncStore.cachedHistory(ownerId),
+          sessionSyncStore.pending(ownerId),
+        ])
+        setSessions(cached)
+        setPendingWrites(pending)
+      } catch {
+        // A failed cache commit must not hide the pending transcript/score
+        // overlays behind a summary-only hosted response. Read the outbox
+        // independently and merge it into the fresh hosted rows for display.
+        let pending: PendingSessionWrite[] | null = null
+        try { pending = await sessionSyncStore.pending(ownerId) } catch { /* retain the existing pending list */ }
+        setSessions(overlayPendingSessionWrites(result.sessions, pending ?? []))
+        if (pending) setPendingWrites(pending)
+        setHistoryError('Hosted history loaded, but the offline cache could not be updated. Your hosted data and saved local changes are unchanged.')
+      }
+    } finally {
+      setLoadingHistory(false)
+      try { await refreshPending() } catch { setSyncMessage('The offline sync state could not be read. Recover device storage before retrying.') }
+    }
+  }, [ownerId, refreshPending])
 
-  useEffect(() => { if (tab === 'history') loadHistory() }, [tab, loadHistory])
+  // The caller owns the synchronization lane. Keeping the network operation
+  // separate lets conflict review resolve and retry without releasing/reacquiring
+  // a ref between two operations.
+  const runPendingSync = useCallback(async (dueOnly: boolean) => {
+    if (!ownerId) return
+    try {
+      const result = await synchronizePendingSessions(sessionSyncStore, ownerId, entry => patchPendingSession(
+        entry,
+        async id => (await api.session(id)).session,
+        async () => {
+          const patch: { transcript?: SyncedSession['transcript']; score?: SyncedSession['score']; expectedRevision: number | null } = {
+            expectedRevision: entry.expectedRevision,
+          }
+          if (entry.transcript) patch.transcript = entry.transcript
+          if (Object.prototype.hasOwnProperty.call(entry, 'score')) patch.score = entry.score ?? null
+          return (await api.patchSession(entry.sessionId, patch)).session
+        },
+      ), { dueOnly })
+      await refreshPending()
+      setSessions(await sessionSyncStore.cachedHistory(ownerId))
+      const remaining = result.pending?.length || 0
+      if (remaining) {
+        const confirmed = result.synced.length ? ` Synchronized ${result.synced.length} change(s).` : ''
+        setSyncMessage(`${confirmed} ${remaining} local change(s) still need attention. Your local changes are saved; review conflicts or retry.`)
+      } else if (result.synced.length) setSyncMessage(`Synchronized ${result.synced.length} session change(s).`)
+      else setSyncMessage(dueOnly ? 'No synchronization retries are due.' : 'Everything is synchronized.')
+    } catch {
+      setSyncMessage('Synchronization could not finish. Your local changes are still saved; retry when connected.')
+    }
+  }, [ownerId, refreshPending])
 
-  if (activeSession && account) return <SafeAreaView style={styles.safe}><StatusBar style="light" /><InterviewSession session={activeSession.session} draft={activeSession.draft} user={account.user} onEnd={updated => { setSessions(old => [updated, ...old.filter(item => item._id !== updated._id)]); setActiveSession(null); setTab('history') }} /></SafeAreaView>
+  const syncPending = useCallback(async (dueOnly = false) => {
+    if (!ownerId || syncingRef.current) return
+    syncingRef.current = true
+    setSyncing(true); setSyncMessage('')
+    try {
+      await runPendingSync(dueOnly)
+    } finally {
+      syncingRef.current = false
+      setSyncing(false)
+    }
+  }, [ownerId, runPendingSync])
+
+  const discardPending = useCallback((sessionId: string) => {
+    if (syncingRef.current) {
+      setSyncMessage('Wait for the current synchronization to finish before discarding changes.')
+      return
+    }
+    Alert.alert('Discard unsynced changes?', 'This removes only the unconfirmed changes saved on this device. The hosted session will not be changed. This cannot be undone.', [
+      { text: 'Keep changes', style: 'cancel' },
+      { text: 'Discard changes', style: 'destructive', onPress: async () => {
+        if (syncingRef.current) {
+          setSyncMessage('Wait for the current synchronization to finish before discarding changes.')
+          return
+        }
+        try {
+          await sessionSyncStore.discardPending(ownerId, sessionId)
+          await refreshPending()
+          setSessions(await sessionSyncStore.cachedHistory(ownerId))
+          setSyncMessage('Unsynced local changes were discarded.')
+        } catch { setSyncMessage('Could not discard the local changes. Try again.') }
+      } },
+    ])
+  }, [ownerId, refreshPending])
+
+  const reviewConflict = useCallback((entry: PendingSessionWrite) => {
+    if (!ownerId || syncingRef.current) return
+    syncingRef.current = true
+    setSyncing(true); setSyncMessage('')
+    let reviewOpen = true
+    let replacementStarted = false
+    const releaseReview = () => {
+      // A button press can be followed by a dismissal callback. Once a review
+      // has finished, an old callback must not release a newer sync lane.
+      if (!reviewOpen || replacementStarted) return
+      reviewOpen = false
+      syncingRef.current = false
+      setSyncing(false)
+    }
+    void (async () => {
+      let hosted: SyncedSession
+      try {
+        hosted = (await api.session(entry.sessionId)).session
+        if (typeof hosted.revision !== 'number') throw new Error('The hosted session has no usable revision.')
+      } catch (cause) {
+        setSyncMessage(`Could not review the hosted session. Your local changes are still saved. ${cause instanceof Error ? cause.message : 'Try again.'}`)
+        releaseReview()
+        return
+      }
+      const hostedTurns = hosted.transcript?.length
+      const localTurns = entry.transcript?.length
+      const hostedScore = typeof hosted.score?.overallScore === 'number' ? ` Hosted score: ${hosted.score.overallScore}.` : ''
+      try {
+        Alert.alert(
+          'Review hosted changes?',
+          `Hosted revision ${hosted.revision} has ${hostedTurns ?? 'unknown'} transcript turn(s).${hostedScore} This device has ${localTurns ?? 'a pending score'} patch. Replacing hosted changes will overwrite the hosted transcript and/or score with the pending local patch. Cancel keeps the conflict queued.`,
+          [
+            { text: 'Keep local changes', style: 'cancel', onPress: releaseReview },
+            { text: 'Replace hosted changes', style: 'destructive', onPress: () => {
+              if (replacementStarted || !reviewOpen) return
+              replacementStarted = true
+              reviewOpen = false
+              setSyncMessage('')
+              void (async () => {
+                try {
+                  const resolved = await sessionSyncStore.resolveConflict(ownerId, entry.sessionId, hosted, entry.updatedAt)
+                  if (!resolved) throw new Error('The conflict or local edit changed; review it again.')
+                  await refreshPending()
+                  setSessions(await sessionSyncStore.cachedHistory(ownerId))
+                  // The review lane remains held throughout resolution and the
+                  // retry; runPendingSync uses that same lane without a gap.
+                  await runPendingSync(false)
+                } catch (cause) {
+                  setSyncMessage(`Could not resolve the conflict. Your local changes are still saved. ${cause instanceof Error ? cause.message : 'Try again.'}`)
+                } finally {
+                  syncingRef.current = false
+                  setSyncing(false)
+                }
+              })()
+            } },
+          ],
+          { cancelable: true, onDismiss: releaseReview },
+        )
+      } catch (cause) {
+        setSyncMessage(`Could not open hosted review. Your local changes are still saved. ${cause instanceof Error ? cause.message : 'Try again.'}`)
+        releaseReview()
+      }
+    })()
+  }, [ownerId, refreshPending, runPendingSync])
+
+  useEffect(() => {
+    if (tab === 'history') { void loadHistory(); void syncPending(true) }
+  }, [tab, loadHistory, syncPending])
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active' && ownerId) void syncPending(true)
+    })
+    return () => subscription.remove()
+  }, [ownerId, syncPending])
+
+  if (activeSession && account) return <SafeAreaView style={styles.safe}><StatusBar style="light" /><InterviewSession session={activeSession.session} draft={activeSession.draft} user={account.user} onEnd={(updated, queued = false) => { setSessions(old => [updated, ...old.filter(item => item._id !== updated._id)]); if (queued) { setSyncMessage('Saved on this device. Reconnect and retry synchronization from History.'); void refreshPending() } else setRecoverableDrafts(old => old.filter(item => item.session._id !== updated._id)); void refreshDrafts(); setActiveSession(null); setTab('history') }} /></SafeAreaView>
 
   return <SafeAreaView style={styles.safe}>
     <StatusBar style="light" />
     <View style={styles.app}>
-      {tab === 'prepare' && <PrepareScreen account={account} onAccount={onAccount} onCreated={(session, draft) => { setSessions(old => [session, ...old]); setActiveSession({ session, draft }) }} />}
-      {tab === 'history' && <HistoryScreen sessions={sessions} loading={loadingHistory} error={historyError} onRefresh={loadHistory} />}
+      {!!connectionNotice && <Banner text={connectionNotice} />}
+      {tab === 'prepare' && <PrepareScreen account={account} onAccount={onAccount} recoverableDrafts={recoverableDrafts} onResume={record => { setActiveSession({ session: record.session, draft: record.draft }) }} onCreated={(session, draft) => { setSessions(old => [session, ...old]); setActiveSession({ session, draft }) }} />}
+      {tab === 'history' && <HistoryScreen sessions={sessions} loading={loadingHistory} error={historyError} offline={historyOffline} pending={pendingWrites} syncMessage={syncMessage} syncing={syncing} onRefresh={loadHistory} onRetry={() => { void syncPending(false) }} onDiscard={discardPending} onReviewConflict={reviewConflict} />}
       {tab === 'companion' && (!companionRestored
         ? <Centered><ActivityIndicator color={T.accent} /><Text style={styles.muted}>Restoring your phone companion…</Text></Centered>
         : <CompanionScreen companionId={companionId} onCompanionChange={onCompanionChange} restoreError={companionRestoreError} />)}
@@ -308,7 +547,13 @@ function MainApp({ account, onAccount, onSignedOut }: { account: Account | null;
   </SafeAreaView>
 }
 
-function PrepareScreen({ account, onAccount, onCreated }: { account: Account | null; onAccount: (a: Account | null) => void; onCreated: (session: SyncedSession, draft: SessionDraft) => void }) {
+function PrepareScreen({ account, onAccount, onCreated, recoverableDrafts, onResume }: {
+  account: Account | null
+  onAccount: (a: Account | null) => void
+  onCreated: (session: SyncedSession, draft: SessionDraft) => void
+  recoverableDrafts: SessionDraftRecord[]
+  onResume: (record: SessionDraftRecord) => void
+}) {
   const [mode, setMode] = useState<Mode>('mock')
   const [company, setCompany] = useState('')
   const [role, setRole] = useState('')
@@ -354,6 +599,14 @@ function PrepareScreen({ account, onAccount, onCreated }: { account: Account | n
 
   return <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
     <Header eyebrow="MOBILE COMPANION" title="Prepare your next round" subtitle="Set the goal, select your evidence, and practice by voice or text." />
+    {!!recoverableDrafts.length && <View style={styles.sessionCard}>
+      <Text style={styles.cardTitle}>Recover an interrupted practice</Text>
+      <Text style={styles.muted}>These private drafts were saved on this device. Resume only if you want to continue the same session.</Text>
+      {recoverableDrafts.map(record => <View key={record.session._id} style={styles.rowBetween}>
+        <Text style={styles.muted}>{record.session.title || sessionTitle(record.session)} · {record.transcript.length} turn(s)</Text>
+        <Pressable accessibilityRole="button" onPress={() => onResume(record)}><Text style={styles.inlineAction}>Resume</Text></Pressable>
+      </View>)}
+    </View>}
     <View style={styles.segment}>{SESSION_MODES.map(value => <Pressable key={value} onPress={() => { setMode(value); setError('') }} style={[styles.segmentItem, mode === value && styles.segmentSelected]}>
       <Text style={[styles.segmentText, mode === value && styles.segmentTextSelected]}>{value === 'coding' ? '</> Coding' : value === 'live' ? '◉ Live' : value === 'solo' ? '◇ Solo' : '▣ Mock'}</Text>
     </Pressable>)}</View>
@@ -402,31 +655,61 @@ function PrepareScreen({ account, onAccount, onCreated }: { account: Account | n
   </ScrollView>
 }
 
-function HistoryScreen({ sessions, loading, error, onRefresh }: { sessions: SyncedSession[]; loading: boolean; error: string; onRefresh: () => void }) {
+function HistoryScreen({ sessions, loading, error, offline, pending, syncMessage, syncing, onRefresh, onRetry, onDiscard, onReviewConflict }: {
+  sessions: SyncedSession[]
+  loading: boolean
+  error: string
+  offline: boolean
+  pending: PendingSessionWrite[]
+  syncMessage: string
+  syncing: boolean
+  onRefresh: () => void
+  onRetry: () => void
+  onDiscard: (sessionId: string) => void
+  onReviewConflict: (entry: PendingSessionWrite) => void
+}) {
   const progress = scoreProgress(sessions.map(session => ({
     id: session._id, ts: Date.parse(session.createdAt), score: session.score?.overallScore,
     mode: session.mode === 'mock' ? 'solo' : session.mode,
     label: [session.company, session.role].filter(Boolean).join(' · ') || 'Interview practice',
   })))
   return <ScrollView contentContainerStyle={styles.page} refreshControl={<RefreshControl refreshing={loading} onRefresh={onRefresh} tintColor={T.accent} />}>
-    <Header eyebrow="YOUR PROGRESS" title="Session history" subtitle="Cross-device history comes from your hosted MockMate account." />
+    <Header eyebrow="YOUR PROGRESS" title="Session history" subtitle={offline ? 'Offline cache · hosted changes remain pending' : 'Cross-device history from your hosted MockMate account.'} />
     {!!error && <Banner text={error} />}
-    {!loading && !error && sessions.length === 0 && <Empty title="No sessions yet" body="Create a job goal from Prepare. Your saved practice sessions will appear here." />}
+    {!!syncMessage && <Banner text={syncMessage} />}
+    <PrimaryButton label={syncing ? 'Synchronizing…' : 'Retry synchronization'} onPress={onRetry} busy={syncing} variant="secondary" />
+    {!!pending.length && <View style={styles.sessionCard}>
+      <Text style={styles.cardTitle}>Unsynced changes on this device</Text>
+      {pending.map(entry => <View key={entry.sessionId} style={styles.sessionCard}>
+        <View style={styles.rowBetween}><Text style={styles.cardTitle}>{entry.sessionId}</Text><Pill label={entry.state.toUpperCase()} /></View>
+        <Text style={styles.muted}>{entry.error || 'Waiting to synchronize. Your transcript or score is saved locally.'}</Text>
+        <View style={styles.inlineActions}>
+          {entry.state === 'conflict'
+            ? <Pressable accessibilityRole="button" onPress={() => onReviewConflict(entry)}><Text style={styles.inlineAction}>Review hosted changes</Text></Pressable>
+            : <Pressable accessibilityRole="button" onPress={onRetry}><Text style={styles.inlineAction}>Retry</Text></Pressable>}
+          <Pressable accessibilityRole="button" onPress={() => onDiscard(entry.sessionId)}><Text style={styles.inlineAction}>Discard local changes</Text></Pressable>
+        </View>
+      </View>)}
+    </View>}
+    {!loading && !error && sessions.length === 0 && pending.length === 0 && <Empty title="No sessions yet" body="Create a job goal from Prepare. Your saved practice sessions will appear here." />}
     {progress.length > 0 && <View style={styles.sessionCard}>
       <Text style={styles.cardTitle}>Your practice scores</Text>
       {progress.map(({ label, scores, change }) => <Text key={label} style={styles.muted}>{label}: {scores.map(score => (score / 10).toFixed(1)).join(' → ')} ({change > 0 ? '+' : ''}{(change / 10).toFixed(1)})</Text>)}
       <Text style={styles.sessionDate}>AI scores on varying questions. Treat them as a rough guide.</Text>
     </View>}
-    {sessions.map(session => <View key={session._id} style={styles.sessionCard}>
-      <View style={styles.rowBetween}><Text style={styles.cardTitle}>{session.title || sessionTitle(session)}</Text><Pill label={session.mode.toUpperCase()} /></View>
-      <Text style={styles.muted}>{[session.company, session.role].filter(Boolean).join(' · ') || 'Interview practice'}</Text>
-      <Text style={styles.sessionDate}>{new Date(session.createdAt).toLocaleString()}</Text>
-      {typeof session.score?.overallScore === 'number' && <>
-        <Text style={styles.cardTitle}>{(session.score.overallScore / 10).toFixed(1)} / 10</Text>
-        {!!session.score.summary && <Text style={styles.muted}>{session.score.summary}</Text>}
-        {session.score.improvements?.map(item => <Text key={item} style={styles.muted}>• {item}</Text>)}
-      </>}
-    </View>)}
+    {sessions.map(session => {
+      const status = sessionSyncStatus(session._id, pending)
+      return <View key={session._id} style={styles.sessionCard}>
+        <View style={styles.rowBetween}><Text style={styles.cardTitle}>{session.title || sessionTitle(session)}</Text><Pill label={status === 'synced' ? session.mode.toUpperCase() : status.toUpperCase()} /></View>
+        <Text style={styles.muted}>{[session.company, session.role].filter(Boolean).join(' · ') || 'Interview practice'}</Text>
+        <Text style={styles.sessionDate}>{new Date(session.createdAt).toLocaleString()}</Text>
+        {typeof session.score?.overallScore === 'number' && <>
+          <Text style={styles.cardTitle}>{(session.score.overallScore / 10).toFixed(1)} / 10</Text>
+          {!!session.score.summary && <Text style={styles.muted}>{session.score.summary}</Text>}
+          {session.score.improvements?.map(item => <Text key={item} style={styles.muted}>• {item}</Text>)}
+        </>}
+      </View>
+    })}
   </ScrollView>
 }
 
@@ -629,10 +912,16 @@ function AccountScreen({ account, onRefresh, onSignOut, onAccountDeleted }: { ac
               try { await localRecordingStore.deleteAll(account.user.id) }
               catch { localRecordingsRemoved = false }
             }
+            let localSyncRemoved = true
+            if (account?.user.id) {
+              try { await sessionSyncStore.clear(account.user.id) }
+              catch { localSyncRemoved = false }
+            }
             const companionIdRemoved = await onAccountDeleted()
             const localCleanupWarnings = [
               deletion.localCredentialCleanupRequired && 'MockMate could not confirm removal of the deleted account’s saved sign-in from secure storage. Clear MockMate app storage through device settings before another account uses this installation.',
               !localRecordingsRemoved && 'MockMate could not remove every local audio file. Clear MockMate app storage through device settings before another account uses this installation.',
+              !localSyncRemoved && 'MockMate could not remove every offline session cache file. Clear MockMate app storage through device settings before another account uses this installation.',
               !companionIdRemoved && 'MockMate could not clear the saved phone-companion ID from secure storage.',
             ].filter(Boolean)
             if (localCleanupWarnings.length) Alert.alert('Account deleted; local cleanup incomplete', `${localCleanupWarnings.join(' ')} Device backup copies, if any, remain governed by your OS settings.`)

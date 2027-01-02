@@ -1,5 +1,16 @@
 # Validation status
 
+## January 2, 2027 — local dependency and mobile offline/history candidate
+
+This entry covers `arena/ee74b292-mockmate`, rebased onto `origin/main` `9c65709377e84e84ea263f93735ccc6fb6687e7a`. It records local source evidence from Node `24.22.3` and npm `10.9.8`; it is not a clean-checkout, commit-specific CI result, release approval, or hosted/device acceptance record.
+
+- **Root source suite:** 306 test files passed and 2 skipped (308 total); 2,883 tests passed and 25 skipped (2,908 total). The generated architecture documentation was regenerated and its synchronization check passed.
+- **Mobile source suite:** TypeScript passed; Android and iOS Metro graphs each passed with 25 modules (12 shared); 7 test files / 82 tests passed. Coverage includes account-scoped cache/outbox/drafts, bounded limits, malformed data, hosted-revision preflight, cache-write failure fallback, stale responses, revision conflicts, explicit conflict resolution, and late acknowledgements.
+- **Build and repository checks passed in this run:** production Vite build (1,911 modules; existing large-chunk warnings), Vite output verification (249 assets), public-release consistency, platform dependency contract (Electron `45.8.1`, electron-builder `26.18.1`, updater `6.8.11`, tar `8.2.5`, ASAR `4.3.4`, universal `3.0.6`, and minimatch `11.0.33`), architecture boundaries (359 modules, 9 contracts, 8 owned exceptions), generated-docs verification, dev-tooling verification, backend-packaging verification, duplication verification, public-boundary verification, and release-metadata synchronization. These checks do not establish packaged or hosted behavior.
+- **Full verify limitation:** `npm run verify` stopped at the doctor's Electron runtime bootstrap check because the installed Electron binary is missing and its fetch failed. The remaining build, test, documentation, and release checks were run separately; API smoke was not run.
+
+**Still open:** a clean-checkout exact-commit CI run and API smoke on that final candidate, physical Android/iOS and Windows behavior, native file/secure-storage integration, real hosted Mongo/auth/provider round trips, actual Docker image builds, signed installers/EAS builds, updater/install/rollback acceptance, and hosted end-to-end conflict/retry testing. Railway and MongoDB dashboard links were not accessible from this sandbox, so no hosted status was inferred from them. No external account, provider, release, issue-status, or deployment action was performed for this entry. Do not mark those gates complete from these source results.
+
 ## January 1, 2027 — v1.7.1 readiness / recording-disabled test candidate
 
 Base: merged PR #206, `fbd2907f5a0556fae1ec46773e192c51bc7c6024`. This entry records local source verification of the readiness changes; the draft PR and Actions runs identify the exact candidate commit. No public release or gate approval is implied.

@@ -3,7 +3,7 @@ import { LocalRecordingStore, type LocalRecordingFileSystem } from './localRecor
 
 // File-to-file operations keep audio bytes out of the JavaScript heap. These paths
 // live under the app's private documents directory and are split by account ID.
-const expoFileSystem: LocalRecordingFileSystem = {
+export const expoFileSystem: LocalRecordingFileSystem = {
   async ensureDirectory(path) {
     const directory = new Directory(path)
     if (!directory.exists) directory.create({ idempotent: true, intermediates: true })

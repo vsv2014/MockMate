@@ -48,6 +48,8 @@ export type SyncedSession = {
   responseStyle?: 'concise' | 'balanced' | 'detailed'
   selectedDocumentIds?: string[]
   createdAt: string
+  updatedAt?: string
+  transcript?: TranscriptTurn[]
   score?: PracticeReport | null
 }
 
@@ -278,6 +280,9 @@ function normalizeCompanionState<T extends { snapshot: LiveCompanionSnapshot | n
 
 export const api = {
   hasToken: async () => Boolean(await SecureStore.getItemAsync(TOKEN_KEY)),
+  storedOwnerId: async () => {
+    try { return (await SecureStore.getItemAsync(OWNER_ID_KEY)) || '' } catch { return '' }
+  },
   login: async (email: string, password: string, { canCommit }: { canCommit?: () => boolean } = {}) => {
     const isCurrent = authenticationGeneration.start(canCommit)
     const result = await request<{ token: string; user: User }>('/auth/login', {
@@ -313,6 +318,7 @@ export const api = {
     return result
   },
   sessions: () => request<{ sessions: SyncedSession[] }>('/sessions', { auth: true }),
+  session: (id: string) => request<{ session: SyncedSession }>(`/sessions/${encodeURIComponent(id)}`, { auth: true }),
   storedCompanionId: async (ownerId: string) => {
     try { return await companionSessionStore.load(ownerId) }
     catch { throw new ApiError('Could not securely restore this phone companion. Check this device’s secure storage and retry.', 0) }
@@ -341,12 +347,14 @@ export const api = {
   evaluate: (body: Record<string, unknown>) => request<{ report: PracticeReport }>('/api/evaluate', {
     method: 'POST', auth: true, body: JSON.stringify(body), timeoutMs: 90_000,
   }),
-  saveScore: (id: string, score: PracticeReport, expectedRevision?: number) => request<{ session: SyncedSession }>(`/sessions/${encodeURIComponent(id)}`, {
-    method: 'PATCH', auth: true, body: JSON.stringify({ score, ...(expectedRevision === undefined ? {} : { expectedRevision }) }),
-  }),
-  updateSession: (id: string, transcript: TranscriptTurn[], expectedRevision?: number) => request<{ session: SyncedSession }>(`/sessions/${encodeURIComponent(id)}`, {
-    method: 'PATCH', auth: true, body: JSON.stringify({ transcript, ...(expectedRevision === undefined ? {} : { expectedRevision }) }),
-  }),
+  patchSession: (id: string, patch: { transcript?: TranscriptTurn[]; score?: PracticeReport | null; expectedRevision?: number | null }) =>
+    request<{ session: SyncedSession }>(`/sessions/${encodeURIComponent(id)}`, {
+      method: 'PATCH', auth: true, body: JSON.stringify(patch),
+    }),
+  saveScore: (id: string, score: PracticeReport | null, expectedRevision?: number | null) =>
+    api.patchSession(id, { score, ...(expectedRevision !== undefined ? { expectedRevision } : {}) }),
+  updateSession: (id: string, transcript: TranscriptTurn[], expectedRevision?: number | null) =>
+    api.patchSession(id, { transcript, ...(expectedRevision !== undefined ? { expectedRevision } : {}) }),
   updatePreferences: (preferences: NonNullable<User['preferences']>) =>
     request<{ user: User }>('/me', { method: 'PATCH', auth: true, body: JSON.stringify({ preferences }) }),
   documents: () => request<{ documents: HostedDocument[] }>('/documents', { auth: true }),
