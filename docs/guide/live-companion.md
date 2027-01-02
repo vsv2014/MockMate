@@ -22,7 +22,7 @@ Ready Room is the pre-flight check:
 
 ## Recording: what is and isn't shipped
 
-Local session recording is a **source-only, Windows-first** feature. It is **not** included in the published v1.7.0 installer, and its capture, codec, packaging, and licensing gates are still open.
+Local session recording is a Windows-first feature absent from the December 3 preview. Check the release notes and capture, codec, packaging, and licensing gates for the exact build.
 
 When it ships, the design keeps media on your device with no cloud-upload path: app-managed media, manifests, and retention preferences are encrypted at rest with per-account keys wrapped by OS secure storage. New recordings persist only the local user's assertion — not verified participant-consent proof — and offer 7-, 30- (default), or 90-day retention, or keep-until-deleted.
 
