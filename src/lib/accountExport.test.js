@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('../auth/api.js', () => ({ authedGet: vi.fn() }))
 
 import { buildAccountExport, gatherLocalSections, readAllHostedHistory } from './accountExport.js'
+import { exportLocalDocs } from './docs.js'
 
 function memorySession(initial = {}) {
   const map = new Map(Object.entries(initial))
@@ -31,6 +32,7 @@ describe('gatherLocalSections', () => {
     expect(local).toEqual({
       profile: {}, savedJobs: [], liveCheckpoints: null, soloDrafts: null,
       careerDraft: {}, interviewKits: { schemaVersion: 1, kits: [], activeKitId: null },
+      documents: { localIndex: { schemaVersion: 1, storageKey: 'mm-docs', docs: [], omitted: 0, omittedChars: 0, budgetChars: 2000000 } },
       sessionHistory: { desktopWeb: [] },
     })
   })
@@ -97,12 +99,16 @@ describe('buildAccountExport', () => {
     const { fetchPage, seen } = stubFetch()
     const local = { savedJobs: [{ id: 'job-1' }], sessionHistory: { desktopWeb: [{ id: 'solo_1' }] } }
     const result = await buildAccountExport({
-      fetchPage, local, readHistoryPage: null, now: () => '2027-01-02T00:00:00.000Z',
+      fetchPage, local: { ...local, documents: { localIndex: { docs: [{ id: 'doc-1', text: 'resume text' }] } } },
+      readHistoryPage: null, now: () => '2027-01-02T00:00:00.000Z',
     })
 
     expect(result.counts).toEqual({
       hostedSessions: 104, hostedDocuments: 1, hostedCommercial: 101, localSessions: 1,
+      localDocuments: 1, localDocumentTextOmitted: 0,
     })
+    expect(result.complete).toBe(true)
+    expect(result.partial.truncatedSections).toEqual([])
     expect(result.generatedAt).toBe('2027-01-02T00:00:00.000Z')
     expect(result.notIncluded).toEqual(['byokProviderKeys', 'localRecordingMedia'])
     expect(result.local.savedJobs).toEqual([{ id: 'job-1' }])
@@ -138,6 +144,60 @@ describe('buildAccountExport', () => {
     })
     expect(result.local.sessionHistory.desktopWeb.map(row => row.id)).toEqual(['db_1', 'db_2'])
     expect(result.counts.localSessions).toBe(2)
+  })
+
+  it('reports a page-budget stop as a partial export instead of a quiet short file', async () => {
+    // Every page is full and the cursor never runs out: the loop must stop at the
+    // budget and say so.
+    const fetchPage = vi.fn(async path => {
+      if (path === '/me/export') return { version: 1, hosted: true }
+      if (path.startsWith('/me/export/sessions')) return { sessions: Array.from({ length: 100 }, (_, i) => ({ id: `s${i}` })), nextBefore: '2026-01-01T00:00:00.000Z' }
+      if (path.startsWith('/me/export/documents')) return { documents: [], nextBefore: null }
+      if (path.startsWith('/me/export/companion')) return { companion: [] }
+      if (path.startsWith('/me/export/commercial')) return { commercial: [], nextSkip: null }
+      if (path === '/me/export/usage') return { usage: [] }
+      throw new Error(`unexpected path ${path}`)
+    })
+    const result = await buildAccountExport({ fetchPage, local: { sessionHistory: { desktopWeb: [] } }, readHistoryPage: null })
+    expect(result.counts.hostedSessions).toBe(200 * 100)
+    expect(result.complete).toBe(false)
+    expect(result.partial.truncatedSections).toEqual(['sessions'])
+  })
+
+  it('merges the local document text the server has never seen', async () => {
+    vi.stubGlobal('sessionStorage', memorySession({ 'mm-active-account-scope': 'acct' }))
+    vi.stubGlobal('localStorage', memoryStorage({
+      'mm-docs::acct': JSON.stringify([
+        { id: 'd1', name: 'resume.pdf', type: 'resume', text: 'Twelve years designing services.', addedAt: '2026-12-01T00:00:00.000Z' },
+        { id: 'd2', name: 'notes', type: 'knowledge', text: 'private notes', kitId: 'kit-9', addedAt: '2026-12-02T00:00:00.000Z' },
+      ]),
+    }))
+    const local = gatherLocalSections()
+    const docs = local.documents.localIndex.docs
+    expect(docs.map(d => d.id).sort()).toEqual(['d1', 'd2'])
+    expect(docs.find(d => d.id === 'd2').kitId).toBe('kit-9')
+    expect(docs.find(d => d.id === 'd1').text).toContain('Twelve years')
+    expect(local.documents.localIndex.omitted).toBe(0)
+
+    const fetchPage = vi.fn(async path => (path === '/me/export'
+      ? { version: 1, hosted: false, profile: {} }
+      : path === '/me/export/usage' ? { usage: [] } : { commercial: [], nextSkip: null }))
+    const result = await buildAccountExport({ fetchPage, readHistoryPage: null })
+    expect(result.counts.localDocuments).toBe(2)
+  })
+
+  it('honours the text budget and counts what it left out', () => {
+    vi.stubGlobal('sessionStorage', memorySession({ 'mm-active-account-scope': 'acct' }))
+    vi.stubGlobal('localStorage', memoryStorage({
+      'mm-docs::acct': JSON.stringify([
+        { id: 'big', name: 'huge', type: 'knowledge', text: 'x'.repeat(5), addedAt: '2026-12-02T00:00:00.000Z' },
+        { id: 'small', name: 'small', type: 'knowledge', text: 'yy', addedAt: '2026-12-01T00:00:00.000Z' },
+      ]),
+    }))
+    const indexed = exportLocalDocs({ maxChars: 5 })
+    expect(indexed.docs.map(d => d.id)).toEqual(['big'])
+    expect(indexed.omitted).toBe(1)
+    expect(indexed.omittedChars).toBe(2)
   })
 
   it('never invents a credential field in the export document', async () => {

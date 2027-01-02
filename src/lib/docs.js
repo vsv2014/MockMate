@@ -93,6 +93,33 @@ export function listKitDocs(kitId) {
   if (!kitId) return []
   return load().filter(doc => belongsToScope(doc, kitId)).map(toMeta)
 }
+// Account export: the raw local records, text included. `listDocs` deliberately
+// strips text for the UI, so an export built from it would name a document the
+// user cannot read back. Newest first, bounded by character budget: anything
+// over the budget is reported in `omitted`, never dropped silently.
+export const EXPORT_DOC_CHAR_BUDGET = 2_000_000
+
+export function exportLocalDocs({ maxChars = EXPORT_DOC_CHAR_BUDGET } = {}) {
+  const ordered = load().slice().sort((a, b) => String(b?.addedAt || '').localeCompare(String(a?.addedAt || '')))
+  const docs = []
+  let used = 0
+  let omitted = 0
+  let omittedChars = 0
+  for (const doc of ordered) {
+    if (!doc || typeof doc !== 'object') continue
+    const chars = (doc.text || '').length
+    if (used + chars > maxChars) { omitted += 1; omittedChars += chars; continue }
+    used += chars
+    docs.push({
+      id: doc.id, name: doc.name, type: doc.type, source: doc.source || 'local',
+      ...(doc.kitId ? { kitId: doc.kitId } : {}),
+      addedAt: doc.addedAt ?? null, selected: doc.selected !== false,
+      chars, text: doc.text || '',
+    })
+  }
+  return { schemaVersion: 1, storageKey: KEY, docs, omitted, omittedChars, budgetChars: maxChars }
+}
+
 export function getSelectedDocIds() { return load().filter(d => !d.kitId && d.selected !== false).map(d => d.id) }
 export function getKitSelectedDocIds(kitId) {
   if (!kitId) return []
