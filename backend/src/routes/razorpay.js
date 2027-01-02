@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import { Router } from 'express'
 import { requireAuth } from '../middleware/auth.js'
 import { store } from '../store.js'
+import { resolveCheckout, planForProviderPriceId } from '../checkoutPlans.js'
 import { getCreditPack, parseCreditPacks } from '../commercial.js'
 import { activateCreditPurchase, checkoutAttribution, recordRefund, recordSettlement } from '../commercialService.js'
 
@@ -69,6 +70,9 @@ async function syncSubscription(eventType, entity, paymentEntity, request) {
   if (existing && userId && String(existing.userId) !== String(userId)) {
     throw new Error('Razorpay subscription belongs to another account')
   }
+  if (existing?.data?.planId && current.plan_id && existing.data.planId !== current.plan_id) {
+    return { activated: false, reason: 'subscription_plan_mismatch', record: existing }
+  }
   const data = {
     ...(existing?.data || {}), provider: 'razorpay', providerEventId: current.id,
     planId: current.plan_id || existing?.data?.planId || null,
@@ -87,8 +91,11 @@ async function syncSubscription(eventType, entity, paymentEntity, request) {
 
   if (eventType === 'subscription.charged') {
     if (!paymentEntity?.id) return { activated: false, reason: 'missing_payment', record }
-    const configuredPlanId = String(process.env.RAZORPAY_SUBSCRIPTION_PLAN_ID || '').trim()
-    const expectedPlanId = configuredPlanId || existing?.data?.planId
+    const mapped = planForProviderPriceId('razorpay', current.plan_id)
+    if (!mapped) return { activated: false, reason: 'subscription_price_unknown', record }
+    // The record is written by the server at checkout, so it is authoritative;
+    // pre-upgrade records must still map to a configured catalog price.
+    const expectedPlanId = existing?.data?.planId || current.plan_id
     if (!expectedPlanId || current.plan_id !== expectedPlanId || !['active', 'authenticated'].includes(current.status)) {
       return { activated: false, reason: 'subscription_plan_or_state_mismatch', record }
     }
@@ -101,7 +108,17 @@ async function syncSubscription(eventType, entity, paymentEntity, request) {
       return { activated: false, reason: 'payment_not_captured_or_linked', record }
     }
     const expiry = current.current_end ? new Date(Number(current.current_end) * 1000).toISOString() : null
-    await store().updateUser(user.id, { plan: 'pro', planExpiry: expiry })
+    // The server-owned provider-price mapping, not externally supplied notes,
+    // determines the entitlement. New checkouts also bind amount and currency.
+    if (existing?.data?.amountMinor != null &&
+      (Number(payment.amount) !== existing.data.amountMinor || String(payment.currency).toUpperCase() !== existing.data.currency)) {
+      return { activated: false, reason: 'subscription_amount_or_currency_mismatch', record }
+    }
+    if (existing?.data?.mockmatePlan && existing.data.mockmatePlan !== mapped.planId) {
+      return { activated: false, reason: 'subscription_entitlement_mismatch', record }
+    }
+    const grantedPlan = mapped.planId
+    await store().updateUser(user.id, { plan: grantedPlan, planExpiry: expiry })
     await recordSettlement({
       provider: 'razorpay', eventId: payment.id, userId: user.id, purchaseKind: 'subscription',
       currency: payment.currency, grossMinor: payment.amount, feesMinor: null, aiCostMinor: null,
@@ -200,10 +217,25 @@ router.post('/checkout', requireAuth, async (req, res) => {
 
 router.post('/subscription/checkout', requireAuth, async (req, res) => {
   if (!configured()) return res.status(501).json({ error: 'Razorpay checkout is not configured on this server.' })
-  if (!process.env.RAZORPAY_WEBHOOK_SECRET) return res.status(503).json({ error: 'Razorpay subscription checkout requires a verified webhook secret.' })
-  const planId = String(process.env.RAZORPAY_SUBSCRIPTION_PLAN_ID || '').trim()
-  if (!planId) return res.status(503).json({ error: 'Razorpay subscription plan is not configured.' })
-  const totalCount = Number(process.env.RAZORPAY_SUBSCRIPTION_TOTAL_COUNT || 12)
+  if (!String(process.env.RAZORPAY_WEBHOOK_SECRET || '').trim()) return res.status(503).json({ error: 'Razorpay subscription checkout requires a verified webhook secret.' })
+  // Server-owned resolution: the client chooses the plan, never the price.
+  let resolved
+  try {
+    resolved = resolveCheckout({
+      provider: 'razorpay',
+      planId: req.body?.planId || req.body?.plan || 'pro',
+      currency: req.body?.currency || undefined,
+      interval: req.body?.interval || undefined,
+    })
+  } catch (error) {
+    return res.status(error.status || 400).json({ error: error.message, code: error.code })
+  }
+  const planId = resolved.priceId
+  // Razorpay needs an explicit cycle count per subscription. Annual plans bill
+  // 12 months per cycle, so a repeat count of 5 covers five annual renewals.
+  const defaultCount = resolved.interval === 'year' ? 5 : 12
+  const totalCount = Number(process.env[`RAZORPAY_SUBSCRIPTION_TOTAL_COUNT_${resolved.interval.toUpperCase()}`]
+    || process.env.RAZORPAY_SUBSCRIPTION_TOTAL_COUNT || defaultCount)
   if (!Number.isSafeInteger(totalCount) || totalCount < 1 || totalCount > 1200) {
     return res.status(503).json({ error: 'Razorpay subscription cycle count is invalid.' })
   }
@@ -221,18 +253,26 @@ router.post('/subscription/checkout', requireAuth, async (req, res) => {
         plan_id: planId, total_count: totalCount, quantity: 1, customer_notify: true,
         notes: {
           mockmateUserId: String(user.id),
+          mockmatePlan: resolved.planId,
+          mockmateCurrency: resolved.currency,
+          mockmateInterval: resolved.interval,
           ...(attribution.referralCode ? { referralCode: attribution.referralCode } : {}),
         },
       },
     })
     const data = {
       provider: 'razorpay', providerEventId: subscription.id, planId,
+      mockmatePlan: resolved.planId, currency: resolved.currency, interval: resolved.interval, amountMinor: resolved.amountMinor,
       status: subscription.status, paidCount: Number(subscription.paid_count || 0), totalCount,
       currentStart: subscription.current_start || null, currentEnd: subscription.current_end || null,
       referralCode: attribution.referralCode || null,
     }
     await store().putCommercialRecord({ id: subscriptionRecordId(subscription.id), kind: 'subscription', userId: user.id, referrerUserId: null, data })
-    res.json({ subscriptionId: subscription.id, keyId: process.env.RAZORPAY_KEY_ID, planId, shortUrl: subscription.short_url || null })
+    res.json({
+      subscriptionId: subscription.id, keyId: process.env.RAZORPAY_KEY_ID, planId,
+      plan: resolved.planId, currency: resolved.currency, interval: resolved.interval,
+      amountMinor: resolved.amountMinor, shortUrl: subscription.short_url || null,
+    })
   } catch (error) {
     if (error?.status || ['REFERRAL_NOT_FOUND', 'SELF_REFERRAL'].includes(error?.code)) {
       return res.status(error.status || (error.code === 'SELF_REFERRAL' ? 409 : 400)).json({ error: error.message, code: error.code })

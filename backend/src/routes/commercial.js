@@ -1,11 +1,14 @@
 import { Router } from 'express'
 import { rateLimit } from 'express-rate-limit'
 import { requireAuth } from '../middleware/auth.js'
+import { store } from '../store.js'
+import { effectivePlan, limitFor } from '../plans.js'
 import {
   claimReferral, getCreditStatus, getGrowthSummary, getReferralDashboard,
   recordGrowthEvent, validatePromotion,
 } from '../commercialService.js'
 import { parseCreditPacks } from '../commercial.js'
+import { publicCatalog, entitlementDetailFor, normalizeCurrency } from '../../../shared/commercial/catalog.js'
 
 const router = Router()
 const discoveryLimiter = rateLimit({
@@ -21,6 +24,41 @@ function failure(res, error, fallback = 'Could not complete that request.') {
   const status = Number(error?.status) || (error?.code === 'REFERRAL_NOT_FOUND' ? 404 : 400)
   return res.status(status).json({ error: status >= 500 ? fallback : error.message, code: error?.code })
 }
+
+/**
+ * Public price/allowance catalog. Deliberately unauthenticated (the website and
+ * pricing page need it) and deliberately free of provider price IDs, env names,
+ * merchant identifiers and internal margin figures.
+ */
+router.get('/catalog', (req, res) => {
+  try {
+    const currency = normalizeCurrency(req.query?.currency || undefined)
+    res.set('Cache-Control', 'public, max-age=300')
+    res.json(publicCatalog({ currency }))
+  } catch (error) {
+    res.status(400).json({ error: 'Unsupported currency.', code: error.code || 'CURRENCY_UNSUPPORTED' })
+  }
+})
+
+/**
+ * The signed-in account's effective entitlements. Client gating is cosmetic;
+ * this exists so the UI can describe the truth and support can debug it.
+ */
+router.get('/entitlements', requireAuth, async (req, res) => {
+  try {
+    const user = await store().findUserById(req.userId)
+    if (!user) return res.status(401).json({ error: 'Account not found' })
+    const plan = effectivePlan(user)
+    res.json({
+      plan,
+      storedPlan: user.plan || 'free',
+      planExpiry: user.planExpiry || null,
+      allowances: limitFor(plan),
+      entitlements: entitlementDetailFor(plan),
+      credits: await getCreditStatus(req.userId).catch(() => null),
+    })
+  } catch (error) { failure(res, error, 'Could not load your plan entitlements.') }
+})
 
 router.get('/referrals', requireAuth, async (req, res) => {
   try { res.json({ referral: await getReferralDashboard(req.userId) }) }

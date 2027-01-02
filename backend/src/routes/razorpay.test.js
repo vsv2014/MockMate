@@ -86,6 +86,23 @@ describe('Razorpay readiness', () => {
     expect(await store().listCommercialRecords({ kind: 'revenue', userId: user.id })).toHaveLength(1)
   })
 
+  it('grants the configured tier instead of notes and rejects a mismatched captured amount', async () => {
+    process.env.RAZORPAY_PLAN_ID_STUDENT_INR_MONTH = 'plan_student'
+    const user = await store().createUser({ email: 'razorpay-student@example.invalid' })
+    await store().putCommercialRecord({ id: 'subscription:razorpay:sub_student', kind: 'subscription', userId: user.id,
+      data: { planId: 'plan_student', mockmatePlan: 'student', amountMinor: 100000, currency: 'INR', status: 'authenticated' } })
+    let amount = 100
+    const request = async path => path.startsWith('/subscriptions/')
+      ? { id: 'sub_student', plan_id: 'plan_student', status: 'active', notes: { mockmateUserId: user.id, mockmatePlan: 'pro' } }
+      : { id: 'pay_student', status: 'captured', subscription_id: 'sub_student', amount, currency: 'INR' }
+    const event = { event: 'subscription.charged', payload: { subscription: { entity: { id: 'sub_student' } }, payment: { entity: { id: 'pay_student' } } } }
+    expect(await handleRazorpayEvent(event, { request })).toMatchObject({ activated: false, reason: 'subscription_amount_or_currency_mismatch' })
+    expect((await store().findUserById(user.id)).plan).toBe('free')
+    amount = 100000
+    expect(await handleRazorpayEvent(event, { request })).toMatchObject({ activated: true })
+    expect((await store().findUserById(user.id)).plan).toBe('student')
+  })
+
   it('waits for a processed refund before changing credits or the ledger', async () => {
     const user = await store().createUser({ email: 'razorpay-refund@example.invalid' })
     await store().applyCreditPurchase(user.id, { purchaseId: 'razorpay:order_refund', llmCalls: 10, sttSeconds: 0 })

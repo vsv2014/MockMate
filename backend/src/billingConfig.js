@@ -1,4 +1,5 @@
 import { parseCreditPacks } from './commercial.js'
+import { configuredPrices } from './checkoutPlans.js'
 
 const present = (env, name) => Boolean(String(env?.[name] || '').trim())
 
@@ -7,7 +8,7 @@ function hasCreditPacks(env, provider) {
 }
 
 export function stripeSubscriptionCheckoutReady(env = process.env) {
-  return present(env, 'STRIPE_SECRET_KEY') && present(env, 'STRIPE_WEBHOOK_SECRET') && present(env, 'STRIPE_PRICE_ID')
+  return present(env, 'STRIPE_SECRET_KEY') && present(env, 'STRIPE_WEBHOOK_SECRET') && configuredPrices('stripe', env).length > 0
 }
 
 export function stripeCreditCheckoutReady(env = process.env) {
@@ -21,7 +22,7 @@ export function razorpayCreditCheckoutReady(env = process.env) {
 
 export function razorpaySubscriptionCheckoutReady(env = process.env) {
   return present(env, 'RAZORPAY_KEY_ID') && present(env, 'RAZORPAY_KEY_SECRET')
-    && present(env, 'RAZORPAY_WEBHOOK_SECRET') && present(env, 'RAZORPAY_SUBSCRIPTION_PLAN_ID')
+    && present(env, 'RAZORPAY_WEBHOOK_SECRET') && configuredPrices('razorpay', env).length > 0
 }
 
 // Capabilities describe a complete flow, not merely the presence of a provider
