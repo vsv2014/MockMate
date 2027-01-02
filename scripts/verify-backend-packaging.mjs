@@ -106,6 +106,18 @@ check(/HOST\s*=\s*"0\.0\.0\.0"/.test(railway), 'railway.toml must set HOST=0.0.0
 check(/MOCKMATE_HOSTED\s*=\s*"1"/.test(railway), 'railway.toml must set MOCKMATE_HOSTED=1')
 check(/TRUST_PROXY_HOPS\s*=\s*"1"/.test(railway), 'railway.toml must set TRUST_PROXY_HOPS=1')
 
+/* ── Startup logging hygiene ────────────────────────────────────────────────── */
+
+// dotenv 18 writes "◇ injected env (0) from ..." to stderr even when no .env
+// exists. Railway classifies stderr as error-level logs, so an unquieted call
+// produces a false "error" entry on every clean deployment boot.
+check(/dotenv\.config\(\{[^}]*\bquiet:\s*true\b/s.test(serverJs),
+  'backend/server.js must pass quiet: true to dotenv.config so startup banners do not land on stderr')
+check(/DOTENV_QUIET\s*=\s*"true"/.test(railway),
+  'railway.toml must set DOTENV_QUIET=true as defense-in-depth against stderr startup banners')
+check(/DOTENV_QUIET=true/.test(dockerfile),
+  'Dockerfile must set DOTENV_QUIET=true so non-Railway container runs also stay quiet')
+
 // No duplicate keys inside a table.
 const seen = new Map()
 let table = 'root'

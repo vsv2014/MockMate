@@ -89,4 +89,13 @@ describe('backend container packaging', () => {
     expect(ignore).toMatch(/^node_modules$/m)
     expect(ignore).toMatch(/^\.git$/m)
   })
+
+  it('keeps dotenv startup banners off stderr so clean boots do not log false errors', () => {
+    const server = fs.readFileSync(path.join(ROOT, 'backend/server.js'), 'utf8')
+    expect(server).toMatch(/dotenv\.config\(\{[^}]*\bquiet:\s*true\b/s)
+    const railway = fs.readFileSync(path.join(ROOT, 'railway.toml'), 'utf8')
+    expect(railway).toMatch(/DOTENV_QUIET\s*=\s*"true"/)
+    const dockerfile = fs.readFileSync(path.join(ROOT, 'backend/Dockerfile'), 'utf8')
+    expect(dockerfile).toMatch(/DOTENV_QUIET=true/)
+  })
 })

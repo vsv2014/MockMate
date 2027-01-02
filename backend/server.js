@@ -34,7 +34,10 @@ const MM_DATA_DIR = process.env.MOCKMATE_DATA_DIR
   || (process.platform === 'darwin' ? path.join(os.homedir(), 'Library', 'Application Support', 'mockmate')
     : process.platform === 'win32' ? path.join(process.env.APPDATA || os.homedir(), 'mockmate')
       : path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'mockmate'))
-try { dotenv.config({ path: path.join(MM_DATA_DIR, '.env') }) } catch {}
+// `quiet: true` suppresses dotenv 18's "◇ injected env (N) from ..." banner.
+// dotenv writes that banner to stderr even when the file is absent (0 vars),
+// and Railway's log collector tags stderr lines as error-level entries.
+try { dotenv.config({ path: path.join(MM_DATA_DIR, '.env'), quiet: true }) } catch {}
 
 const PUBLIC_BIND = isPublicBind()
 const HOSTED_ENV = envFlag('MOCKMATE_HOSTED')

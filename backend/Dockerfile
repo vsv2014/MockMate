@@ -53,6 +53,7 @@ ENV NODE_ENV=production \
     PORT=4000 \
     MOCKMATE_HOSTED=1 \
     TRUST_PROXY_HOPS=1 \
+    DOTENV_QUIET=true \
     MOCKMATE_DATA_DIR=/data
 
 WORKDIR /app
