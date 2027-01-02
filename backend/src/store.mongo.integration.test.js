@@ -310,7 +310,9 @@ describeMongo('real Mongo managed STT ticket contract', () => {
         userId: other.id, streamId: `other-${crypto.randomUUID()}`, ownerId: 'owner-b', ttlMs: 60_000,
       })
       updateOne.mockClear()
-      await expect(store().deleteUser(user.id, { session })).resolves.toBe(true)
+      await session.withTransaction(async () => {
+        await expect(store().deleteUser(user.id, { session })).resolves.toBe(true)
+      })
       expect(updateOne).toHaveBeenCalledWith(
         { _id: 'global' },
         { $pull: { claims: { userId: String(user.id) } } },
