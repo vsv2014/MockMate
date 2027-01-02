@@ -13,7 +13,7 @@ const candidate = p.testCandidate
 const r = p.published
 const prefix = 'https://github.com/vsv2014/MockMate/releases/'
 verify(p.schemaVersion === 1 && p.sourceVersion === pkg.version, 'source version drift')
-verify(mobile.version === mobileLock.version && mobile.version === mobileLock.packages?.['']?.version && mobile.version === expo.version, 'mobile package/lock/Expo version drift')
+verify(mobile.version === pkg.version && mobile.version === mobileLock.version && mobile.version === mobileLock.packages?.['']?.version && mobile.version === expo.version, 'mobile package/lock/Expo version drift')
 if (candidate) {
   verify(candidate.version === pkg.version && candidate.version === mobile.version, 'coordinated candidate version drift')
   verify(candidate.status === 'pending-validation' && candidate.published === false && candidate.ios === 'unsigned-simulator-only' && ['preview-only', 'production-available'].includes(candidate.web), 'candidate must not claim published or signed device availability')
@@ -33,7 +33,7 @@ for (const [name, content] of [['landing', landing], ['dashboard', dashboard], [
 }
 for (const id of ['nav-download', 'hero-download', 'cta-download', 'mobile-download']) {
   const link = [...landing.matchAll(/<a\b[^>]*>/g)].map(m => m[0]).find(a => a.includes('id="' + id + '"'))
-  verify(link?.includes('href="' + r.url + '"'), id + ' is not using the verified release')
+  verify(link?.includes('href="/download.html"'), id + ' must use the centralized download page')
 }
 if (candidate) {
   const marker = 'v' + candidate.version + ' native test candidate — not publicly released'
@@ -45,7 +45,7 @@ if (candidate) {
   }
 }
 verify(dashboard.includes(r.checksum) && readme.includes(r.installer) && readme.includes(r.checksum), 'checksum or installer link missing')
-verify(landing.includes('NEW IN SOURCE · NOT IN THE PUBLISHED INSTALLER') && p.sourceFeatures.designRehearsal.availability === 'source-only' && readme.includes('not included in the December 3 installer'), 'source-only feature disclosure missing')
+verify(landing.includes('SOURCE FEATURE · VALIDATION TRACKED SEPARATELY') && p.sourceFeatures.designRehearsal.availability === 'source-only' && readme.includes('not included in the December 3 installer'), 'source-only feature disclosure missing')
 const localRecording = p.sourceFeatures.localRecording
 verify(localRecording?.availability === 'source-only' && localRecording?.platform === 'Windows-first'
   && localRecording?.participantNoticeRequired === true && localRecording?.sendsParticipantNotification === false
@@ -57,7 +57,7 @@ verify(localRecording?.availability === 'source-only' && localRecording?.platfor
   && localRecording?.releaseValidation === 'pending', 'local recording release metadata must describe encrypted source-only behavior with pending gates')
 verify(landing.includes('Local session recording') && landing.includes('does not send a recording notification to participants')
   && dashboard.includes('does not send a recording notification to participants')
-  && readme.includes('does not send a recording notification to participants') && readme.includes('not included in the published preview'),
+  && readme.includes('does not send a recording notification to participants') && readme.includes('not included in the December 3 preview'),
 'local recording availability or participant notice disclosure missing')
 for (const [name, content] of [['landing', landing], ['dashboard', dashboard], ['README', readme]]) {
   const disclosure = content.toLowerCase()

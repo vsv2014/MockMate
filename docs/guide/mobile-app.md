@@ -10,7 +10,7 @@ MockMate's mobile companion is in **private beta**. There is no general store re
 | iOS | Unsigned simulator builds only; physical devices need signing |
 | Desktop + web | The primary surfaces — see [Get MockMate](getting-started.md) |
 
-Version numbers move together across desktop, web, mobile app metadata, and lockfiles for coordinated QA. The published v1.7.0 Windows installer remains unchanged by test candidates.
+Version numbers move together across desktop, web, mobile app metadata, and lockfiles for coordinated QA. A CI test candidate never changes the published Windows installer.
 
 ## Running the mobile project
 

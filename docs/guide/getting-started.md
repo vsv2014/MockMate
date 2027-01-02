@@ -3,20 +3,20 @@
 MockMate is a desktop-first AI workspace for interview preparation, practice, session review, and career tools. This page gets you from nothing to your first practice session.
 
 > [!NOTE]
-> The current public installer is the **v1.7.0 unsigned Windows x64 preview**. It uses your own AI provider keys (BYOK) and updates manually. The source in this repository is v1.7.1 — newer changes merged after the preview are not in that installer yet.
+> The public installer is an unsigned Windows x64 preview. It uses your own AI provider keys (BYOK) and updates manually. The [download page](/download.html) lists the current source and verified published version; changes after the preview commit may not be in its installer.
 
 ## Download the Windows preview
 
-1. Open the [v1.7.0 release page](https://github.com/vsv2014/MockMate/releases/tag/v1.7.0).
-2. Download `MockMate-Personal-Preview-1.7.0-UNSIGNED.exe`.
+1. Open the [current download page](/download.html) and select Windows.
+2. Download the listed installer and its accompanying SHA256SUMS.txt.
 3. Verify the download against the published checksum:
 
 ```bash
 # Windows PowerShell — compare the hash, then check SHA256SUMS.txt
-Get-FileHash .\MockMate-Personal-Preview-1.7.0-UNSIGNED.exe -Algorithm SHA256
+Get-FileHash -LiteralPath (Read-Host "Path to the downloaded installer") -Algorithm SHA256
 ```
 
-The expected SHA-256 is published in [SHA256SUMS.txt](https://github.com/vsv2014/MockMate/releases/download/v1.7.0/SHA256SUMS.txt). Only continue if the hashes match.
+The expected SHA-256 is published in the release-linked SHA256SUMS.txt on the [download page](/download.html). Only continue if the hashes match.
 
 > [!WARNING]
 > This preview is unsigned, so Windows SmartScreen may warn or block installation. Verify the checksum first, and only install if you trust the source. There is currently no public macOS or Linux installer.
@@ -28,7 +28,7 @@ The expected SHA-256 is published in [SHA256SUMS.txt](https://github.com/vsv2014
 | Windows x64 | Unsigned preview installer available |
 | macOS | Source only — no public installer yet |
 | Linux | Source only — no public installer yet |
-| Web | The v1.7.1 web application is available; native installers are separate |
+| Web | Web is deployed independently; native installers are separate |
 | Mobile | Private beta — see [Mobile companion](mobile-app.md) |
 
 Availability is tracked in full on the [download page](/download.html) and in the [validation record](../evidence/VALIDATION_STATUS.md). CI success alone is never presented as physical-device acceptance.

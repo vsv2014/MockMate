@@ -2,7 +2,7 @@
 
 ## Which platforms are publicly available?
 
-The current public installer is the **v1.7.0 unsigned Windows x64 preview** (published 2026-12-03). It requires your own provider keys and manual updates; Windows SmartScreen may warn or block it. macOS and Linux are source-only, mobile is a private beta, and the v1.7.1 web app is available. Details: [Get MockMate](getting-started.md).
+The current public installer is an unsigned Windows x64 preview (see [current version](/download.html)). It requires your own provider keys and manual updates; Windows SmartScreen may warn or block it. macOS and Linux are source-only, mobile is a private beta, and the website is deployed independently. Details: [Get MockMate](getting-started.md).
 
 ## Do I need to pay for an AI provider?
 
@@ -14,7 +14,7 @@ Free tiers cap tokens per minute. After roughly 15 answers (or ~60k tokens), the
 
 ## Is local session recording included in the download?
 
-No. Recording is source-only and Windows-first, not in the v1.7.0 installer, with capture/codec/packaging gates still open. When present, media stays on-device and encrypted at rest. See [Live companion](live-companion.md).
+No. Recording is Windows-first and was absent from the December 3 preview. Check release notes and capture/codec/packaging gates for the exact build. When present, media stays on-device and encrypted at rest. See [Live companion](live-companion.md).
 
 ## Does MockMate notify participants when recording?
 

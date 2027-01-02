@@ -2,7 +2,7 @@ name: Personal Android APK (no store publication)
 
 on:
   push:
-    branches: [ci/android-personal-build-20261217, 'release/test-v*']
+    branches: [main, ci/android-personal-build-20261217, 'release/test-v*']
     paths:
       - '.github/workflows/mobile-personal-apk.yml'
       - 'mobile/**'
@@ -26,18 +26,23 @@ concurrency:
 
 jobs:
   build:
-    if: github.repository == 'vsv2014/MockMate'
+    if: github.repository == 'vsv2014/MockMate' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 75
     environment: mobile-beta
     env:
       CI: 'true'
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
       EXPO_PUBLIC_API_BASE: ${{ vars.EXPO_PUBLIC_API_BASE }}
     defaults:
       run:
         working-directory: mobile
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify exact candidate commit
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
       - uses: actions/setup-node@v6
         with:
           node-version: 24
@@ -128,7 +133,7 @@ jobs:
           grep -Fq "versionName='$version'" "$dest/APK-METADATA.txt"
           unzip -Z1 "$output" > "$RUNNER_TEMP/mockmate-apk-entries.txt"
           grep -Fx 'assets/index.android.bundle' "$RUNNER_TEMP/mockmate-apk-entries.txt" >/dev/null
-          printf 'Source commit: %s\nPersonal testing only; not a store release. Signing keys may change between builds. Physical-device testing is still required.\n' "$GITHUB_SHA" > "$dest/BUILD-NOTICE.txt"
+          printf 'Source commit: %s\nPersonal testing only; not a store release. Signing keys may change between builds. Physical-device testing is still required.\n' "$EXPECTED_HEAD" > "$dest/BUILD-NOTICE.txt"
           if [[ -z "$EXPO_PUBLIC_API_BASE" ]]; then
             echo 'Backend: unconfigured; launch/UI testing only. Login, history, transcription and companion cannot work.' >> "$dest/BUILD-NOTICE.txt"
           else
@@ -159,13 +164,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mockmate-mobile-diagnostics-${{ github.sha }}
+          name: mockmate-mobile-diagnostics-${{ github.event.pull_request.head.sha || github.sha }}
           path: artifacts/mobile-diagnostics/
           if-no-files-found: warn
           retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
-          name: mockmate-android-personal-${{ github.sha }}
+          name: mockmate-android-personal-${{ github.event.pull_request.head.sha || github.sha }}
           path: artifacts/mobile-personal/
           if-no-files-found: error
           retention-days: 7

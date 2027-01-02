@@ -4,7 +4,7 @@
 
 # MockMate documentation
 
-**Published installer:** v1.7.0 unsigned Windows preview (December 3, 2026). **Source:** v1.7.1 and newer merged work — including source-only features not in that installer. Read [release information](RELEASE.md) and [validation status](evidence/VALIDATION_STATUS.md) before making availability or readiness claims. Dated reviews preserve original status and do not supersede current guides.
+**Published installer and source:** see the [generated release facts](DISTRIBUTION_REGISTRY.md) and [download page](https://mock-mate-theta-nine.vercel.app/download.html). Native test candidates do not change published availability. Read [release information](RELEASE.md) and [validation status](evidence/VALIDATION_STATUS.md) before making availability or readiness claims. Dated reviews preserve original status and do not supersede current guides.
 
 ## Documentation site
 

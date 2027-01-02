@@ -2,9 +2,24 @@ name: Mobile beta builds
 
 on:
   # Blast-radius review fix: mobile changes get an automatic PR verification gate
-  # (the `verify` job below is secret-free and PR-safe; the `build` job still runs
+  # (the `verify` job below is secret-free and PR/main-safe; the `build` job still runs
   # only on workflow_dispatch with the mobile-beta environment).
   pull_request:
+    paths:
+      - 'mobile/**'
+      - 'shared/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'scripts/architecture-boundaries.config.json'
+      - 'scripts/verify-architecture-boundaries.mjs'
+      - 'scripts/verify-architecture-boundaries.test.js'
+      - 'scripts/duplication-budget.config.json'
+      - 'scripts/verify-duplication.mjs'
+      - 'scripts/verify-duplication.test.js'
+      - 'scripts/test-utils/**'
+      - '.github/workflows/mobile-beta.yml'
+  push:
+    branches: [main]
     paths:
       - 'mobile/**'
       - 'shared/**'
@@ -132,11 +147,11 @@ jobs:
           if [ "$SUBMIT_TESTFLIGHT" = true ]; then args+=(--auto-submit-with-profile production); fi
           eas "${args[@]}"
 
-  # Same-repository PRs only, no Apple credentials or publication. Signed device
+  # Same-repository PRs and mobile-relevant merges to main; no Apple credentials or publication. Signed device
   # builds continue through the separately authorized EAS workflow above.
   ios-simulator:
     needs: verify
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: macos-26
     timeout-minutes: 60
     env:
@@ -147,7 +162,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@v6
         with:
           node-version: 24
@@ -162,7 +177,7 @@ jobs:
           xcrun --sdk iphonesimulator --show-sdk-path
       - name: Confirm exact test revision
         env:
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
       - run: npm ci
       - run: npm run typecheck && npm test
@@ -181,7 +196,7 @@ jobs:
       - name: Verify and archive simulator-only product
         shell: bash
         env:
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           apps=("$RUNNER_TEMP/mockmate-ios-build/Build/Products/Release-iphonesimulator/"*.app)
@@ -200,7 +215,7 @@ jobs:
           (cd "$dest" && shasum -a 256 ./*.zip > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         with:
-          name: mockmate-ios-simulator-${{ github.event.pull_request.head.sha }}
+          name: mockmate-ios-simulator-${{ github.event.pull_request.head.sha || github.sha }}
           path: artifacts/ios-simulator/
           if-no-files-found: error
           retention-days: 7
