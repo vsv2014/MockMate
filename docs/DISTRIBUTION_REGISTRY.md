@@ -183,3 +183,32 @@ Do not resubmit the existing MIT skills as a paid product.
 The nine canonical Skill manifests and both packaged agent marketplace manifests are structurally aligned. The strengthened packager rejects unexpected/nonportable files, hidden paths and symlinks before reading; the offline `node scripts/verify-partner-skill-install.mjs` check uses an independent system ZIP reader, extracts each canonical package to a fresh isolated agent skills directory, validates every byte and removes the sandbox. This checks manual installation **only**, not discovery/execution by any external agent, a publisher's eligibility, an ANG listing refresh or Agensi/Agent Skill Exchange acceptance.
 
 Public channel references rechecked: [ANG publisher guide](https://angskills.com/earn), [ANG agent installer page](https://angskills.com/app), [Agent Skill Exchange catalog](https://github.com/agentskillexchange/skills) and [review context](https://agentskillexchange.com/how-we-verify-ai-agent-skills-safety-reliability/). No marketplace user account, publication, review submission or payouts accessed. See `PARTNER_ACCEPTANCE.md` for specific acceptance evidence and remaining gates; existing dated historical evidence is retained.
+
+## Generated release facts
+
+Every value below is generated from `release/release.json` by
+`scripts/release-metadata.mjs`. Do not edit between the markers: `npm run release:check`
+fails when a derived file drifts, and `npm run release:write` regenerates it.
+
+<!-- BEGIN GENERATED: release-facts -->
+_Generated from `release/release.json` by `scripts/release-metadata.mjs` — do not edit between markers. Run `npm run release:write`; CI (`npm run release:check`) fails on drift._
+
+| Fact | Value |
+| --- | --- |
+| Source version | 1.8.0 |
+| Published tag | v1.7.0 (2026-12-03) |
+| Channel | unsigned Windows x64 preview |
+| Installer asset | `MockMate-Personal-Preview-1.7.0-UNSIGNED.exe` |
+| Installer URL | https://github.com/vsv2014/MockMate/releases/download/v1.7.0/MockMate-Personal-Preview-1.7.0-UNSIGNED.exe |
+| Checksum URL | https://github.com/vsv2014/MockMate/releases/download/v1.7.0/SHA256SUMS.txt |
+| SHA-256 | `f49c50d8ce84dc23e74bfd14593691b912a22b9cdb38a629d2042dd3ef97c5aa` |
+| Source commit | `e411dcff790cf2c86e76e934598b4b61b571c14b` |
+| Manual update | yes |
+| BYOK only | yes |
+
+| Platform | Availability |
+| --- | --- |
+| windows | preview |
+| macos | source-only |
+| linux | source-only |
+<!-- END GENERATED: release-facts -->

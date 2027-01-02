@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Download — MockMate</title>
-<meta name="description" content="Download MockMate: v1.7.0 unsigned Windows x64 preview with checksums, or install the free Agent Skills with one command. Honest platform availability." />
+<meta name="description" content="Download MockMate: the unsigned Windows x64 preview with checksums, or install the free Agent Skills with one command. Honest platform availability." />
 <link rel="icon" href="/icon.png" />
 <style>
 :root{--bg:#f4f0e9;--bg2:#efe9df;--paper:#fbf9f4;--surface:#fff;--ink:#1c1a16;--muted:#6d685e;--faint:#a39d91;--border:rgba(28,26,22,.10);--border2:rgba(28,26,22,.16);--accent:#0d9488;--accent2:#0f766e;--soft:rgba(13,148,136,.10);--green:#1f7a52;--amber:#a16207;--shadow:0 18px 40px -16px rgba(28,26,22,.18);--radius:18px}
@@ -75,13 +75,23 @@ footer a{color:var(--accent2)}
 <footer>MockMate — AI-powered professional readiness and rehearsal. · <a href="/">Home</a> · <a href="/skills.html">Skills</a> · <a href="https://github.com/vsv2014/MockMate/blob/main/docs/evidence/VALIDATION_STATUS.md" target="_blank" rel="noopener">Validation status</a></footer>
 <script>
 (function () {
+  /* BEGIN GENERATED: release-urls */
+// Generated from release/release.json — do not edit by hand.
+  var SOURCE_VERSION = '1.8.0';
+  var RELEASE_TAG = 'v1.7.0';
+  var RELEASE_DATE = '2026-12-03';
+  var CHANNEL = 'unsigned Windows x64 preview';
+  var ASSET = 'MockMate-Personal-Preview-1.7.0-UNSIGNED.exe';
+  var SHA256 = 'f49c50d8ce84dc23e74bfd14593691b912a22b9cdb38a629d2042dd3ef97c5aa';
   var RELEASE = 'https://github.com/vsv2014/MockMate/releases/tag/v1.7.0';
   var EXE = 'https://github.com/vsv2014/MockMate/releases/download/v1.7.0/MockMate-Personal-Preview-1.7.0-UNSIGNED.exe';
   var SUMS = 'https://github.com/vsv2014/MockMate/releases/download/v1.7.0/SHA256SUMS.txt';
+
+  /* END GENERATED: release-urls */
   var panels = {
     windows: {
       title: 'Windows x64',
-      badges: [['b-preview','UNSIGNED PREVIEW'],['b-preview','v1.7.0 · 2026-12-03']],
+      badges: [['b-preview','UNSIGNED PREVIEW'],['b-preview',RELEASE_TAG + ' · ' + RELEASE_DATE]],
       sub: 'The current public build: isolated, BYOK (your own provider keys), manual updates.',
       actions: '<a class="btn btn-p" href="' + EXE + '">↓ Download installer (x64)</a> <a class="btn btn-s" href="' + RELEASE + '">Release notes</a>',
       cmd: 'curl -LO ' + SUMS + ' && curl -LO ' + EXE + ' && sha256sum -c SHA256SUMS.txt --ignore-missing',

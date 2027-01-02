@@ -12,13 +12,17 @@ MockMate is a desktop-first AI workspace for interview preparation, practice, se
 
 ## Get MockMate
 
-<!-- product-release:start -->
+<!-- BEGIN GENERATED: product-release -->
 **[Download the v1.7.0 Windows preview](https://github.com/vsv2014/MockMate/releases/tag/v1.7.0)** · [Installer](https://github.com/vsv2014/MockMate/releases/download/v1.7.0/MockMate-Personal-Preview-1.7.0-UNSIGNED.exe) · [SHA-256 checksums](https://github.com/vsv2014/MockMate/releases/download/v1.7.0/SHA256SUMS.txt)
 
-Published 2026-12-03 from `e411dcf`. This is an unsigned, isolated Windows x64 prerelease, BYOK-only and manually updated. Windows SmartScreen may warn or block it. Verify the checksum before installing. There is no current public macOS or Linux installer. The source manifest version is 1.8.0; changes merged after this preview are not included in its installer.
-<!-- product-release:end -->
+Published 2026-12-03 from `e411dcf` · channel: unsigned Windows x64 preview · BYOK-only · manual updates. Windows SmartScreen may warn or block it. Verify the checksum before installing. There is no current public macOS or Linux installer. The source manifest version is 1.8.0; changes merged after this preview are not included in its installer.
+<!-- END GENERATED: product-release -->
 
-**v1.8.0 source — not publicly released.** No 1.8.0 Windows, Android or iOS builds have been made yet. The earlier v1.7.1 test builds do not include the newest changes. A physical iPhone requires Apple signing/provisioning. [v1.7.1 tester guide](docs/TEST_RELEASE_v1.7.1.md) · [Builds](https://github.com/vsv2014/MockMate/actions)
+<!-- BEGIN GENERATED: release-status -->
+**1.8.0 source.** No 1.8.0 builds have been published for Windows, macOS, Linux. The earlier v1.7.1 test builds do not include the newest changes. A physical iPhone requires Apple signing/provisioning. [v1.7.1 tester guide](docs/TEST_RELEASE_v1.7.1.md) · [Builds](https://github.com/vsv2014/MockMate/actions)
+
+_Generated from `release/release.json` by `scripts/release-metadata.mjs` — do not edit between markers. Run `npm run release:write`; CI (`npm run release:check`) fails on drift._
+<!-- END GENERATED: release-status -->
 
 GitHub Releases lists published builds. The validation record tracks which functions have been checked on each exact build, including outstanding Windows and macOS installer, audio, capture, and update tests. [All releases](https://github.com/vsv2014/MockMate/releases) · [Validation record](docs/evidence/VALIDATION_STATUS.md)
 

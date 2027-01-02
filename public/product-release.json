@@ -1,6 +1,7 @@
 {
   "schemaVersion": 1,
   "sourceVersion": "1.8.0",
+  "channel": "unsigned Windows x64 preview",
   "published": {
     "tag": "v1.7.0",
     "date": "2026-12-03",

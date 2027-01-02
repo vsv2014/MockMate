@@ -1,5 +1,10 @@
 # MockMate desktop release guide
 
+> **Do not hand-edit version numbers, download links or checksums.** They are
+> generated from [`release/release.json`](../release/release.json) by
+> `npm run release:write`, and `npm run release:check` fails CI when any derived
+> file drifts. See [release automation](RELEASE_AUTOMATION.md).
+
 ## Current release status
 
 The validation record lists the published Windows preview and its assets, the latest source revision checked, the local candidate, and the physical acceptance still required. Use the release checklist for the artifact being considered. [Validation status](evidence/VALIDATION_STATUS.md) · [Release checklist](RELEASE_CHECKLIST.md)
