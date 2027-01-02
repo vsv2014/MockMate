@@ -727,7 +727,7 @@ function HistoryScreen({ sessions, loading, error, offline, pending, syncMessage
         <View style={styles.rowBetween}><Text style={styles.cardTitle}>{session.title || sessionTitle(session)}</Text><Pill label={status === 'synced' ? session.mode.toUpperCase() : status.toUpperCase()} /></View>
         <Text style={styles.muted}>{[session.company, session.role].filter(Boolean).join(' · ') || 'Interview practice'}</Text>
         <Text style={styles.sessionDate}>{new Date(session.createdAt).toLocaleString()}</Text>
-        {session.notes !== undefined && <Text style={styles.muted} numberOfLines={6}>Notes: {session.notes || 'No notes'}</Text>}
+        {!!session.notes && <Text style={styles.muted} numberOfLines={6}>Notes: {session.notes}</Text>}
         {typeof session.score?.overallScore === 'number' && <>
           <Text style={styles.cardTitle}>{(session.score.overallScore / 10).toFixed(1)} / 10</Text>
           {!!session.score.summary && <Text style={styles.muted}>{session.score.summary}</Text>}
