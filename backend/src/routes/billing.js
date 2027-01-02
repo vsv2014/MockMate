@@ -341,11 +341,23 @@ export async function stripeWebhook(req, res) {
     return res.status(400).send('Webhook signature invalid')
   }
 
+  // Dedupe by Stripe event ID. Business-key idempotency (purchase IDs) already prevents double
+  // credit, but event-level dedupe also stops repeated side effects such as emails and
+  // subscription writes. Status "failed" or "processing" is reprocessed, so a failed attempt is
+  // never skipped on redelivery.
+  const recordId = `stripe-event:${event.id}`
   try {
+    const { record, created } = await store().putCommercialRecord({
+      id: recordId, kind: 'stripe_event', data: { type: event.type, status: 'processing' },
+    })
+    if (!created && record.data?.status === 'processed') return res.json({ received: true, duplicate: true })
+    await store().updateCommercialRecord(recordId, { data: { type: event.type, status: 'processing' } })
     await handleStripeEvent(event, s)
+    await store().updateCommercialRecord(recordId, { data: { type: event.type, status: 'processed' } })
     res.json({ received: true })
   } catch (e) {
     console.error('[billing] webhook handler:', e.message)
+    await store().updateCommercialRecord(recordId, { data: { type: event.type, status: 'failed' } }).catch(() => {})
     res.status(500).end()
   }
 }
