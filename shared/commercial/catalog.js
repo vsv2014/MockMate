@@ -200,6 +200,55 @@ export function planFor(planId) {
   return PLANS[id]
 }
 
+/**
+ * Display label for a *stored* plan value. Unlike `planFor` this never throws:
+ * an unrecognised or missing value labels as Free, which is the same fail-closed
+ * tier the server meters against. Legacy aliases resolve to their successor, so
+ * a stored `max` reads as Pro and a stored `basic` reads as BYOK.
+ *
+ * Desktop (src/Account.jsx, src/Dashboard.jsx), the website and the generated
+ * pricing surfaces all use this instead of re-deriving labels per runtime.
+ */
+export function planLabelFor(planId) {
+  return PLANS[normalizePlanId(planId) || 'free'].label
+}
+
+/** True only for a plan the customer pays for; unknown values are free. */
+export function isPaidPlan(planId) {
+  return (normalizePlanId(planId) || 'free') !== 'free'
+}
+
+/** Grouped integer (e.g. 2000 → "2,000") for allowance copy. */
+export function formatCount(value) {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new CatalogError(`Count must be a non-negative safe integer, received ${value}`, 'COUNT_INVALID')
+  }
+  return new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 }).format(value)
+}
+
+/**
+ * Money formatting from minor units (paise/cents) using the currency's own
+ * locale. Sub-unit digits appear only when the amount actually has them, so a
+ * published price renders "₹1,000", never "₹1,000.00" or "₹NaN".
+ */
+export function formatAmountMinor(amountMinor, currency = BASE_CURRENCY) {
+  const code = normalizeCurrency(currency)
+  if (!Number.isSafeInteger(amountMinor) || amountMinor < 0) {
+    throw new CatalogError(`Amount must be a non-negative integer in minor units, received ${amountMinor}`, 'AMOUNT_INVALID')
+  }
+  const { symbol, locale, minorScale } = CURRENCIES[code]
+  const scale = 10 ** minorScale
+  // Whole-unit amounts render without trailing zeros (₹1,000, not ₹1,000.00);
+  // a real sub-unit price keeps both digits (₹10.50), so no price is rounded
+  // into a different number than the catalog holds.
+  const digits = amountMinor % scale === 0 ? 0 : minorScale
+  const formatted = new Intl.NumberFormat(locale, {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(amountMinor / scale)
+  return `${symbol}${formatted}`
+}
+
 export function normalizeCurrency(currency) {
   const code = String(currency || BASE_CURRENCY).trim().toUpperCase()
   if (!CURRENCIES[code]) throw new CatalogError(`Unsupported currency: ${currency}`, 'CURRENCY_UNSUPPORTED')

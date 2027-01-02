@@ -14,10 +14,21 @@ the machine-readable source is
 
 | Plan | Price | Managed AI units/mo | Managed voice/mo | What it is for |
 | --- | --- | --- | --- | --- |
+<!-- BEGIN GENERATED: commercial-pricing-plans -->
 | Free | ₹0 | 40 | 30 min | Local BYOK practice, kits, history, referrals, small managed trial |
 | BYOK | ₹200 | 0 (own keys) | none | Paid platform access; the customer pays the provider directly |
 | Student | ₹1,000 | 700 | 300 min | Managed AI + voice for active interview preparation |
 | Pro | ₹2,000 | 2,000 | 900 min | Higher allowances plus advanced professional workflows |
+<!-- END GENERATED: commercial-pricing-plans -->
+
+The table above and the price cards on `public/pricing.html` are **generated**
+from [`shared/commercial/catalog.js`](../shared/commercial/catalog.js): change the
+price or allowance there, run `npm run pricing:write`, and commit the result.
+`npm run pricing:check` (part of `npm run verify` and Desktop CI) fails when a
+published price, allowance, badge or plan label disagrees with the catalog, so a
+price decision is one edit rather than three. Prose, disclaimers and the
+"not on sale" framing stay hand-written — they are approved copy, not derived
+values.
 
 Rules these numbers must obey (enforced by tests in
 `shared/commercial/catalog.test.js`, not by convention):

@@ -67,6 +67,7 @@ jobs:
       - run: npm run verify:architecture
       - run: npm run verify:duplication
       - run: npm run verify:docs
+      - run: npm run pricing:check
       - run: npm run verify:backend-packaging
       - run: npm run release:check
       - run: npm run verify:public-release
@@ -177,6 +178,7 @@ jobs:
       - run: npm run verify:architecture
       - run: npm run verify:duplication
       - run: npm run verify:docs
+      - run: npm run pricing:check
       - name: Verify installed Windows FFmpeg version, codecs, license sidecar and digest
         run: node scripts/verify-recording-ffmpeg.mjs
       - run: npm --prefix backend ci
