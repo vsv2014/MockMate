@@ -209,7 +209,14 @@ export function InterviewSession({ session, draft, user, onEnd }: {
   }
 
   useEffect(() => {
-    if (mockMode && !mockQuestionStarted.current) { mockQuestionStarted.current = true; void nextQuestion([]) }
+    if (mockMode && !mockQuestionStarted.current) {
+      mockQuestionStarted.current = true
+      const current = turnsRef.current
+      const last = current[current.length - 1]
+      // A recovered draft already owns its transcript. Continue only when it
+      // needs a question; never replace it with a new first-question response.
+      if (!current.length || last?.role === 'candidate') void nextQuestion(current)
+    }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const submitMockAnswer = async () => {

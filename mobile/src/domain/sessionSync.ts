@@ -441,11 +441,20 @@ export class SessionSyncStore {
       const incoming = normalizeHistory(sessions)
       const byId = new Map(incoming.map(session => [session._id, session]))
       // A list request can finish after a PATCH acknowledgement. Never let its
-      // older revision replace the newer confirmed row it raced with.
+      // older revision replace the newer confirmed row it raced with. Hosted
+      // list rows are summaries, so at the same revision retain fuller cached
+      // fields (especially transcripts) when the summary omits them.
       for (const existing of state.history) {
         const current = byId.get(existing._id)
-        if (current && typeof existing.revision === 'number' && typeof current.revision === 'number'
-          && existing.revision > current.revision) byId.set(existing._id, existing)
+        if (!current) continue
+        const existingRevision = existing.revision
+        const currentRevision = current.revision
+        if (typeof existingRevision === 'number'
+          && (typeof currentRevision !== 'number' || existingRevision > currentRevision)) {
+          byId.set(existing._id, existing)
+        } else {
+          byId.set(existing._id, { ...existing, ...current })
+        }
       }
       state.history = normalizeHistory([...byId.values()])
       await this.writeState(state)

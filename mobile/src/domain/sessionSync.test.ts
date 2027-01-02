@@ -219,10 +219,16 @@ describe('offline mobile session cache and outbox', () => {
 
   it('keeps full local metadata when a hosted history row is only a summary', async () => {
     const { store: sync } = store()
-    const full = { ...session('1'), transcript: turns, objective: 'Keep this context' }
+    const full = { ...session('1'), transcript: turns, objective: 'Keep this context', score: { overallScore: 7 } }
     await sync.cacheHistory(owner, [full])
+    const { transcript: _transcript, score: _score, ...summary } = full
+    // A summary-only refresh must not erase confirmed full data even when there
+    // is no pending patch to provide the overlay.
+    await sync.cacheHistory(owner, [summary])
+    expect((await sync.cachedHistory(owner))[0]).toMatchObject({
+      objective: 'Keep this context', transcript: turns, score: { overallScore: 7 },
+    })
     await sync.enqueue(owner, { sessionId: '1', expectedRevision: 0, score: { overallScore: 8 } })
-    const { transcript: _transcript, ...summary } = full
     await sync.cacheHistory(owner, [summary])
     expect((await sync.cachedHistory(owner))[0]).toMatchObject({
       objective: 'Keep this context', transcript: turns, score: { overallScore: 8 },
