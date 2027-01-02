@@ -792,3 +792,53 @@ Each item lists the fix, the acceptance test, and the gate. "Done" means the acc
 
 ### P.3 What this roadmap deliberately does not add
 No Redis, Kubernetes, microservices, extra databases, Next.js, or new desktop framework. The modular monolith on Railway with one MongoDB database is kept.
+
+---
+
+## Q. Implementation status (branch `arena/73f89c51-mockmate`, 2027-01-02)
+
+This section records what was implemented after the roadmap. Commits are on this branch. Nothing was deployed, no live payment was enabled, no provider was called, and no PR was altered.
+
+### Q.1 Done in repository (with tests)
+| Item | Commit | What changed | Evidence |
+| --- | --- | --- | --- |
+| P0-1 Razorpay cancel on deletion | `284644a` | Deletion cancels open Razorpay subscriptions, fail-closed. Closed ones are skipped, so retries work. | `razorpay.cancelOnDelete.test.js` (5), `me.delete.test.js` (8) pass |
+| P1-1 Backend manifest | `284644a` | `stripe` declared in `backend/package.json`. **Correction:** `openai` stays in the root manifest, because `api/_lib` and `shared/` are root-owned and the Dockerfile installs both trees. | Clean copy with Dockerfile layout: `npm ci` in root and backend, then `node backend/server.js` serves `/livez` |
+| P1-16 Tracked state file | `284644a` | `.data/auth-db.json` untracked; `.data/` ignored. File kept on disk. | `git ls-files .data` is empty |
+| P1-4 Deletion ordering | `284644a` | Tokens revoked first, then billing cancels, then data purge. A failed deletion is retried after sign-in. | Ordering test in `me.delete.test.js` |
+| P1-2 Sessions (partial) | `9eed4ab` | Logout revokes all tokens (signs out all devices). Refresh keeps original `iat`; sessions end after 30 days (`SESSION_ABSOLUTE_SECONDS`). | `auth.session.test.js` (7) pass |
+| P1-3 Google code | `9eed4ab` | Callback redirects with a single-use 60 s code. `POST /auth/google/exchange` returns the token. Web client updated. | Exchange single-use and expiry tests |
+| P1-5 Revision on mobile | `b810999` | Mobile PATCHes send `expectedRevision`. Server returns 409 on conflict. | Mobile `typecheck` and `test` exit 0 |
+| Stripe event dedupe (P2 item) | `feba85c` | Each Stripe event ID recorded once. Processed events are acknowledged without side effects. Failed ones are reprocessed. | `billing.webhookDedupe.test.js` (3) pass |
+| P1-10 Unattributed captures (partial) | `78f5611` | Explicit `UNATTRIBUTED` log lines for credit orders and subscriptions. Runbook: `docs/PAYMENT_RECONCILIATION.md`. | Log-line tests in the Razorpay suite |
+| P1-13 Website headers (partial) | `e0b398e` | Enforced: nosniff, referrer policy, `X-Frame-Options: DENY`, permissions policy (mic and camera kept for same origin). CSP in Report-Only. | `vercel.json` valid; build passes |
+
+### Q.2 Verified, no code change
+- **P1-7 ARCH routing:** on the managed path, `enforceManagedModelPolicy` (`backend/src/middleware/meter.js:259-265`) already replaces `modelStrategy` by plan, so ARCH does not set the managed model. On desktop and BYOK, ARCH still sets a lane. Changing that changes BYOK quality, so it is an owner decision, not a silent change.
+
+### Q.3 Partial or not done, and why
+- **P1-2 refresh rotation (not done):** rotating refresh tokens need a server-side refresh store and a change in every client. That is a design change, so it was not rushed. Current bound: 30-day absolute lifetime plus logout revocation.
+- **P1-13 CSP enforcement (not done):** enforcing needs the 33 inline event handlers and inline scripts in `public/` moved out first.
+- **P1-4 full resumability (partial):** deletion is retry-safe, but there is no persisted deletion job.
+- **P1-10 alerting (partial):** logs only. No alerting channel exists in the repo (no Sentry in the hosted backend).
+
+### Q.4 Blocked on owner or external gates (engineering cannot complete)
+- **P0-2 backup and restore drill:** requires the Atlas tier decision and a restore drill. Owner action.
+- **P1-6 Vercel API removal:** gated on the website migration verification (Phase 5). The rewrites stay until Railway serves the same routes.
+- **P1-8 finite managed allowance:** the value must be derived from measured per-call cost. No live benchmark was run, and no paid calls are authorized. Owner decision.
+- **P1-9 price and currency:** owner decision on USD, EUR, and INR prices.
+- **P1-11 Vercel commercial-use answer:** owner or Vercel support.
+- **P1-12 Razorpay and Stripe test-mode run:** needs test credentials from the owner. No keys were requested.
+- **P1-14 web sign-up path:** owner decision plus configuration of the web auth origin.
+- **P1-15 Railway plan and variables:** owner confirmation.
+- **P1-17 legal:** privacy, terms, refunds, GST. Owner and counsel.
+
+### Q.5 Open issue found during verification (not fixed)
+- `backend/src/store.release.test.js`, the "Mongo identity lookup failure semantics" group (5 tests), fails on this branch when run in the full suite (`Tests 5 failed | 2876 passed | 25 skipped`). It attempts a real connection to `unit-test`. **Reproduced on the base commit `212f0fc` by appending a single comment line to `store.js`**, so the cause is content-sensitive test fragility that predates these changes. The failing tests never execute the new methods. The root cause was not found. Fix: make the test independent of the real Mongo driver. This must be resolved before merge.
+
+### Q.6 Verification summary
+- Backend isolated boot (Dockerfile layout): `/livez` OK.
+- Vitest, full suite: 2,876 passed, 25 skipped, 5 failed (Q.5).
+- Gates: architecture, duplication, public-boundary, auth-config, docs: all exit 0.
+- Web build (`vite build`): exit 0. Mobile typecheck and tests: exit 0.
+- Not verified here: real MongoDB integration, Razorpay and Stripe test mode, production deployment, Node 24 CI on this branch.
