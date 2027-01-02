@@ -8,6 +8,8 @@ import * as Sentry from '@sentry/node'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import { registerApiRoutes } from './api/_lib/apiRoutes.js'
+import { logEvent } from './api/_lib/traceContext.js'
+import { createErrorHandler } from './backend/src/middleware/errorHandler.js'
 import { reasoningPolicy } from './backend/src/arch.js'
 import { CODE_RUNNER_WORKER_CSP } from './shared/codeRunnerPolicy.js'
 import { websocketOriginForApi } from './shared/networkOrigins.js'
@@ -22,7 +24,7 @@ const PORT = Number(process.env.PORT) || 3002
 const backendOrigin = process.env.MOCKMATE_API_BASE || null
 const backendWebSocketOrigin = websocketOriginForApi(backendOrigin)
 let livekitOrigin = null
-try { if (process.env.LIVEKIT_URL) livekitOrigin = new URL(process.env.LIVEKIT_URL).origin } catch {}
+try { if (process.env.LIVEKIT_URL) livekitOrigin = new URL(process.env.LIVEKIT_URL).origin } catch (error) { logEvent('warn', 'server', 'livekit_url_invalid', { message: String(error?.message || error).slice(0, 200) }) }
 
 const appOrigins = new Set([
   `http://127.0.0.1:${PORT}`,
@@ -102,6 +104,7 @@ app.use((req, res, next) => {
   res.sendFile(path.join(distDir, 'index.html'))
 })
 
+app.use(createErrorHandler())
 const server = app.listen(PORT, '127.0.0.1', () => {
   sendToDesktop({ type: 'ready' })
   console.log(`MockMate server on 127.0.0.1:${PORT} (UI + /api/*)`)
