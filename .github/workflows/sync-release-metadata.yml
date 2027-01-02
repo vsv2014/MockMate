@@ -1,0 +1,78 @@
+name: Sync published preview metadata
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+  workflow_call:
+  schedule:
+    - cron: '17 3 * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: public-preview-metadata-main
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'vsv2014/MockMate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Reconcile published release and verify generated facts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node scripts/sync-published-preview.mjs
+          npm run release:check
+          npm run verify:public-release
+      - name: Commit only generated release facts (never force push)
+        run: |
+          set -euo pipefail
+          if git diff --quiet; then exit 0; fi
+          git add release-metadata.json public/product-release.json public/download.html public/landing.html public/dashboard.html public/changelog.html README.md docs/DISTRIBUTION_REGISTRY.md
+          test -z "$(git diff --name-only)"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "chore: synchronize verified public preview metadata"
+          # A concurrent main update must fail safely; the next scheduled run
+          # reconciles the new head. Do not force, rebase, tag or publish.
+          git push origin HEAD:main
+      - name: Verify public website reflects committed release facts
+        env:
+          RELEASE_WEBSITE: ${{ vars.MOCKMATE_RELEASE_WEBSITE_URL || 'https://mock-mate-theta-nine.vercel.app' }}
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs'
+          const expected = JSON.parse(fs.readFileSync('public/product-release.json', 'utf8'))
+          const origin = new URL(process.env.RELEASE_WEBSITE)
+          if (origin.protocol !== 'https:' || origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) {
+            throw new Error('Release website must be a public HTTPS origin')
+          }
+          const url = new URL('/product-release.json', origin)
+          for (let attempt = 0; attempt < 12; attempt++) {
+            try {
+              const r = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(10000) })
+              if (r.ok) {
+                const actual = await r.json()
+                const matches = ['tag', 'installer', 'sha256', 'commit'].every(key => actual.published?.[key] === expected.published[key])
+                if (matches && actual.sourceVersion === expected.sourceVersion) {
+                  console.log('Hosted website release metadata matches committed facts.')
+                  process.exit(0)
+                }
+              }
+            } catch { /* Hosting may still be deploying. No secrets in logs. */ }
+            if (attempt < 11) await new Promise(resolve => setTimeout(resolve, 15000))
+          }
+          throw new Error('Public website is stale or unreachable; check hosting deployment and rerun sync. No installer was published by this job.')
+          NODE

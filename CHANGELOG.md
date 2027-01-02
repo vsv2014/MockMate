@@ -1,10 +1,17 @@
 # Changelog
 
 ## v1.8.0 source — unreleased
+- Release preparation: draft [v1.8.0 release notes](docs/RELEASE_NOTES_v1.8.0.md) and an [evidence record](docs/evidence/v1.8.0.md) for the candidate, plus the current code-signing rules in [SIGNING.md](SIGNING.md#before-you-buy-what-changed-in-the-rules-checked-2027-01-02) — hardware-protected keys since June 2023, 460-day maximum validity, EV no longer bypassing SmartScreen, and the three integration paths that fit (or do not fit) this workflow.
 
 - Hinglish interview language (desktop, web, mobile) and company name as a speech keyterm.
 - Desktop/web: Solo score progress and common HR starter questions.
 - Desktop, web metadata and mobile versions aligned at 1.8.0. No 1.8.0 native builds or signed releases exist; the published v1.7.0 installer is unchanged.
+- Privacy: `GET /me/export` plus cursor-paged `sessions`/`documents`/`companion`/`commercial`/`usage` sections (owner-scoped, `no-store`), and **Account → Export my data (JSON)** in the desktop/web app, which merges those hosted sections with the device-only stores. Provider keys and recording media are excluded by design.
+- Fix: the account export now carries the local document text (resume, job descriptions, notes) that the manifest promised but the merge skipped, and it marks itself `complete: false` with the affected section named when a page budget stops it early instead of producing a quietly short file.
+- Fix: account deletion on MongoDB left non-financial commercial rows (growth events, referral profile) behind while the file store removed them; both backends now share one carve-out, and `listCommercialRecords` honours `skip`. Financial ledger kinds stay, pending the retention decision.
+- Fix: the account usage bars fell back to a hand-typed 100,000-call / 30,000-minute Pro ceiling; the fallback is derived from `shared/commercial/catalog.js` now, so it cannot drift from what the meter enforces.
+- Website: the closed mobile docs drawer was still in the tab order, 18 pages repeated a nav with no skip link, 19 decorative inline SVGs were announced as unnamed graphics, and the docs pager emitted an anchor with no destination. All fixed, and pinned by `scripts/public-pages.test.js` (10 checks) so the counts cannot silently regress: 31 inline script blocks on 29 pages, 0 inline event attributes.
+- Docs: storage map, export/deletion coverage and the verification pass are recorded in [Architecture](docs/ARCHITECTURE.md), [Validation status](docs/evidence/VALIDATION_STATUS.md) and audit section U rather than as separate dated reports.
 
 ## v1.7.1 source test candidate — unreleased
 
@@ -12,6 +19,9 @@
 - See [test release guide](docs/TEST_RELEASE_v1.7.1.md). All new build and physical acceptance claims remain pending.
 
 ## Unreleased — after the December 3 Windows preview
+- Fixed: the packaged Mongo-route smoke's new account-export assertion compared an alphabetically hand-written expected list against Express's registration-ordered stack (`/export/commercial` sorts before `/export/companion`), which failed Desktop CI on commit `d8fd406` at *Smoke packaged Mongo-mode routes* even though the packaged app was fine. The expectation is now a named `EXPORT_ROUTES` list, both sides are sorted, and `backend/src/routes/me.export.test.js` fails if that list and the router ever drift apart (verified: renaming one entry in the script fails 1 test; 12 pass after revert).
+- Added: `GET /me/export*` now has its own rate limit (30 requests/minute, `backend/src/middleware/exportLimit.js`) — previously no limiter covered it, so a leaked token could page through an account's whole dataset unthrottled. Budget keeps a real export usable: 30 pages x 200 rows is ~6,000 rows/minute. Verified on a running file-store backend: the 31st request returned 429. Also `scripts/packaged-mongo-routes-smoke.mjs` now imports `backend/src/routes/me.export.js` inside the packaged Electron runtime and asserts all six export routes by name.
+- Fix: `scripts/packaged-local-auth-smoke.mjs` (the packaged Windows smoke the CI and release jobs run) reused a token that sign-out had already revoked, so `DELETE /me` returned 401 and the step failed. Reproduced locally against a file-store backend (`AssertionError: DELETE /me returned unexpected status — 401 !== 200`) and fixed by asserting the all-device revocation, re-authenticating for the deletion, and then asserting the deleted account's token is dead. The step now also checks the account export manifest on a packaged file-store build (`hosted: false`, device-only stores named, `/me/export/sessions` → 503). Run green: exit 0.
 
 - Evidence: added the router metrics the 2027-01-01 assessment said were missing — `evals/router/metrics.js` (Gain@BestSingle / Gap@Oracle / CostSave, seeded paired bootstrap CI) plus a pilot-artifact adapter and CLI (`npm run evals:router`) that report cost in measured prompt chars and refuse to emit a quality score or a currency figure the artifact cannot support. Zero provider calls.
 - Evidence: `evals/mechanics/` pins the meeting-mechanics filter from both directions — 15 wrapped-mechanics phrasings and 12 substantive look-alikes, with CI floors that hold against all four competing `isLogisticalCheck` implementations currently open (main 4/15 caught, #220 7/15, #214 9/15, #221 13/15; 0 over-skip everywhere). Diagnostic `node evals/mechanics/recall.mjs`; the misses ceiling may only tighten.

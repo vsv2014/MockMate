@@ -28,7 +28,7 @@
       <a class="nl" href="/landing.html">Website</a>
       <a class="nl" href="https://github.com/vsv2014/MockMate" target="_blank" rel="noopener">GitHub</a>
       <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Toggle dark mode">◐</button>
-      <a class="btn-download" href="https://github.com/vsv2014/MockMate/releases/tag/v1.7.0" id="docs-download" target="_blank" rel="noopener">↓ Windows preview</a>
+      <a class="btn-download" href="/download.html" id="docs-download" target="_blank" rel="noopener">↓ Windows preview</a>
     </nav>
   </header>
 <div class="scrim" id="docs-scrim"></div>
@@ -42,7 +42,7 @@
     <a href="/roadmap.html">Roadmap</a>
     <a href="/changelog.html">Changelog</a>
     <a href="https://github.com/vsv2014/MockMate" target="_blank" rel="noopener">GitHub repository</a></nav>
-    <div class="side-foot">Source v1.7.1 · Published installer v1.7.0 Windows preview.<br><a href="https://github.com/vsv2014/MockMate/blob/main/docs/README.md" target="_blank" rel="noopener">Full documentation index →</a></div>
+    <div class="side-foot"><a href="/download.html">Current source and published Windows preview</a>.<br><a href="https://github.com/vsv2014/MockMate/blob/main/docs/README.md" target="_blank" rel="noopener">Full documentation index →</a></div>
   </aside>
   <div class="main-col">
     <main id="main">
@@ -58,7 +58,7 @@
 <h2 id="during-the-session">During the session</h2>
 <ul><li>Transcription runs from your selected audio source; Live answers stream from the provider route Automatic picks (or your pinned model).</li><li>Screen capture depends on platform and share mode — verify the share preview shows what you expect before relying on it.</li><li>Long sessions on free-tier keys trigger the <strong>budget saver</strong> (fast tier, concise answers) instead of failing at a quota wall. See <a href="ai-keys.html">AI keys &amp; models</a>.</li></ul>
 <h2 id="recording-what-is-and-isnt-shipped">Recording: what is and isn't shipped</h2>
-<p>Local session recording is a <strong>source-only, Windows-first</strong> feature. It is <strong>not</strong> included in the published v1.7.0 installer, and its capture, codec, packaging, and licensing gates are still open.</p>
+<p>Local session recording is a Windows-first feature absent from the December 3 preview. Check the release notes and capture, codec, packaging, and licensing gates for the exact build.</p>
 <p>When it ships, the design keeps media on your device with no cloud-upload path: app-managed media, manifests, and retention preferences are encrypted at rest with per-account keys wrapped by OS secure storage. New recordings persist only the local user's assertion — not verified participant-consent proof — and offer 7-, 30- (default), or 90-day retention, or keep-until-deleted.</p>
 <div class="callout callout-important"><div class="co-title">Important</div><p>Account deletion removes app-managed media and its wrapped key, but not external MP4 exports or OS backups. The app cannot verify participant consent.</p></div>
 <p>Current scope and gates: <a href="https://github.com/vsv2014/MockMate/blob/main/docs/LOCAL_SESSION_RECORDING.md" target="_blank" rel="noopener">Local session recording</a> · <a href="https://github.com/vsv2014/MockMate/blob/main/docs/RECORDING_ROADMAP.md" target="_blank" rel="noopener">Recording roadmap</a>.</p>

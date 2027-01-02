@@ -28,7 +28,7 @@
       <a class="nl" href="/landing.html">Website</a>
       <a class="nl" href="https://github.com/vsv2014/MockMate" target="_blank" rel="noopener">GitHub</a>
       <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Toggle dark mode">◐</button>
-      <a class="btn-download" href="https://github.com/vsv2014/MockMate/releases/tag/v1.7.0" id="docs-download" target="_blank" rel="noopener">↓ Windows preview</a>
+      <a class="btn-download" href="/download.html" id="docs-download" target="_blank" rel="noopener">↓ Windows preview</a>
     </nav>
   </header>
 <div class="scrim" id="docs-scrim"></div>
@@ -42,7 +42,7 @@
     <a href="/roadmap.html">Roadmap</a>
     <a href="/changelog.html">Changelog</a>
     <a href="https://github.com/vsv2014/MockMate" target="_blank" rel="noopener">GitHub repository</a></nav>
-    <div class="side-foot">Source v1.7.1 · Published installer v1.7.0 Windows preview.<br><a href="https://github.com/vsv2014/MockMate/blob/main/docs/README.md" target="_blank" rel="noopener">Full documentation index →</a></div>
+    <div class="side-foot"><a href="/download.html">Current source and published Windows preview</a>.<br><a href="https://github.com/vsv2014/MockMate/blob/main/docs/README.md" target="_blank" rel="noopener">Full documentation index →</a></div>
   </aside>
   <div class="main-col">
     <main id="main">
@@ -53,7 +53,7 @@
       <p>MockMate's mobile companion is in <strong>private beta</strong>. There is no general store release yet, and a physical iPhone build requires Apple signing/provisioning.</p>
 <h2 id="current-status">Current status</h2>
 <div class="table-wrap"><table><thead><tr><th>Surface</th><th>Status</th></tr></thead><tbody><tr><td>Android</td><td>Test-signed APK artifacts from CI; not a store release</td></tr><tr><td>iOS</td><td>Unsigned simulator builds only; physical devices need signing</td></tr><tr><td>Desktop + web</td><td>The primary surfaces — see <a href="getting-started.html">Get MockMate</a></td></tr></tbody></table></div>
-<p>Version numbers move together across desktop, web, mobile app metadata, and lockfiles for coordinated QA. The published v1.7.0 Windows installer remains unchanged by test candidates.</p>
+<p>Version numbers move together across desktop, web, mobile app metadata, and lockfiles for coordinated QA. A CI test candidate never changes the published Windows installer.</p>
 <h2 id="running-the-mobile-project">Running the mobile project</h2>
 <div class="codeblock"><div class="cb-head"><span class="cb-lang">bash</span><button type="button" class="cb-copy">Copy</button></div><pre><code>npm --prefix mobile ci
 npm run mobile:start

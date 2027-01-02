@@ -367,11 +367,14 @@ describe('advisory audit of hand-written copies', () => {
   it('strips generated regions so generated copy is not counted as manual work', () => {
     expect(stripGeneratedRegions('a<!-- BEGIN GENERATED: x -->v1.7.0<!-- END GENERATED: x -->b')).toBe('ab')
     expect(stripGeneratedRegions('a/* BEGIN GENERATED: y */v1.7.0/* END GENERATED: y */b')).toBe('ab')
+    expect(stripGeneratedRegions('a<!-- generated:x -->v1.7.0<!-- /generated:x -->b')).toBe('ab')
   })
+
+  const landingMarkers = ['release-badge', 'release-note', 'release-summary'].map(name => `<!-- generated:${name} -->stale<!-- /generated:${name} -->`).join('\n')
 
   it('finds prose duplicates and ignores allowlisted history and generated files', () => {
     mkdirSync(path.join(root, 'public', 'docs'), { recursive: true })
-    writeFileSync(path.join(root, 'public', 'landing.html'), '<p>Download v1.7.0</p><p>Source 1.8.0</p>')
+    writeFileSync(path.join(root, 'public', 'landing.html'), landingMarkers + '<p>Download v1.7.0</p><p>Source 1.8.0</p>')
     writeFileSync(path.join(root, 'public', 'docs', 'faq.html'), '<p>v1.7.0</p>')
     writeFileSync(path.join(root, 'docs', 'RELEASE_NOTES_v1.7.0.md'), 'v1.7.0 history')
     writeRelease(root)
@@ -385,7 +388,7 @@ describe('advisory audit of hand-written copies', () => {
   })
 
   it('never fails a build on its own — it is insight, not a gate', () => {
-    writeFileSync(path.join(root, 'public', 'landing.html'), 'v1.7.0')
+    writeFileSync(path.join(root, 'public', 'landing.html'), landingMarkers + 'v1.7.0')
     expect(checkRelease(root)).toHaveProperty('stale')
     expect(hardcodedCopyAudit(root).length).toBeGreaterThan(0)
   })
@@ -397,5 +400,29 @@ describe('js block helper', () => {
     expect(replaced).toContain('var X = 1;')
     expect(() => applyJsBlock('<html></html>', 'release-urls', 'x')).toThrow(/expected exactly one/)
     expect(() => applyJsBlock(`${DOWNLOAD}${DOWNLOAD}`, 'release-urls', 'x')).toThrow(/expected exactly one/)
+  })
+})
+
+describe('customer-facing version synchronization', () => {
+  it('moves all current download surfaces to a new verified tag without advertising a store release', () => {
+    const real = fileURLToPath(new URL('..', import.meta.url))
+    for (const file of ['public/landing.html', 'public/dashboard.html', 'public/download.html', 'public/changelog.html']) {
+      writeFileSync(path.join(root, file), readFileSync(path.join(real, file), 'utf8'))
+    }
+    const r = baseRelease()
+    r.published = { ...r.published, tag: 'v1.8.0', date: '2027-01-02', installerAsset: 'MockMate-Personal-Preview-1.8.0-UNSIGNED.exe' }
+    writeFileSync(path.join(root, 'release-metadata.json'), JSON.stringify(r, null, 2) + '\n')
+    writeRelease(root)
+    expect(checkRelease(root).stale).toEqual([])
+    for (const file of ['public/landing.html', 'public/dashboard.html', 'public/download.html', 'public/changelog.html']) {
+      const html = readFileSync(path.join(root, file), 'utf8')
+      expect(html).toContain('v1.8.0 Windows preview published')
+      expect(html).not.toContain('v1.8.0 source — not publicly released')
+      if (!file.endsWith('changelog.html')) expect(html).not.toContain('releases/tag/v1.7.0')
+    }
+    expect(readFileSync(path.join(root, 'public/download.html'), 'utf8')).toContain('PRIVATE BETA · NO APP STORE LISTING')
+    expect(readFileSync(path.join(root, 'public/download.html'), 'utf8')).toContain('PRIVATE BETA · NO STORE LISTING')
+    expect(readFileSync(path.join(root, 'public/changelog.html'), 'utf8')).toContain('Desktop Preview v1.7.0') // editorial history
+    expect(writeRelease(root).written).toEqual([])
   })
 })

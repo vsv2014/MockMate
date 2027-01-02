@@ -27,9 +27,9 @@ h1{font-size:clamp(30px,4.5vw,42px);letter-spacing:-.03em;margin:10px 0 12px}
 .badge{display:inline-block;font-size:10.5px;font-weight:800;padding:3px 9px;border-radius:999px;background:var(--soft);color:var(--accent2);letter-spacing:.06em;margin-left:8px;vertical-align:2px}
 footer{border-top:1px solid var(--border);padding:26px 22px;color:var(--faint);font-size:13px;text-align:center;margin-top:44px}
 footer a{color:var(--accent2)}
-</style>
+.skip{position:fixed;left:12px;top:10px;z-index:2000;transform:translateY(-160%);background:var(--paper,#fff);color:var(--ink,#0f766e);border:1px solid var(--border,#ddd);border-radius:10px;padding:9px 13px;text-decoration:none;font-weight:600}.skip:focus{transform:none}</style>
 </head>
-<body>
+<body><a class="skip" href="#main">Skip to content</a>
 <nav>
   <a class="logo" href="/"><img src="/icon.png" width="24" height="24" alt="" /><span>MockMate</span></a>
   <span class="spacer"></span>
@@ -39,14 +39,14 @@ footer a{color:var(--accent2)}
   <a class="nl" href="/roadmap.html">Roadmap</a>
   <a class="btn" href="https://github.com/vsv2014/MockMate/releases" target="_blank" rel="noopener">Releases</a>
 </nav>
-<main>
+<main id="main">
   <span class="tag">Changelog</span>
   <h1>Every release, dated and real.</h1>
   <p class="lede">Two independent version lines: the desktop application and the Agent Skills bundle. Full detail lives in GitHub Releases; this page is the honest summary.</p>
 
   <div class="rel">
-    <h2>v1.8.0 source — not publicly released</h2>
-    <div class="date">No native builds yet</div>
+    <h2><!-- generated:current-release-status -->v1.8.0 source — not publicly released. The downloadable Windows preview remains v1.7.0. CI candidates are not public releases.<!-- /generated:current-release-status --></h2>
+    <div class="date"><a href="/download.html">Current downloads and testing status</a></div>
     <ul><li>Hinglish interview language.</li><li>Solo score progress and common HR starter questions on desktop and web.</li></ul>
   </div>
   <div class="rel">

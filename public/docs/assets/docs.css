@@ -220,8 +220,10 @@ a{color:var(--accent2)}
 @media (max-width:760px){
   .layout{grid-template-columns:minmax(0,1fr)}
   .menu-btn{display:inline-flex;align-items:center;justify-content:center}
-  .sidebar{position:fixed;left:0;top:60px;z-index:90;width:282px;background:var(--bg);transform:translateX(-102%);transition:transform .2s ease;height:calc(100vh - 60px)}
-  .sidebar.open{transform:none;box-shadow:var(--shadow)}
+  /* visibility, not just transform: a closed drawer stays in the tab order if
+     it is only moved off-screen, so keyboard users land on invisible links. */
+  .sidebar{position:fixed;left:0;top:60px;z-index:90;width:282px;background:var(--bg);transform:translateX(-102%);transition:transform .2s ease,visibility 0s linear .2s;visibility:hidden;height:calc(100vh - 60px)}
+  .sidebar.open{transform:none;visibility:visible;transition:transform .2s ease;box-shadow:var(--shadow)}
   .scrim{display:block;position:fixed;inset:60px 0 0;background:rgba(5,13,18,.45);z-index:80;opacity:0;pointer-events:none;transition:opacity .2s}
   .scrim.open{opacity:1;pointer-events:auto}
   .main-col{padding:28px 20px 24px}

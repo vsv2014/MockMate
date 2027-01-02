@@ -966,7 +966,47 @@ Exceptions that need an explicit owner decision, not a silent default:
 | Website on a non-commercial host | Open: owner decision. |
 | CSP not enforced; inline scripts on 29 public pages | Open: needs browser verification. |
 | Last-write-wins sync on mobile | Partly fixed: revision check; no merge UI. |
-| Local-only user data (T.2) | Open: direction set in T.1; design needed. |
+| Local-only user data (T.2) | Open: direction set in T.1; per-store design in U.2 and `ARCHITECTURE.md` §2. |
 
 ### T.5 Not yet covered end to end
-Frontend accessibility and keyboard behaviour; privacy notice and data-retention enforcement in code; data export; observability and alerting (no alerting channel in the repo); load behaviour beyond the offline evidence; the Windows, Android and iOS builds; the full web journey in a browser. Coverage of these is a gap, not a pass.
+Frontend accessibility and keyboard behaviour (markup-level checks now in `scripts/public-pages.test.js`; rendering still unverified); privacy notice and data-retention enforcement in code (retention still absent — U.2); data export (implemented since — U-2); observability and alerting (no alerting channel in the repo); load behaviour beyond the offline evidence; the Windows, Android and iOS builds; the full web journey in a browser. Coverage of these is a gap, not a pass.
+
+---
+
+## U. T.1/T.5 follow-up: bugs found in the blast-radius pass (2027-01-02, branch `arena/b749afa9-mockmate`)
+
+Commits `55062db` `ca699b9` `86412de` `bba50a6`. This section replaces the four dated working reports that were folded into living docs; durable content now lives in `docs/ARCHITECTURE.md` §2/§5/§11, `docs/guide/security-and-privacy.md`, `docs/ROADMAP.md`, `CHANGELOG.md` and `docs/evidence/VALIDATION_STATUS.md`.
+
+### U.1 Defects found, with blast radius
+
+| # | Defect | Blast radius | Fix | Evidence |
+| --- | --- | --- | --- | --- |
+| U-1 | **`DELETE /me` left non-financial `CommercialRecord` rows on MongoDB.** `deleteCommercialRecordsForUser` existed in both backends with a comment promising deletion, but no route called it; the file backend filtered those rows inline, so behaviour differed per backend | Every account deleted on Railway kept growth events and the referral profile — a stated-as-deleted record that still exists, and no test covered it | Shared predicate `commercialSurvivesDeletion` / `commercialDeletionFilter`, used by both backends and wired into Mongo `deleteUser` | `backend/src/store.deletion.test.js` (4), incl. a Mongo-query-vs-file-predicate parity test; red/green observed by deleting the `$nin` carve-out. 2 integration cases added but **skipped here** (no `MOCKMATE_MONGO_INTEGRATION_URI`) |
+| U-2 | **No account-data export existed.** No route under `/me`; the only `/me/export` in the repo is the institutional partner one. Client "export" was a raw `localStorage` dump shown only in the History error branch plus per-screen downloads | A user could not obtain a copy of their hosted profile, sessions, documents, usage or billing rows — an access request could not be answered at all | `GET /me/export` + cursor-paged `/me/export/{sessions,documents,companion,commercial,usage}`, `no-store`, owner-scoped, `export_store_unavailable` on file deployments; `src/lib/accountExport.js` merges the device-only stores; Account → **Export my data (JSON)** | `backend/src/routes/me.export.test.js` (11), `src/lib/accountExport.test.js` (7) |
+| U-3 | **`src/Account.jsx` fallback showed `llmCalls: 100000` / `sttSeconds: 30000 * 60` for pro and max** — the pre-correction F-02 figures, 50× the enforced ceiling, used whenever `auth.limits` was absent | Wrong quota shown to a paying user; it also re-seeded the number this audit exists to retire | Fallback derived from `shared/commercial/catalog.js` through `normalizePlanId` (`max`→`pro`, unknown→`free`) | `src/Account.fallback.test.js` (3); repo-wide re-scan shows no surviving 100k claim outside historical notes |
+| U-4 | `listCommercialRecords` ignored `skip` | Any paged caller re-read page 0 forever; would have corrupted the export's ledger section | `skip` honoured in both backends; `limit`/`skip` excluded from match construction | paging assertions in `me.export.test.js` |
+| U-5 | **Closed mobile docs drawer stayed in the tab order** (`transform: translateX(-102%)` only) | Keyboard users on ≤760 px tabbed into ~26 invisible sidebar links on all 12 docs pages | `visibility:hidden` + `.sidebar.open{visibility:visible}`; Escape closes the drawer and restores focus to the trigger | `scripts/public-pages.test.js` (3 of its 10 cases) |
+| U-6 | Docs pager emitted `<a class="spacer">` with no `href` on 2 generated pages | Anchor with no destination in the published site | `build-docs.mjs` emits a `<span>`; pages regenerated | link test above |
+| U-7 | 19 decorative inline SVGs announced as unnamed graphics; 18 pages repeated a nav with no skip link | Screen-reader noise and 4–11 tab stops before content | `aria-hidden="true"` where the icon was not a control's only content; skip link + `id="main"` + one CSS rule | pinned by `scripts/public-pages.test.js` |
+
+### U.2 Corrections to earlier sections
+
+- **§R.1 "`/ready` reports `store: mongo` on the live backend"** — still owner-observed, not re-verifiable from here: no Railway URL appears in `docs/`, `README`, `vercel.json` or the workflows, and there are no credentials. What was verified by booting the backend twice (see the January 2, 2027 entry in `docs/evidence/VALIDATION_STATUS.md`): the field mirrors `storeMode()`, and a process configured for Mongo exits rather than serving when the database is unreachable.
+- **Two consequences of that boot test, both new findings.** (a) With `MONGO_URI` unset the backend starts **healthy** in file mode — nothing forces the T.1 configuration, so a mis-set Railway service would run and write users to container storage that is wiped on restart. A guard is one line but changes deploy behaviour → owner decision. (b) With `MONGO_URI` set and Mongo down, the process exits (`server.js:317-319`) and would restart-loop — the safe direction.
+- **§T.2 storage mapping is now written** — per-store schema, route (existing or missing), offline behaviour and migration plan in `docs/ARCHITECTURE.md` §2. Verified mismatches worth the owner's eye: desktop session rows carry `rehearsal_*`/`solo_*` ids and `report`/`config`/`setup`/`captureStatus` fields `models/Session.js` will not accept; `normalizeTranscript` would silently drop `role: 'hint'` checkpoint rows; `PATCH /me` accepts 6 of the profile's ~13 fields and `/me/preferences` allowlists two mobile keys; there is **no `SavedJob` model or route at all**; caps disagree (local 60 sessions/90 days, SQLite 10,000, hosted 500). **No migration was implemented**, per instruction.
+- **§T.5 export: implemented. Retention: still only stated, nowhere enforced, for user content.** Enforced in code today: companion rows and STT tickets (TTL indexes), local drafts/checkpoints (dropped on read), local recordings (days-mode sweep). Absent: hosted `Session`, `Document`, `User.resume` and the financial ledger rows. No public page promises a period, and `public/trust.html` declines compliance claims, so this is a missing rule rather than a false claim — the number is an owner/counsel decision and was not invented.
+- **§S P1-9 re-checked against the catalog** (`CATALOG_VERSION 2027-01-02.1`): `priceFor()` gives ₹0/₹200/₹1,000/₹2,000 and $0/$4/$12/$22; allowances 40/0/700/2,000 calls and 1,800/0/18,000/54,000 s. A scan of 258 currency mentions found `public/pricing.html`, `public/landing.html`, `docs/ENTITLEMENTS.md`, `README.md`, `CHANGELOG.md` **consistent**; `docs/COMMERCIAL_PRICING.md:65-88` (10 figures) and `public/investors.html:85` (1) still carry the pre-catalog USD hypotheses. `src/cost.js` holds provider token rates with an explicit "MUST NOT be used for billing" header — not plan prices.
+- **§S P1-13 counts re-confirmed at 31 inline blocks / 29 pages / 0 inline handlers**, and are now asserted by a test so they cannot drift silently.
+
+### U.3 Owner decisions this pass surfaced (engineering cannot close them)
+
+1. Whether a hosted/declared-hosted deployment must **refuse to start without `MONGO_URI`** (U.2).
+2. Retention period for hosted sessions, documents and résumé text; and how long financial ledger rows survive a deletion (§T.5, P1-17).
+3. Restating or relabelling the USD hypotheses in `COMMERCIAL_PRICING.md` / `investors.html` (P1-9), and whether `BUSINESS_MARKETING_ARCHIVE.md` should keep superseded prices.
+4. Publishing v1.8.0 and merging PR #233 — both still **unpublished / open draft** as of this pass; the mobile run `53247260026` had `verify` and `ios-simulator` green with **`build` skipped**, i.e. no signed device artifact.
+5. The three T.1 exceptions (BYOK keys, transient capture, offline cache), which gate the sync work in `docs/ROADMAP.md`.
+6. Whether `backend/package.json` (**1.1.0**) should track the app version for release traceability.
+
+### U.4 Not verified in this pass
+
+Real MongoDB integration behaviour; any browser rendering, focus-ring or screen-reader check (no browser binary, and the Playwright asset host is outside this sandbox's network allowlist); physical Windows/Android/iOS flows; the published installer bytes; the Electron runtime (`--ignore-scripts` install; `scripts/doctor.mjs` reports the binary missing); Node 24 as the CI runtime; the live hosted `/ready`.

@@ -272,7 +272,7 @@ function topbar() {
       <a class="nl" href="/landing.html">Website</a>
       <a class="nl" href="${REPO}" target="_blank" rel="noopener">GitHub</a>
       <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Toggle dark mode">◐</button>
-      <a class="btn-download" href="https://github.com/vsv2014/MockMate/releases/tag/v1.7.0" id="docs-download" target="_blank" rel="noopener">↓ Windows preview</a>
+      <a class="btn-download" href="/download.html" id="docs-download" target="_blank" rel="noopener">↓ Windows preview</a>
     </nav>
   </header>`;
 }
@@ -309,7 +309,7 @@ ${topbar()}
 <div class="layout">
   <aside class="sidebar" id="docs-sidebar" aria-label="Documentation">
     <nav>${sidebarNav(activeSlug)}</nav>
-    <div class="side-foot">Source v1.7.1 · Published installer v1.7.0 Windows preview.<br><a href="${REPO}/blob/main/docs/README.md" target="_blank" rel="noopener">Full documentation index →</a></div>
+    <div class="side-foot"><a href="/download.html">Current source and published Windows preview</a>.<br><a href="${REPO}/blob/main/docs/README.md" target="_blank" rel="noopener">Full documentation index →</a></div>
   </aside>
   <div class="main-col">
     <main id="main">${content}
@@ -334,8 +334,8 @@ function contentPage(page, rendered) {
     ? `<h4>On this page</h4>` + rendered.toc.map((t) => `<a href="#${t.id}" class="${t.level === 3 ? 'lvl3' : ''}">${esc(t.text)}</a>`).join('')
     : '';
   const pager = `<nav class="pager" aria-label="Page navigation">
-    ${prev ? `<a href="${prev.slug}.html"><span class="p-dir">← Previous</span><span class="p-title">${esc(prev.title)}</span></a>` : '<a class="spacer" aria-hidden="true" tabindex="-1"></a>'}
-    ${next ? `<a class="next" href="${next.slug}.html"><span class="p-dir">Next →</span><span class="p-title">${esc(next.title)}</span></a>` : '<a class="spacer" aria-hidden="true" tabindex="-1"></a>'}
+    ${prev ? `<a href="${prev.slug}.html"><span class="p-dir">← Previous</span><span class="p-title">${esc(prev.title)}</span></a>` : '<span class="spacer" aria-hidden="true"></span>'}
+    ${next ? `<a class="next" href="${next.slug}.html"><span class="p-dir">Next →</span><span class="p-title">${esc(next.title)}</span></a>` : '<span class="spacer" aria-hidden="true"></span>'}
   </nav>`;
   const content = `
     <div class="crumbs"><a href="index.html">Documentation</a><span aria-hidden="true">/</span><span>${esc(page.group)}</span></div>
@@ -380,7 +380,7 @@ function homePage() {
     <p class="sub">Guides for the desktop-first AI workspace for interview preparation, practice, session review, and career tools — in the same teal as the logo.</p>
     <div class="hero-actions">
       <a class="btn-download" href="getting-started.html">Start with Get MockMate →</a>
-      <a class="btn-ghost" href="https://github.com/vsv2014/MockMate/releases/tag/v1.7.0" target="_blank" rel="noopener">↓ Windows preview (v1.7.0)</a>
+      <a class="btn-ghost" href="/download.html" target="_blank" rel="noopener">↓ Windows preview</a>
       <a class="btn-ghost" href="/landing.html">Website</a>
     </div>
     <div class="hero-search" role="search">
@@ -390,8 +390,8 @@ function homePage() {
       <div class="search-results" id="hero-search-results"></div>
     </div>
     <div class="status-strip">
-      <span><strong>Published:</strong> v1.7.0 unsigned Windows x64 preview · BYOK · manual updates</span>
-      <span><strong>Source:</strong> v1.7.1 — newer features are labelled source-only where they appear</span>
+      <span><strong>Published:</strong> <a href="/download.html">Current unsigned Windows x64 preview</a> · BYOK · manual updates</span>
+      <span><strong>Source:</strong> see <a href="/download.html">current version and availability</a>; check release notes for included features</span>
     </div>
   </div>
   <div class="quick-grid">${quickHtml}</div>
