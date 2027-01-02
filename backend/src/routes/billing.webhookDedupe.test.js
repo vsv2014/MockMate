@@ -87,4 +87,19 @@ describe('Stripe webhook event deduplication', () => {
     expect(findByCustomer).toHaveBeenCalledTimes(2)
     expect(records.get('stripe-event:evt_test_1').data.status).toBe('processed')
   })
+
+  it('answers 409 while another delivery holds a fresh lease, so Stripe retries later', async () => {
+    records.set('stripe-event:evt_test_1', { id: 'stripe-event:evt_test_1', kind: 'stripe_event', data: { type: event.type, status: 'processing', startedAt: Date.now() } })
+    const res = await deliver()
+    expect(res.statusCode).toBe(409)
+    expect(findByCustomer).not.toHaveBeenCalled()
+  })
+
+  it('takes over a stale lease left by a crashed delivery', async () => {
+    records.set('stripe-event:evt_test_1', { id: 'stripe-event:evt_test_1', kind: 'stripe_event', data: { type: event.type, status: 'processing', startedAt: Date.now() - 120_000 } })
+    const res = await deliver()
+    expect(res.statusCode).toBe(200)
+    expect(findByCustomer).toHaveBeenCalledTimes(1)
+    expect(records.get('stripe-event:evt_test_1').data.status).toBe('processed')
+  })
 })

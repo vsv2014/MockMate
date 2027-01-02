@@ -329,6 +329,9 @@ export async function handleStripeEvent(event, s) {
   }
 }
 
+// How long a Stripe event stays locked to the delivery that is processing it.
+const STRIPE_EVENT_LEASE_MS = 60_000
+
 export async function stripeWebhook(req, res) {
   const s = await stripe(); if (!s) return res.status(501).end()
   if (!process.env.STRIPE_WEBHOOK_SECRET) return res.status(503).send('Stripe webhook secret is not configured')
@@ -347,11 +350,17 @@ export async function stripeWebhook(req, res) {
   // never skipped on redelivery.
   const recordId = `stripe-event:${event.id}`
   try {
+    const startedAt = Date.now()
     const { record, created } = await store().putCommercialRecord({
-      id: recordId, kind: 'stripe_event', data: { type: event.type, status: 'processing' },
+      id: recordId, kind: 'stripe_event', data: { type: event.type, status: 'processing', startedAt },
     })
     if (!created && record.data?.status === 'processed') return res.json({ received: true, duplicate: true })
-    await store().updateCommercialRecord(recordId, { data: { type: event.type, status: 'processing' } })
+    // A delivery that is still inside its lease is running now. Answer non-2xx so Stripe retries
+    // later, instead of processing the same event twice in parallel. A stale lease is taken over.
+    if (!created && record.data?.status === 'processing' && startedAt - Number(record.data?.startedAt || 0) < STRIPE_EVENT_LEASE_MS) {
+      return res.status(409).json({ error: 'Event is already being processed' })
+    }
+    await store().updateCommercialRecord(recordId, { data: { type: event.type, status: 'processing', startedAt } })
     await handleStripeEvent(event, s)
     await store().updateCommercialRecord(recordId, { data: { type: event.type, status: 'processed' } })
     res.json({ received: true })
