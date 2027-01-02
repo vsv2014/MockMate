@@ -1,0 +1,6 @@
+# Normalize line endings on every checkout. Byte-exact comparisons
+# (skill discovery digests/archives, generated docs facts, SHA256SUMS)
+# must not depend on the checkout platform's core.autocrlf setting —
+# Windows runners otherwise convert LF to CRLF and every such check
+# fails with phantom diffs. Binary files (zips, images) are unaffected.
+* text=auto eol=lf

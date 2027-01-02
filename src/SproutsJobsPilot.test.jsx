@@ -3,42 +3,17 @@ const fixture = vi.hoisted(() => ({
   available: vi.fn(), search: vi.fn(), scope: 'fixture-a',
   cursor: 0, states: [], effects: [],
 }))
-vi.mock('react', async importOriginal => {
-  const actual = await importOriginal()
-  function slot(initial) {
-    const i = fixture.cursor++
-    if (!Object.hasOwn(fixture.states, i)) fixture.states[i] = initial()
-    return i
-  }
-  return {
-    ...actual,
-    useState(initial) {
-      const i = slot(() => typeof initial === 'function' ? initial() : initial)
-      return [fixture.states[i], next => { fixture.states[i] = typeof next === 'function' ? next(fixture.states[i]) : next }]
-    },
-    useRef(initial) { return fixture.states[slot(() => ({ current: initial }))] },
-    useEffect(effect) {
-      const i = slot(() => false)
-      if (!fixture.states[i]) { fixture.states[i] = true; fixture.effects.push(effect) }
-    },
-  }
-})
+vi.mock('react', async importOriginal => (await import('./testHookHarness.js')).createReactHookMock(fixture)(importOriginal))
 vi.mock('./lib/accountScope', () => ({ activeAccountScope: () => fixture.scope }))
 vi.mock('./lib/aiMode', () => ({ isManaged: () => true }))
 vi.mock('./lib/sproutsJobsClient', () => ({ requestSproutsPilot: fixture.search, sproutsPilotAvailability: fixture.available }))
 vi.mock('./lib/secondaryUi', () => ({ S: { panel: {}, note: {}, lbl: {}, input: {}, btnSecondary: {}, btnGhost: {} } }))
 vi.mock('./auth/tokens', () => ({ T: { text1: '#fff', text2: '#ddd', text3: '#999' } }))
+import { findButton, findNode } from './testHookHarness.js'
 import Pilot from './SproutsJobsPilot.jsx'
 
-function find(node, predicate) {
-  if (Array.isArray(node)) {
-    for (const child of node) { const found = find(child, predicate); if (found) return found }
-    return null
-  }
-  if (!node?.props) return null
-  return predicate(node) ? node : find(node.props.children, predicate)
-}
-function button(tree, label) { return find(tree, node => node.type === 'button' && node.props.children === label) }
+const find = findNode
+const button = findButton
 function render() {
   fixture.cursor = 0
   const tree = Pilot({ scope: 'fixture-a' })

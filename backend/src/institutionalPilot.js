@@ -1,6 +1,7 @@
-// Repository-local, single-process institutional pilot domain. No HTTP route,
-// persistence or vendor API is wired. Bootstrap tenants from a trusted operator
-// and obtain accountId from authenticated server identity, NEVER request JSON.
+// Institutional pilot domain. Trusted-operator tenant bootstrap comes from
+// configuration; accountId always comes from authenticated server identity,
+// NEVER request JSON. Durable hosting lives in institutionalDurable.js, which
+// hydrates this domain from partner-store snapshots per operation.
 // readOwnedPractice is a trusted grading/ownership adapter, not client-provided
 // scores (the existing hosted Session.score is client-writable). It must verify
 // the account owns the exact authoritative completed rehearsal before returning
@@ -23,7 +24,7 @@ const identity = value => {
 }
 const copyCompletion = value => value ? { ...value } : null
 
-export function createLocalInstitutionalPilot({ tenants, readOwnedPractice } = {}) {
+export function createLocalInstitutionalPilot({ tenants, readOwnedPractice, initialState = [] } = {}) {
   if (typeof readOwnedPractice !== 'function' || !Array.isArray(tenants)
       || !tenants.length || tenants.length > MAX_TENANTS) {
     throw error('Trusted tenant bootstrap and rehearsal reader required.', 400)
@@ -38,6 +39,46 @@ export function createLocalInstitutionalPilot({ tenants, readOwnedPractice } = {
     const adminIds = new Set(admins.map(identity))
     if (adminIds.size !== admins.length) throw error('Duplicate institutional administrator.', 400)
     organizations.set(id, { adminIds, cohorts: new Map(), events: [], eventSequence: 0 })
+  }
+  // Hydrate persisted snapshots (written by snapshot() below). Tenant
+  // bootstrap above stays authoritative for which tenants/admins exist;
+  // snapshots only restore cohorts, enrollments, completions and audit.
+  if (Array.isArray(initialState)) {
+    for (const saved of initialState) {
+      const org = organizations.get(saved?.tenantId)
+      if (!org || !Array.isArray(saved.cohorts) || saved.cohorts.length > MAX_COHORTS) continue
+      for (const row of saved.cohorts) {
+        try {
+          const assignment = {
+            id: identity(row.id), instructorId: identity(row.instructorId),
+            scenarioId: row.scenarioId, rubricVersion: row.rubricVersion,
+            scenarioVersion: row.scenarioVersion, enrollments: new Map(),
+          }
+          const scenario = getScenario(assignment.scenarioId, assignment.rubricVersion)
+          if (!scenario || scenario.version !== assignment.scenarioVersion
+              || org.cohorts.has(assignment.id) || !Array.isArray(row.enrollments)
+              || row.enrollments.length > MAX_ENROLLMENTS) continue
+          for (const member of row.enrollments) {
+            const accountId = identity(member?.accountId)
+            if (!assignment.enrollments.has(accountId) && ['invited', 'accepted'].includes(member.status)) {
+              assignment.enrollments.set(accountId, {
+                status: member.status,
+                completion: member.completion ? { ...member.completion } : null,
+              })
+            }
+          }
+          org.cohorts.set(assignment.id, assignment)
+        } catch { /* skip malformed persisted cohort rows */ }
+      }
+      if (Array.isArray(saved.events)) {
+        org.events = saved.events.filter(row => row && typeof row.action === 'string'
+          && typeof row.cohortId === 'string').slice(-MAX_AUDIT_EVENTS)
+          .map(row => ({ sequence: Number(row.sequence) || 0, action: row.action, cohortId: row.cohortId }))
+      }
+      if (Number.isSafeInteger(saved.eventSequence) && saved.eventSequence >= 0) {
+        org.eventSequence = saved.eventSequence
+      }
+    }
   }
 
   function org(tenantId) {
@@ -230,8 +271,37 @@ export function createLocalInstitutionalPilot({ tenants, readOwnedPractice } = {
     return { droppedEvents: value.eventSequence - value.events.length, events: value.events.map(item => ({ ...item })) }
   }
 
+  function tenantsFor(accountId) {
+    identity(accountId)
+    const result = []
+    for (const [tenantId, value] of organizations) {
+      const member = value.adminIds.has(accountId)
+        || [...value.cohorts.values()].some(row => row.instructorId === accountId
+          || row.enrollments.has(accountId))
+      if (member) result.push(tenantId)
+    }
+    return result
+  }
+  // Serializable deep copy for the durable store. Admins are persisted for
+  // auditability of the snapshot, but bootstrap remains authoritative on load.
+  function snapshot() {
+    return [...organizations.entries()].map(([tenantId, value]) => ({
+      tenantId,
+      adminIds: [...value.adminIds],
+      eventSequence: value.eventSequence,
+      events: value.events.map(row => ({ ...row })),
+      cohorts: [...value.cohorts.values()].map(row => ({
+        id: row.id, instructorId: row.instructorId, scenarioId: row.scenarioId,
+        rubricVersion: row.rubricVersion, scenarioVersion: row.scenarioVersion,
+        enrollments: [...row.enrollments.entries()].map(([accountId, member]) => ({
+          accountId, status: member.status, completion: copyCompletion(member.completion),
+        })),
+      })),
+    }))
+  }
+
   return Object.freeze({
     createCohort, listCohorts, invite, accept, recordCompletion, report,
-    exportMyData, withdraw, removeEnrollment, eraseMyData, audit,
+    exportMyData, withdraw, removeEnrollment, eraseMyData, audit, tenantsFor, snapshot,
   })
 }

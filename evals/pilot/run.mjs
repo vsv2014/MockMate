@@ -107,6 +107,9 @@ function runDeterministicArms() {
   for (const c of CASES.cases) {
     const caseProfile = { ...profile, ...(c.profileOverride || {}) }
     if (c.profileOverrideNoResume) { caseProfile.resume = ''; caseProfile.jobDescription = '' }
+    // Anti-overfitting split: fixtures without an explicit split are the original
+    // held-out pilot set; expansion cases carry dev/heldout by family hash.
+    const split = c.split || 'heldout'
 
     if (c.adaptive) {
       // The adaptive interviewer prompt is assembled by the PRIVATE buildPrompt inside
@@ -153,18 +156,18 @@ function runDeterministicArms() {
       // coding/dsa share one playbook, and a coding-screen follow-up may legitimately be
       // labelled screen_code because that keeps the visible problem attached.
       const accept = c.expect.accept || [c.expect.questionType]
-      labels.push({ id: c.id, domain: c.domain, expected: c.expect.questionType, accepted: accept, actual: cls.questionType, matched: accept.includes(cls.questionType), playbook: pb.key, tier: pb.tier, knownGap: null })
+      labels.push({ id: c.id, domain: c.domain, split, expected: c.expect.questionType, accepted: accept, actual: cls.questionType, matched: accept.includes(cls.questionType), playbook: pb.key, tier: pb.tier, knownGap: null })
     }
-    if (c.expect.playbook) routing.push({ id: c.id, expectedPlaybook: c.expect.playbook, actual: pb.key, expectedTier: c.expect.tier, actualTier: pb.tier })
+    if (c.expect.playbook) routing.push({ id: c.id, split, expectedPlaybook: c.expect.playbook, actual: pb.key, expectedTier: c.expect.tier, actualTier: pb.tier })
     if (c.expect.logistical != null) {
-      gates.push({ id: c.id, kind: 'logistical', expected: c.expect.logistical, actual: isLogisticalCheck(c.question) })
+      gates.push({ id: c.id, split, kind: 'logistical', expected: c.expect.logistical, actual: isLogisticalCheck(c.question) })
     }
     if (c.expect.requiresCode != null) {
-      gates.push({ id: c.id, kind: 'requiresCode', expected: c.expect.requiresCode, actual: requiresImplementation(c.question, classificationShape(cls), 'answer') })
+      gates.push({ id: c.id, split, kind: 'requiresCode', expected: c.expect.requiresCode, actual: requiresImplementation(c.question, classificationShape(cls), 'answer') })
     }
     if (c.expect.requiresDiagram) longSession.push({ id: c.id, kind: 'diagram', requiresDiagram: quality.requiresDiagram, maxTokens: quality.maxTokens })
     if (c.expect.attachScreen != null) {
-      gates.push({ id: c.id, kind: 'screenAttach', expected: c.expect.attachScreen, actual: Boolean(relevance.attach) })
+      gates.push({ id: c.id, split, kind: 'screenAttach', expected: c.expect.attachScreen, actual: Boolean(relevance.attach) })
     }
     if (c.expect.resumeMode) {
       const mode = c.expect.resumeMode
@@ -216,11 +219,11 @@ function runDeterministicArms() {
       // expectIssue:null means the fixture is an observation, not a scored case —
       // the structural contract deliberately only fires on explicit implementation asks.
       if (seed.expectIssue === null) {
-        gates.push({ id: `${c.id}/${seed.id}`, kind: 'observation', requiresCode: required, issue, jargonDetected: detectedJargon.length ? detectedJargon : null, unsupportedClaims: claimCheck, note: seed.reason })
+        gates.push({ id: `${c.id}/${seed.id}`, split, kind: 'observation', requiresCode: required, issue, jargonDetected: detectedJargon.length ? detectedJargon : null, unsupportedClaims: claimCheck, note: seed.reason })
         continue
       }
       gates.push({
-        id: `${c.id}/${seed.id}`, kind: 'implementationGate',
+        id: `${c.id}/${seed.id}`, split, kind: 'implementationGate',
         expectedIssue: Boolean(seed.expectIssue), actualIssue: Boolean(issue), issue,
         jargonDetected: seed.expectJargon ? detectedJargon.length > 0 : null,
         unsupportedClaims: claimCheck,
@@ -256,6 +259,25 @@ function summarize(det) {
   const labeled = det.labels.filter(l => !l.knownGap)
   const correct = labeled.filter(l => l.matched).length
   const routingOk = det.routing.filter(r => r.expectedPlaybook === r.actual).length
+  // Per-split tallies (dev fixtures may be iterated on; held-out floors are the
+  // regression guard in pilot.test.mjs). Rows predating splits count as heldout.
+  const splitTally = split => {
+    const labs = labeled.filter(l => (l.split || 'heldout') === split)
+    const routs = det.routing.filter(r => (r.split || 'heldout') === split)
+    const logs = logistical.filter(g => (g.split || 'heldout') === split)
+    const codes = codeGates.filter(g => (g.split || 'heldout') === split)
+    const screens = screenGates.filter(g => (g.split || 'heldout') === split)
+    const ok = (rows, pass) => `${rows.filter(pass).length}/${rows.length}`
+    return {
+      questionTypeScored: ok(labs, l => l.matched),
+      questionTypeAccuracy: labs.length ? +(labs.filter(l => l.matched).length / labs.length).toFixed(3) : null,
+      playbookRouting: ok(routs, r => r.expectedPlaybook === r.actual),
+      tierRouting: ok(routs, r => !r.expectedTier || r.expectedTier === r.actualTier),
+      skipDetection: ok(logs, g => g.expected === g.actual),
+      codeContractDetection: ok(codes, g => g.expected === g.actual),
+      screenRelevanceGate: ok(screens, g => g.expected === g.actual),
+    }
+  }
   const tierOk = det.routing.filter(r => !r.expectedTier || r.expectedTier === r.actualTier).length
   const logistical = det.gates.filter(g => g.kind === 'logistical')
   const codeGates = det.gates.filter(g => g.kind === 'requiresCode')
@@ -285,6 +307,7 @@ function summarize(det) {
     unsupportedClaimProbe: det.gates.filter(g => g.unsupportedClaims).map(g => ({ id: g.id, ...g.unsupportedClaims })),
     promptContractFailures: det.promptBytes.filter(row => row.gate === 'prompt_contract_source' && (row.missingContractStrings || []).length).map(row => row.id),
     contextPlacementFailures: det.contextIsolation.filter(r => r.kind === 'placement' && (!r.questionInUser || r.questionLeaksIntoSystem)).map(r => r.id),
+    splits: { dev: splitTally('dev'), heldout: splitTally('heldout') },
     errors: det.errors,
   }
 }

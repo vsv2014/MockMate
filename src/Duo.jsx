@@ -7,6 +7,7 @@ import { loadProfile, saveProfile } from './lib/profile'
 import { saveSessionAsync as saveSession } from './history'
 import { downloadTextFile } from './lib/clipboard'
 import { activeAccountScope, getScopedItem, setScopedItem } from './lib/accountScope'
+import AgentCallPracticePanel from './AgentCallPracticePanel'
 
 // MockMate Duo — shared room (LiveKit) + private candidate co-pilot.
 const RECENT_DUO_KEY = 'mm-duo-recent-v1'

@@ -1,7 +1,7 @@
 // Approximate USD / 1M tokens for a session burn gauge (not an invoice).
 // Provider tiers, regional processing, cached tokens and promotions vary; pricing
 // here is intentionally conservative and MUST NOT be used for billing.
-const PRICING = [
+export const PRICING = [
   // OpenAI: 6.3 Astra undercuts 6 Astra ($8/$40 vs $10/$50); 6.2 Sol carries the
   // same $2/$10 list as 6.1 Sol. Order matters — the specific pattern must win.
   [/gpt-6\.3-astra/i, 8, 40], [/gpt-6-astra/i, 10, 50],
@@ -16,6 +16,7 @@ const PRICING = [
   // Gemini 3.6 Flash and 3.8 Flash: the $0.75/$3.75 introductory rate ended
   // 2026-12-31; both list $1.50/$7.50 from 2027-01-01 (thinking tokens bill as
   // output). Keeping one row is still correct because they share both rates.
+  // Verified 2027-01-01: https://ai.google.dev/gemini-api/docs/pricing
   [/gemini-3\.(?:6|8)-flash/i, 1.5, 7.5],
   [/gemini-3\.5-flash-lite/i, 0.3, 2.5],
   [/gemini-4-neon/i, 3, 15], [/gemini-4-carbon/i, 4, 20],

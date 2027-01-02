@@ -49,7 +49,10 @@ export function parseFrontmatter(content) {
   const body = content.slice(end + 4).replace(/^\r?\n/, '')
   const data = Object.create(null)
   let currentMap = null
-  for (const line of raw.split(/\r?\n/)) {
+  for (const rawLine of raw.split(/\r?\n/)) {
+    // The closing-fence search leaves a trailing \r on the final line of
+    // CRLF (Windows autocrlf) files; JS `.` and `$` cannot match past it.
+    const line = rawLine.replace(/\r$/, '')
     if (!line.trim() || line.trim().startsWith('#')) continue
     const mapMatch = line.match(/^(\s+)([A-Za-z0-9_-]+):\s*(.*)$/)
     if (mapMatch && currentMap) {
@@ -279,7 +282,7 @@ export function packageSkill(skillDir, outDir = DEFAULT_DIST_DIR) {
   const sumsPath = join(outDir, 'SHA256SUMS.txt')
   const lines = new Map()
   if (existsSync(sumsPath)) {
-    for (const line of readFileSync(sumsPath, 'utf8').split('\n')) {
+    for (const line of readFileSync(sumsPath, 'utf8').split(/\r?\n/)) {
       const m = line.match(/^([a-f0-9]{64})\s+(\S+)$/)
       if (m) lines.set(m[2], m[1])
     }

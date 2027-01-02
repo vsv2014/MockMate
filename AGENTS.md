@@ -86,7 +86,7 @@ Every PR that adds, moves, or changes a `shared/` runtime contract, or changes t
 9. **Verification:** canonical/adapter tests, graphs, builds, exact-head CI, and unrun gates.
 10. **Ownership and removal:** accountable owner, duplication allowances, and removal/rollback criterion.
 
-Run `npm run verify:architecture` and `npm run verify:duplication -- --base origin/main` for these changes. Remove new duplication where possible. Every approved exact-file or block-pair allowance needs its exact fingerprint, reason, owner, and removal criterion in `scripts/duplication-budget.config.json` and `docs/architecture/DUPLICATION_LEDGER.md`, plus the matching approved-budget change. Stale allowances fail.
+Run `npm run verify:architecture` and `npm run verify:duplication -- --base origin/main` for these changes. Remove new duplication where possible. Every approved exact-file or block-pair allowance needs its exact fingerprint, reason, owner, and removal criterion in `scripts/duplication-budget.config.json` and `docs/architecture/DUPLICATION_LEDGER.md`, plus the matching approved-budget change. Stale allowances fail. When a change alters repository structure (added or removed areas, modules, contracts, exceptions, or skills), also run `npm run docs:generate` and commit the result so the generated facts in `README.md`, `docs/ARCHITECTURE.md`, and `skills/README.md` stay in sync; `npm run verify:docs` enforces this in CI.
 
 ## Required checks
 
@@ -171,7 +171,7 @@ here through named checks, not aspirations.
 
 `npm test` (unit/contract/fixtures incl. ledger verifier) · `npm run build` ·
 `npm run verify:architecture` · `npm run verify:duplication -- --base origin/main` ·
-`npm run verify:platform` · `npm run verify:public-boundary` ·
+`npm run verify:docs` · `npm run verify:platform` · `npm run verify:public-boundary` ·
 `npm run verify:composio-sdk` (desktop CI) · `npm run check:composio` (local
 readiness only — needs real server env, never a CI gate) · exact-head PR CI
 (`verify`, `verify-desktop`, `windows-tests`, Vercel preview). Mocked tests

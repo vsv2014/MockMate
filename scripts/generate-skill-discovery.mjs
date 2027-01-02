@@ -60,6 +60,10 @@ export function collectSkills(directory = SKILLS_DIR) {
     const skillMd = join(skillDir, 'SKILL.md')
     if (!existsSync(skillMd)) throw new Error(`Missing SKILL.md: ${entry.name}`)
     const bytes = readFileSync(skillMd)
+    // Digest over LF-normalized text so the value is stable even on a
+    // checkout whose line endings were converted (.gitattributes pins
+    // eol=lf; this keeps the digest correct regardless).
+    const normalizedBytes = Buffer.from(bytes.toString('utf8').replace(/\r\n/g, '\n'), 'utf8')
     const { data } = parseFrontmatter(bytes.toString('utf8'))
     if (data.name !== entry.name) throw new Error(`name/dir mismatch: ${data.name} vs ${entry.name}`)
     // buildSkill validates the complete skill and creates the same deterministic
@@ -74,7 +78,7 @@ export function collectSkills(directory = SKILLS_DIR) {
       description: data.description ?? '',
       path: relativePath,
       url: `${REPO_URL}/raw/main/${relativePath}`,
-      sourceDigest: sha256(bytes),
+      sourceDigest: sha256(normalizedBytes),
       archive: archiveName,
       artifactUrl: `${SITE_URL}/.well-known/agent-skills/${archiveName}`,
       artifactDigest: sha256(built.zip),

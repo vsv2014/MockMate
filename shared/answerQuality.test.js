@@ -61,3 +61,21 @@ it('does not count a Mermaid diagram as a requested code implementation', () => 
     expect(interviewAnswerPolicy({question:'draw that',mode:'coach',classification:{questionType:'system_design'},baseBudget:380}).requiresDiagram).toBe(false)
   })
 })
+
+describe('implementation gate: explicit requirements (pilot expansion 2027-01-01)', () => {
+  it.each([
+    ["Don't write code — just tell me the approach for Dijkstra's algorithm.", { questionType: 'coding' }, false],
+    ['Just tell me the code for binary search.', { questionType: 'coding' }, true],
+    ['Write SQL to find the second-highest salary per department.', { questionType: 'system_design' }, true],
+    ['Explain SQL joins.', { questionType: 'system_design' }, false],
+    ['Now do it in O(1) space.', { questionType: 'follow_up', isFollowUp: true, parentType: 'dsa' }, true],
+    ['Can you optimize it?', { questionType: 'follow_up', isFollowUp: true, parentType: 'coding' }, true],
+    ['Can you do that?', { questionType: 'follow_up', isFollowUp: true, parentType: 'coding' }, true],
+    ['Why is that O(n^2)?', { questionType: 'follow_up', isFollowUp: true, parentType: 'dsa' }, false],
+    ['And then what happened?', { questionType: 'follow_up', isFollowUp: true, parentType: 'behavioral' }, false],
+    ['Mujhe samjhao backtracking kya hota hai.', { questionType: 'dsa' }, false],
+    ['समझाइए कि binary search कैसे काम करता है।', { questionType: 'dsa' }, false],
+    ['Find the bug in this code.', { questionType: 'screen_code' }, true],
+    ["What's wrong with this code?", { questionType: 'screen_code' }, false],
+  ])('classifies implementation requirement: %s', (q, c, expected) => expect(requiresImplementation(q, c)).toBe(expected))
+})

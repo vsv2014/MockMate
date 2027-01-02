@@ -1,0 +1,71 @@
+name: backend-docker
+
+# Verifies the live Railway packaging path: builds backend/Dockerfile from
+# the repo-root context (railway.toml builder=DOCKERFILE) and smoke-boots
+# the image in local file-store mode, probing /livez, /health and /ready.
+# No image is pushed anywhere by this workflow.
+
+on:
+  pull_request:
+    paths:
+      - 'backend/**'
+      - 'shared/**'
+      - 'api/**'
+      - 'backend/Dockerfile'
+      - '.dockerignore'
+      - 'railway.toml'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/backend-docker.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'backend/**'
+      - 'shared/**'
+      - 'api/**'
+      - 'backend/Dockerfile'
+      - '.dockerignore'
+      - 'railway.toml'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/backend-docker.yml'
+
+jobs:
+  build-and-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build backend image (repo-root context)
+        run: docker build -f backend/Dockerfile -t mockmate-backend:ci .
+      - name: Smoke-boot and probe health/readiness
+        run: |
+          # The image bakes HOST=0.0.0.0 + MOCKMATE_HOSTED=1 (Railway hosted
+          # mode, which requires Mongo). For the local smoke boot we override
+          # to loopback file-store mode; --network host makes the
+          # loopback-bound container directly reachable (a published port
+          # cannot reach a loopback-only bind).
+          docker run -d --name mockmate-backend-smoke --network host \
+            -e HOST=127.0.0.1 -e MOCKMATE_HOSTED=0 -e PORT=4000 \
+            mockmate-backend:ci
+          healthy=""
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:4000/livez >/dev/null 2>&1; then
+              healthy=1
+              break
+            fi
+            sleep 2
+          done
+          if [ -n "$healthy" ]; then
+            curl -fsS http://127.0.0.1:4000/health >/dev/null
+            curl -fsS http://127.0.0.1:4000/ready >/dev/null
+            echo "liveness, health and readiness endpoints ok"
+          fi
+          docker logs mockmate-backend-smoke || true
+          if [ -z "$healthy" ]; then
+            docker logs mockmate-backend-smoke 2>&1 | grep -iE "error|throw|refusing|failed|exception" | head -5 | while IFS= read -r line; do echo "::error::container log: $line"; done || true
+            echo "::error::backend smoke: /livez never reported ok (see container logs above)"
+          fi
+          docker rm -f mockmate-backend-smoke >/dev/null 2>&1 || true
+          test -n "$healthy"
+          echo "backend image booted and reported healthy"

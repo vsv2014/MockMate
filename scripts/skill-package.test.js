@@ -44,6 +44,13 @@ describe('parseFrontmatter', () => {
   it('throws when frontmatter is missing', () => {
     expect(() => parseFrontmatter('# No frontmatter\n')).toThrow()
   })
+  it('parses CRLF frontmatter identically (Windows autocrlf checkout)', () => {
+    const crlf = VALID_SKILL_MD.replace(/\n/g, '\r\n')
+    const { data, body } = parseFrontmatter(crlf)
+    expect(data.name).toBe('mockmate-design-rehearsal')
+    expect(data.metadata).toEqual({ author: 'MockMate', version: '1.0.0' })
+    expect(body).toContain('# Test skill')
+  })
 })
 
 describe('validateSkill', () => {

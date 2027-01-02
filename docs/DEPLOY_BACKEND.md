@@ -171,6 +171,7 @@ Then verify the host:
 ```bash
 API=https://your-api.example.com
 curl -s "$API/health"
+curl -s "$API/ready"
 curl -s -o /dev/null -w "%{http_code}\n" -X POST "$API/api/interview" -d '{}'
 # unauthenticated managed call should return 401
 ```
@@ -217,6 +218,12 @@ rebuild, check that the emitted asset contains only the intended origin, and
 exercise signup, verification, sign-in, dashboard, logout and reset with a
 disposable hosted account. Web session tokens are tab-local and origin-bound;
 users with old unbound tokens or a changed API origin must sign in again.
+
+`/health` answers `200 { ok: true }` only when the process is up **and** the store reports ready; `/ready` additionally reports the store mode (`mongo` vs file) and whether hosted mode is on. The Railway healthcheck path is `/livez` (liveness only — see the health contract above).
+
+## Docker image and rollback
+
+[`backend/Dockerfile`](../backend/Dockerfile) is the live Railway builder (`railway.toml`: `builder = "DOCKERFILE"`, `dockerfilePath = "backend/Dockerfile"`), built from a **repository-root context** — never `backend/` alone — because the service imports `../../shared/*` and `../api/_lib/apiRoutes.js`, and `api/_lib/core.js` statically imports `openai` from the root install. [`.github/workflows/backend-docker.yml`](../.github/workflows/backend-docker.yml) builds the image and smoke-boots it (`/livez`, `/health`, `/ready`) whenever `backend/`, `shared/`, `api/` or the packaging files change; no image is pushed anywhere. The full adoption, local-run and rollback procedure (redeploy previous commit, or revert `railway.toml` to the documented Nixpacks fallback) lives in [DEPLOY_ROLLBACK.md](DEPLOY_ROLLBACK.md).
 
 ## Production evidence gate
 
