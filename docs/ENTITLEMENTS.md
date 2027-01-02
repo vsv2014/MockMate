@@ -1,8 +1,9 @@
 # Plan entitlements
 
 Source of truth: [`shared/commercial/catalog.js`](../shared/commercial/catalog.js).
-The table below is checked against that module by
-`shared/commercial/entitlementsDoc.test.js`, so it cannot drift silently.
+Both tables below are **generated** from that module — change the catalog, run
+`npm run pricing:write`, and commit — and they are independently re-checked by
+`shared/commercial/entitlementsDoc.test.js`, so they cannot drift silently.
 Live values: `GET /commercial/catalog` (anonymous) and
 `GET /commercial/entitlements` (authenticated).
 
@@ -34,6 +35,7 @@ Do not sell the gap as a server-enforced entitlement.
 
 | Feature | Free | BYOK | Student | Pro | Enforcement | Status |
 | --- | --- | --- | --- | --- | --- | --- |
+<!-- BEGIN GENERATED: entitlement-matrix -->
 | solo | ✓ | ✓ | ✓ | ✓ | server | released |
 | archRehearsal | ✓ | ✓ | ✓ | ✓ | server | released |
 | interviewKits | ✓ | ✓ | ✓ | ✓ | server | released |
@@ -53,15 +55,18 @@ Do not sell the gap as a server-enforced entitlement.
 | prioritySupport | — | — | — | ✓ | none | experimental |
 | institutionalDashboards | — | — | — | — | none | released |
 | recording | — | — | — | — | none | unreleased |
+<!-- END GENERATED: entitlement-matrix -->
 
 ## Plan summary (INR, monthly)
 
 | Plan | Price | Managed AI units | Managed voice | Input cap | Trial |
 | --- | --- | --- | --- | --- | --- |
+<!-- BEGIN GENERATED: entitlement-summary -->
 | Free | ₹0 | 40 | 30 min | 80k chars | — |
 | BYOK | ₹200 | 0 (own keys) | none | 200k chars | 7 days, no card |
 | Student | ₹1,000 | 700 | 300 min | 200k chars | 7 days, no card |
 | Pro | ₹2,000 | 2,000 | 900 min | 320k chars | 7 days, no card |
+<!-- END GENERATED: entitlement-summary -->
 
 Annual scaffolding exists (`ANNUAL_FREE_MONTHS = 2`) but no annual price ID is
 configured, so annual checkout fails closed. Regional prices for USD/EUR are

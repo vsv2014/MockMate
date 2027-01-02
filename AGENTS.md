@@ -138,7 +138,7 @@ here through named checks, not aspirations.
 | Cancellation/deadlines | `AbortController` ownership in gateway, recording controller, API routes | Every long operation has one owner that can abort it; purge/close abort in-flight work |
 | Model lifecycle + provider transports | `shared/modelRegistry.js`, `scripts/audit-model-lifecycle.mjs`, `api/_lib/anthropicAdapter.js` | `suggestedAlternative` is advisory only; automatic routing stays same-provider/same-endpoint/same-modality |
 | Shared contracts | `shared/` + `scripts/verify-architecture-boundaries.mjs` | Single runtime-neutral owner; adapters adapt, never redeclare |
-| Commercial price & plan copy | `shared/commercial/catalog.js` + `scripts/generate-pricing-pages.mjs` | Published price cards, price meta and the commercial pricing table are rendered from the catalog (`npm run pricing:check`); `planLabelFor`/`isPaidPlan` are the only plan display mapping in any runtime |
+| Commercial price & plan copy | `shared/commercial/catalog.js` + `scripts/generate-pricing-pages.mjs` | Published price cards, price meta, the commercial pricing table and the entitlement matrix/summary are rendered from the catalog (`npm run pricing:check`); `planLabelFor`/`isPaidPlan` are the only plan display mapping in any runtime |
 | Duo/Room practice | `src/Duo.jsx`, `src/Room.jsx` | Practice meeting experience; same sandbox/privacy rules as Live |
 
 ### Architectural invariants (each maps to a deterministic check)

@@ -15,7 +15,9 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import path from 'node:path'
 import { applyGeneratedBlock, applyInlineFact } from './generated-blocks.mjs'
-import { formatAmountMinor, formatCount, publicCatalog } from '../shared/commercial/catalog.js'
+import {
+  BASE_CURRENCY, FEATURES, PLAN_IDS, PLANS, formatAmountMinor, formatCount, publicCatalog,
+} from '../shared/commercial/catalog.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 export const REPO_ROOT = path.join(HERE, '..')
@@ -115,6 +117,39 @@ export function renderCommercialPricingRows(catalog = publicCatalog({ currency: 
   }).join('\n')
 }
 
+const yesNo = value => (value ? '✓' : '—')
+
+/** The `GENERATED: entitlement-matrix` block body for docs/ENTITLEMENTS.md. */
+export function renderEntitlementsMatrix() {
+  return Object.entries(FEATURES)
+    .map(([feature, definition]) => {
+      const flags = PLAN_IDS.map(planId => yesNo(definition.plans[planId] === true))
+      return `| ${feature} | ${flags.join(' | ')} | ${definition.enforced} | ${definition.status} |`
+    })
+    .join('\n')
+}
+
+function inputCap(maxInputChars) {
+  if (!Number.isSafeInteger(maxInputChars) || maxInputChars <= 0) return '—'
+  return `${Math.round(maxInputChars / 1000)}k chars`
+}
+
+/** The `GENERATED: entitlement-summary` block body for docs/ENTITLEMENTS.md. */
+export function renderEntitlementsSummary() {
+  return PLAN_IDS.map(planId => {
+    const plan = PLANS[planId]
+    const price = formatAmountMinor(plan.prices[BASE_CURRENCY].month, BASE_CURRENCY)
+    const units = plan.allowances.llmCalls ? formatCount(plan.allowances.llmCalls) : '0 (own keys)'
+    const voice = plan.allowances.sttSeconds ? `${formatCount(Math.round(plan.allowances.sttSeconds / 60))} min` : 'none'
+    // The free tier's own allowance is the trial; a paid plan's trial is a
+    // separate no-card window that is configured but not activated.
+    const trial = plan.purchasable
+      ? `${plan.trial.days} days${plan.trial.requiresCard ? ', card required' : ', no card'}`
+      : '—'
+    return `| ${plan.label} | ${price} | ${units} | ${voice} | ${inputCap(plan.allowances.maxInputChars)} | ${trial} |`
+  }).join('\n')
+}
+
 /**
  * Surfaces this generator owns. `blocks` are `<!-- BEGIN GENERATED: name -->`
  * regions, `inlines` are single `<!-- generated:name -->` facts.
@@ -128,6 +163,14 @@ export const SURFACES = Object.freeze([
   Object.freeze({
     path: 'docs/COMMERCIAL_PRICING.md',
     blocks: { 'commercial-pricing-plans': renderCommercialPricingRows },
+    inlines: {},
+  }),
+  Object.freeze({
+    path: 'docs/ENTITLEMENTS.md',
+    blocks: {
+      'entitlement-matrix': renderEntitlementsMatrix,
+      'entitlement-summary': renderEntitlementsSummary,
+    },
     inlines: {},
   }),
 ])

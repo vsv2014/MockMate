@@ -21,7 +21,8 @@ the machine-readable source is
 | Pro | ₹2,000 | 2,000 | 900 min | Higher allowances plus advanced professional workflows |
 <!-- END GENERATED: commercial-pricing-plans -->
 
-The table above and the price cards on `public/pricing.html` are **generated**
+The table above, the price cards on `public/pricing.html` and both tables in
+[ENTITLEMENTS.md](ENTITLEMENTS.md) are **generated**
 from [`shared/commercial/catalog.js`](../shared/commercial/catalog.js): change the
 price or allowance there, run `npm run pricing:write`, and commit the result.
 `npm run pricing:check` (part of `npm run verify` and Desktop CI) fails when a

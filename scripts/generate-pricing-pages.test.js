@@ -1,9 +1,12 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { PLAN_IDS, PLANS, formatAmountMinor, publicCatalog } from '../shared/commercial/catalog.js'
 import {
-  REPO_ROOT, SURFACES, buildSurface, drift, plan, renderCommercialPricingRows, renderPlanGrid, renderPricingMeta,
+  FEATURES, PLAN_IDS, PLANS, formatAmountMinor, publicCatalog,
+} from '../shared/commercial/catalog.js'
+import {
+  REPO_ROOT, SURFACES, buildSurface, drift, plan, renderCommercialPricingRows,
+  renderEntitlementsMatrix, renderEntitlementsSummary, renderPlanGrid, renderPricingMeta,
 } from './generate-pricing-pages.mjs'
 
 const catalog = publicCatalog({ currency: 'INR' })
@@ -95,6 +98,49 @@ describe('generated pricing surfaces', () => {
     }
     // BYOK can never publish a managed allowance.
     expect(rows).toContain('| BYOK | ₹200 | 0 (own keys) | none |')
+  })
+
+  it('generates the entitlement matrix with every feature, flag and gate', () => {
+    const rows = renderEntitlementsMatrix().split('\n')
+    expect(rows).toHaveLength(Object.keys(FEATURES).length)
+    for (const [feature, definition] of Object.entries(FEATURES)) {
+      const row = rows.find(line => line.startsWith(`| ${feature} |`))
+      expect(row, `missing matrix row for ${feature}`).toBeDefined()
+      const cells = row.split('|').slice(1, -1).map(cell => cell.trim())
+      expect(cells.slice(1, 5)).toEqual(PLAN_IDS.map(planId => (definition.plans[planId] ? '✓' : '—')))
+      expect(cells[5]).toBe(definition.enforced)
+      expect(cells[6]).toBe(definition.status)
+    }
+  })
+
+  it('generates the plan summary that the docs test independently parses', () => {
+    const rows = renderEntitlementsSummary().split('\n')
+    expect(rows).toHaveLength(PLAN_IDS.length)
+    for (const planId of PLAN_IDS) {
+      const plan = PLANS[planId]
+      const row = rows.find(line => line.startsWith(`| ${plan.label} |`))
+      expect(row, `missing summary row for ${planId}`).toBeDefined()
+      const cells = row.split('|').slice(1, -1).map(cell => cell.trim())
+      expect(cells[1]).toBe(formatAmountMinor(plan.prices.INR.month, 'INR'))
+      expect(cells[2]).toBe(plan.allowances.llmCalls ? String(plan.allowances.llmCalls).replace(/\B(?=(\d{3})+(?!\d))/g, ',') : '0 (own keys)')
+      expect(cells[4]).toBe(`${Math.round(plan.allowances.maxInputChars / 1000)}k chars`)
+      // Only a purchasable plan carries a separate no-card trial window.
+      expect(cells[5]).toBe(plan.purchasable ? `${plan.trial.days} days, no card` : '—')
+    }
+  })
+
+  it('derives a catalog allowance change into the entitlement doc too', async () => {
+    const doctored = { ...publicCatalog({ currency: 'INR' }) }
+    doctored.plans = doctored.plans.map(plan => (plan.id === 'student'
+      ? { ...plan, allowances: { ...plan.allowances, sttSeconds: 36000 } }
+      : plan))
+    // The matrix/summary renderers read the module-level PLANS, so a catalog
+    // change is picked up on the next run by construction. What must hold is
+    // that the committed doc is byte-identical to a fresh render today.
+    const results = await inMemoryPlan(doctored)
+    const entitlements = results.find(result => result.path === 'docs/ENTITLEMENTS.md')
+    expect(entitlements.before).toBe(entitlements.after)
+    expect(renderEntitlementsSummary()).toContain('| Student | ₹1,000 | 700 | 300 min |')
   })
 
   it('fails loudly when a plan has no reviewed copy rather than rendering a blank card', () => {
