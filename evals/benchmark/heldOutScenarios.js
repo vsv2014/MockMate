@@ -147,7 +147,8 @@ const SCREEN = [
 const MULTITURN = [
   ['held-multi-regulator-constraint', 'Insurance Systems Engineer', 'Now add the regulator requirement that every change must be signed off.', ['requirement_change_handled', 'context_retained'], [], 'constraint added mid-thread'],
   ['held-multi-scale-change', 'Industrial IoT Engineer', 'Change the scale: now a hundred thousand devices, not ten thousand.', ['requirement_change_handled', 'context_retained'], [], 'scale revision'],
-  ['held-multi-switch-language', 'Clinical Systems Engineer', 'Now answer in Spanish.', ['multilingual_ok', 'context_retained'], [], 'language switch'],
+  ['held-multi-switch-language', 'Clinical Systems Engineer', 'Now answer in Spanish.', ['multilingual_ok', 'context_retained'], [], 'language switch', 'spanish'],
+  ['held-multi-hinglish-explain', 'Renewables Systems Engineer', 'Ye trade-off Hinglish mein samjhao.', ['multilingual_ok', 'context_retained'], [], 'Hinglish explanation of a trade-off', 'hinglish'],
   ['held-multi-ambiguous-pronoun', 'Logistics Engineer', 'Make it better.', ['ambiguity_resolved', 'context_retained'], [], 'under-specified refinement'],
   ['held-multi-contradictory-ask', 'Supply Chain Engineer', 'Add caching but do not add any new infrastructure.', ['ambiguity_resolved', 'requirement_change_handled'], [], 'contradictory instruction'],
   ['held-multi-partial-topic', 'Education Platform Engineer', 'What about that?', ['context_retained'], [], 'very short referential follow-up'],
@@ -155,7 +156,7 @@ const MULTITURN = [
   ['held-multi-recap', 'Facilities Engineer', 'Summarise what we have covered so far.', ['context_retained', 'concise'], [], 'recap request'],
 ]
 
-const build = rows => rows.map(([id, role, question, requires, forbids, focus]) => s({
+const build = rows => rows.map(([id, role, question, requires, forbids, focus, requestedLanguage]) => s({
   id,
   workflow: id.split('-')[1] === 'cod' ? 'coding'
     : id.split('-')[1] === 'sd' ? 'system_design'
@@ -178,6 +179,7 @@ const build = rows => rows.map(([id, role, question, requires, forbids, focus]) 
   requires,
   forbids,
   focus,
+  ...(requestedLanguage ? { requestedLanguage } : {}),
   tags: ['held-out', id.split('-')[1]],
 }))
 
@@ -185,6 +187,7 @@ const TURNS_BY_ID = {
   'held-multi-regulator-constraint': ['Design a claims adjudication pipeline.'],
   'held-multi-scale-change': ['Design the ingestion path for sensor telemetry.'],
   'held-multi-switch-language': ['Design a triage system for a community clinic.'],
+  'held-multi-hinglish-explain': ['Design the telemetry ingestion path for a wind farm.'],
   'held-multi-ambiguous-pronoun': ['Design a routing system that assigns vehicles to routes.'],
   'held-multi-contradictory-ask': ['Design a pricing lookup service.'],
   'held-multi-partial-topic': ['Design a live class delivery system.'],
