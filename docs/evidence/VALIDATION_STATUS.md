@@ -98,11 +98,11 @@ The latest published prerelease recorded in this review was `personal-v1.6.15-1`
 - `PERSONAL-PREVIEW-NOTICE.txt`
 - `SHA256SUMS.txt`
 
-GitHub’s Latest release endpoint returned `v1.6.0` with zero assets. The source manifest version is `1.6.15`. Later on December 2, #174 and #175 merged into `main` at `3a2e831`, leaving zero open PRs at the check. [GitHub Latest release API](https://api.github.com/repos/vsv2014/MockMate/releases/latest) · [Post-merge PR record](../PR_REVIEW_SEQUENCE_2026-12-02.md)
+GitHub’s Latest release endpoint returned `v1.6.0` with zero assets. The source manifest version is `1.6.15`. Later on December 2, #174 and #175 merged into `main` at `3a2e831`, leaving zero open PRs at the check. [GitHub Latest release API](https://api.github.com/repos/vsv2014/MockMate/releases/latest) 
 
 ### Local follow-up candidate 17ade6d
 
-The local follow-up passed 1,447 tests, eight API smoke checks, the production build and platform verification. Chromium with mocked services preserved Kit edits through Ready Room and verified that a Solo retry reused the original answer before feedback was saved and reopened. `npm run doctor` was blocked by the Linux workspace sandbox. Native and real-provider acceptance remain open. [Exact cases and remaining gaps](../LIFECYCLE_BUG_HUNT_2026-12-02.md#post-merge-feature-and-architecture-audit)
+The local follow-up passed 1,447 tests, eight API smoke checks, the production build and platform verification. Chromium with mocked services preserved Kit edits through Ready Room and verified that a Solo retry reused the original answer before feedback was saved and reopened. `npm run doctor` was blocked by the Linux workspace sandbox. Native and real-provider acceptance remain open.
 
 ### Local candidate f7f9b30
 
@@ -118,7 +118,7 @@ The local follow-up passed 1,447 tests, eight API smoke checks, the production b
 | Signed installer and updater | Open | Verify Authenticode and publisher trust for the exact Windows package. Record clean install, upgrade, rollback and retention from a prior trusted signed build. Native macOS package and notarization evidence also remains open. |
 | Real provider, connector and Managed acceptance | Open | Exercise authorized real provider streaming, vision and connector account flows. If configured for release, validate hosted HTTPS/WSS, quota, and usage reconciliation. |
 
-The local evidence supports review and test-artifact planning. Production readiness remains open pending the physical, signing and applicable hosted gates. [Candidate review](../PR_REVIEW_SEQUENCE_2026-12-02.md) · [Release guide](../RELEASE.md) · [Release checklist](../RELEASE_CHECKLIST.md)
+The local evidence supports review and test-artifact planning. Production readiness remains open pending the physical, signing and applicable hosted gates. [Release guide](../RELEASE.md) · [Release checklist](../RELEASE_CHECKLIST.md)
 
 ## Historical version evidence
 
@@ -238,4 +238,4 @@ The earlier release guide recorded passing Linux and Windows CI for the provider
 
 **Historical v1.6.0 decision.** Physical Windows checks, trusted signing and any applicable hosted WSS/Mongo/Deepgram reconciliation remained open.
 
-Evidence templates: [Live dry run](LIVE_DRY_RUN_TEMPLATE.md), [Live audit](LIVE_BUG_AUDIT.md), [release checklist](../RELEASE_CHECKLIST.md), [screen-share matrix](../STEALTH_BROWSER_MATRIX.md).
+Evidence templates: [Live dry run](LIVE_DRY_RUN_TEMPLATE.md), [release checklist](../RELEASE_CHECKLIST.md), [screen-share matrix](../STEALTH_BROWSER_MATRIX.md).

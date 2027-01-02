@@ -1,15 +1,17 @@
-// Shared design tokens — Dark Obsidian & Teal-Emerald Glass system.
+// Shared design tokens — Deep Teal-Black & Teal-Emerald Glass system.
+// Neutrals are tinted to the logo ramp (public/icon.svg: #050d12 → #0a1a20) so the
+// app, docs site (public/docs/assets/docs.css) and landing share one brand surface.
 // Pairs geometric display headings (Kanit) with high-legibility UI/teleprompter sans
 // (Inter / Segoe UI Variable Text) and developer monospace (Cascadia Code / JetBrains Mono).
 export const T = {
-  bg:           '#0B0D12',
-  surface1:     '#12151B',
-  surface2:     '#181B22',
+  bg:           '#050D12',
+  surface1:     '#0A1A20',
+  surface2:     '#10262E',
   border:       'rgba(255,255,255,0.07)',
   borderStrong: 'rgba(255,255,255,0.13)',
   text1:        '#F3F5F8',
-  text2:        '#A6B0C0',
-  text3:        '#8690A2', // WCAG AA lifted (~4.85:1 on surface1) for 10-12px hints
+  text2:        '#9DB4AE', // teal-gray muted (8.1:1 on surface1)
+  text3:        '#8AA79D', // WCAG AA lifted (~6.8:1 on surface1) for 10-12px hints
   accent:       'linear-gradient(135deg, #14B8A6 0%, #10B981 100%)',
   accentFrom:   '#14B8A6',
   accentTo:     '#10B981',

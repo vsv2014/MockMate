@@ -34,7 +34,7 @@ The Settings panel was renamed from "ARCH · Product Intelligence" to **Product 
 
 ## 3. October 2026 baseline inventory
 
-The inventory below describes the starting point of the design. The shipped graph and its current validation are recorded in the latest audit. [December 2026 ARCH and journey audit](JOURNEY_ARCH_MODEL_AUDIT_2026-12-03.md)
+The inventory below describes the starting point of the design. The shipped graph and its current validation are recorded in the latest audit.
 
 ### Data map (desktop, BYOK)
 
@@ -132,7 +132,7 @@ Processing, cloud transmission and durable retention are separate controls.
 
 ## 8. Latency and spend rules
 
-- **No parallel evaluator on the Live critical path.** Live already makes one primary call per question. The early answer start can discard a request, which is documented with its cost in `MODEL_AND_AUDIO_REVIEW.md`.
+- **No parallel evaluator on the Live critical path.** Live already makes one primary call per question. The early answer start can discard a request, which is documented with its cost.
 - **Any same-completion coaching signal must not delay streaming.** It is evaluated together with answer quality as one treatment (Step 4).
 - **No extra model call per turn by default.** A post-session analysis call must be user-initiated, name the provider, show the estimated cost and use its own budget.
 - **No silent paid fallback, fan-out or hidden retries.**

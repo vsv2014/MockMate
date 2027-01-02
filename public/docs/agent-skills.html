@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Agent Skills — MockMate Docs</title>
+<meta name="description" content="Nine standalone skills for your own AI agent — install, validate, and package.">
+<meta name="theme-color" content="#f4f0e9">
+<link rel="icon" href="/icon.png" type="image/png">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/docs/assets/docs.css">
+<script>(function(){try{var s=localStorage.getItem('mm-theme');if(s==='dark'||(!s&&window.matchMedia('(prefers-color-scheme: dark)').matches))document.documentElement.setAttribute('data-theme','dark');}catch(e){}})();</script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="topbar">
+    <button class="menu-btn" id="menu-btn" type="button" aria-label="Toggle documentation navigation" aria-expanded="false">☰</button>
+    <a class="brand" href="index.html"><img src="/icon.svg" alt="" width="30" height="30"><span>MockMate</span></a>
+    <span class="docs-badge">Docs</span>
+    <div class="search-wrap" role="search">
+      <span class="sicon" aria-hidden="true">⌕</span>
+      <input id="docs-search-input" type="search" placeholder="Search docs…" aria-label="Search documentation" autocomplete="off">
+      <kbd>/</kbd>
+      <div class="search-results" id="docs-search-results"></div>
+    </div>
+    <nav class="topnav" aria-label="MockMate">
+      <a class="nl" href="/landing.html">Website</a>
+      <a class="nl" href="https://github.com/vsv2014/MockMate" target="_blank" rel="noopener">GitHub</a>
+      <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Toggle dark mode">◐</button>
+      <a class="btn-download" href="https://github.com/vsv2014/MockMate/releases/tag/v1.7.0" id="docs-download" target="_blank" rel="noopener">↓ Windows preview</a>
+    </nav>
+  </header>
+<div class="scrim" id="docs-scrim"></div>
+<div class="layout">
+  <aside class="sidebar" id="docs-sidebar" aria-label="Documentation">
+    <nav><h4>Getting started</h4><a href="getting-started.html" data-group="Getting started" data-title="Get MockMate" data-search="get mockmate download the windows preview, verify the checksum, and check platform availability. getting started">Get MockMate</a><a href="ai-keys.html" data-group="Getting started" data-title="AI keys &amp; models" data-search="ai keys &amp; models byok vs managed ai, where keys go, how automatic picks a model, and the budget saver. getting started">AI keys &amp; models</a><a href="first-interview-kit.html" data-group="Getting started" data-title="Your first Interview Kit" data-search="your first interview kit the core loop: build a role-specific kit, practice in solo, improve with evidence. getting started">Your first Interview Kit</a><h4>Product guides</h4><a href="solo-practice.html" data-group="Product guides" data-title="Solo practice" data-search="solo practice grounded rehearsal with typed or voice answers, hints, feedback, and retries. product guides">Solo practice</a><a href="live-companion.html" data-group="Product guides" data-title="Live companion" data-search="live companion ready room checks, live transcription and guidance, and the source-only recording design. product guides">Live companion</a><a href="resume-studio-and-jobs.html" data-group="Product guides" data-title="Resume Studio &amp; Jobs" data-search="resume studio &amp; jobs tailor your résumé per role, turn job descriptions into practice, and draft referrals. product guides">Resume Studio &amp; Jobs</a><a href="connected-sources.html" data-group="Product guides" data-title="Documents &amp; connected sources" data-search="documents &amp; connected sources import local documents and reviewed connector material — selection controls retrieval. product guides">Documents &amp; connected sources</a><h4>Reference</h4><a href="agent-skills.html" class="active" aria-current="page" data-group="Reference" data-title="Agent Skills" data-search="agent skills nine standalone skills for your own ai agent — install, validate, and package. reference">Agent Skills</a><a href="mobile-app.html" data-group="Reference" data-title="Mobile companion" data-search="mobile companion private-beta status for android and ios, and the physical-device gates still open. reference">Mobile companion</a><a href="security-and-privacy.html" data-group="Reference" data-title="Security &amp; privacy" data-search="security &amp; privacy local-first keys and data, capture and recording boundaries, and responsible use. reference">Security &amp; privacy</a><a href="troubleshooting.html" data-group="Reference" data-title="Troubleshooting &amp; diagnostics" data-search="troubleshooting &amp; diagnostics symptom table for common issues, plus how to export redacted diagnostics. reference">Troubleshooting &amp; diagnostics</a><a href="faq.html" data-group="Reference" data-title="FAQ" data-search="faq platforms, keys, recording, consent, and source-only features — answered directly. reference">FAQ</a><h4>Developers</h4><a href="developers.html" data-group="Developers" data-title="For developers" data-search="for developers workspace setup, verification commands, code ownership, and where the full record lives. developers">For developers</a><h4>More from MockMate</h4>
+    <a href="/landing.html">Website</a>
+    <a href="/download.html">Download</a>
+    <a href="/pricing.html">Pricing</a>
+    <a href="/trust.html">Trust &amp; security</a>
+    <a href="/roadmap.html">Roadmap</a>
+    <a href="/changelog.html">Changelog</a>
+    <a href="https://github.com/vsv2014/MockMate" target="_blank" rel="noopener">GitHub repository</a></nav>
+    <div class="side-foot">Source v1.7.1 · Published installer v1.7.0 Windows preview.<br><a href="https://github.com/vsv2014/MockMate/blob/main/docs/README.md" target="_blank" rel="noopener">Full documentation index →</a></div>
+  </aside>
+  <div class="main-col">
+    <main id="main">
+    <div class="crumbs"><a href="index.html">Documentation</a><span aria-hidden="true">/</span><span>Reference</span></div>
+    <article class="article">
+      <h1>Agent Skills</h1>
+      <p class="lede">Nine standalone skills for your own AI agent — install, validate, and package.</p>
+      <p>Standalone MockMate skills run inside your own AI agent (Claude Code, Codex, Cursor, and similar) — <strong>no MockMate desktop app or account required</strong>. Skill content is MIT-licensed and makes no network requests of its own.</p>
+<h2 id="install">Install</h2>
+<div class="codeblock"><div class="cb-head"><span class="cb-lang">bash</span><button type="button" class="cb-copy">Copy</button></div><pre><code>npx skills add vsv2014/MockMate --skill mockmate-design-rehearsal
+</code></pre></div>
+<p>Swap the <code>--skill</code> value for any skill in the index. From a local checkout, point the same command at <code>./skills/mockmate-design-rehearsal</code>.</p>
+<h2 id="the-nine-skills">The nine skills</h2>
+<div class="table-wrap"><table><thead><tr><th>Skill</th><th>What it rehearses</th></tr></thead><tbody><tr><td>Design rehearsal</td><td>Low-level design: clarify → initial design → changed requirement → scorecard</td></tr><tr><td>HLD rehearsal</td><td>High-level system design</td></tr><tr><td>Role interview kit</td><td>Building a role-specific preparation kit</td></tr><tr><td>Coding practice</td><td>Coding interview practice</td></tr><tr><td>Architecture critique</td><td>Critiquing an architecture proposal</td></tr><tr><td>Behavioral rehearsal</td><td>Behavioral interview stories</td></tr><tr><td>Resume gap</td><td>Résumé gaps against a target role</td></tr><tr><td>Technical communication</td><td>Explaining technical work clearly</td></tr><tr><td>Professional readiness</td><td>Readiness review across the preparation line</td></tr></tbody></table></div>
+<h2 id="validate-and-package">Validate and package</h2>
+<p>Skill work is independent of desktop release blockers:</p>
+<div class="codeblock"><div class="cb-head"><span class="cb-lang">bash</span><button type="button" class="cb-copy">Copy</button></div><pre><code>npm run skill:validate   # spec + safety validation
+npm run skill:package    # deterministic zip + manifest to skills/dist/
+</code></pre></div>
+<div class="callout callout-note"><div class="co-title">Note</div><p>GitHub-sourced install activates once <code>skills/</code> is on the default branch; each skill is verified locally (validator, packaging pipeline, install lifecycle, and security audit).</p></div>
+<p>Full index, update/uninstall commands, and per-route verification status: <a href="https://github.com/vsv2014/MockMate/blob/main/skills/README.md" target="_blank" rel="noopener">Skills index</a> · <a href="https://github.com/vsv2014/MockMate/blob/main/docs/SKILLS_ECOSYSTEM.md" target="_blank" rel="noopener">Skills ecosystem</a>.</p>
+      <div class="page-meta">
+        <span>Built from <a href="https://github.com/vsv2014/MockMate/blob/main/docs/guide/agent-skills.md" target="_blank" rel="noopener">docs/guide/agent-skills.md</a></span>
+        <span aria-hidden="true">·</span>
+        <a href="https://github.com/vsv2014/MockMate/issues/new" target="_blank" rel="noopener">Suggest an edit / report an issue</a>
+      </div>
+    </article>
+    <nav class="pager" aria-label="Page navigation">
+    <a href="connected-sources.html"><span class="p-dir">← Previous</span><span class="p-title">Documents &amp; connected sources</span></a>
+    <a class="next" href="mobile-app.html"><span class="p-dir">Next →</span><span class="p-title">Mobile companion</span></a>
+  </nav>
+      <footer class="site-foot">
+    <a class="flogo" href="/landing.html"><img src="/icon.png" alt="" width="24" height="24">MockMate</a>
+    <span>© 2026 MockMate</span>
+    <nav aria-label="Footer">
+      <a href="/roadmap.html">Roadmap</a><a href="/pricing.html">Pricing</a><a href="/trust.html">Trust</a><a href="/changelog.html">Changelog</a><a href="index.html">Documentation</a><a href="https://github.com/vsv2014/MockMate/issues" target="_blank" rel="noopener">Report issue</a>
+    </nav>
+  </footer>
+    </main>
+  </div>
+  <aside class="toc" aria-label="On this page">
+    <h4>On this page</h4><a href="#install" class="">Install</a><a href="#the-nine-skills" class="">The nine skills</a><a href="#validate-and-package" class="">Validate and package</a>
+  </aside>
+</div>
+<script src="/docs/assets/docs.js" defer></script>
+</body>
+</html>

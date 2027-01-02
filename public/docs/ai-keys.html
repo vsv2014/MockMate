@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI keys &amp; models — MockMate Docs</title>
+<meta name="description" content="BYOK vs Managed AI, where keys go, how Automatic picks a model, and the budget saver.">
+<meta name="theme-color" content="#f4f0e9">
+<link rel="icon" href="/icon.png" type="image/png">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/docs/assets/docs.css">
+<script>(function(){try{var s=localStorage.getItem('mm-theme');if(s==='dark'||(!s&&window.matchMedia('(prefers-color-scheme: dark)').matches))document.documentElement.setAttribute('data-theme','dark');}catch(e){}})();</script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="topbar">
+    <button class="menu-btn" id="menu-btn" type="button" aria-label="Toggle documentation navigation" aria-expanded="false">☰</button>
+    <a class="brand" href="index.html"><img src="/icon.svg" alt="" width="30" height="30"><span>MockMate</span></a>
+    <span class="docs-badge">Docs</span>
+    <div class="search-wrap" role="search">
+      <span class="sicon" aria-hidden="true">⌕</span>
+      <input id="docs-search-input" type="search" placeholder="Search docs…" aria-label="Search documentation" autocomplete="off">
+      <kbd>/</kbd>
+      <div class="search-results" id="docs-search-results"></div>
+    </div>
+    <nav class="topnav" aria-label="MockMate">
+      <a class="nl" href="/landing.html">Website</a>
+      <a class="nl" href="https://github.com/vsv2014/MockMate" target="_blank" rel="noopener">GitHub</a>
+      <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Toggle dark mode">◐</button>
+      <a class="btn-download" href="https://github.com/vsv2014/MockMate/releases/tag/v1.7.0" id="docs-download" target="_blank" rel="noopener">↓ Windows preview</a>
+    </nav>
+  </header>
+<div class="scrim" id="docs-scrim"></div>
+<div class="layout">
+  <aside class="sidebar" id="docs-sidebar" aria-label="Documentation">
+    <nav><h4>Getting started</h4><a href="getting-started.html" data-group="Getting started" data-title="Get MockMate" data-search="get mockmate download the windows preview, verify the checksum, and check platform availability. getting started">Get MockMate</a><a href="ai-keys.html" class="active" aria-current="page" data-group="Getting started" data-title="AI keys &amp; models" data-search="ai keys &amp; models byok vs managed ai, where keys go, how automatic picks a model, and the budget saver. getting started">AI keys &amp; models</a><a href="first-interview-kit.html" data-group="Getting started" data-title="Your first Interview Kit" data-search="your first interview kit the core loop: build a role-specific kit, practice in solo, improve with evidence. getting started">Your first Interview Kit</a><h4>Product guides</h4><a href="solo-practice.html" data-group="Product guides" data-title="Solo practice" data-search="solo practice grounded rehearsal with typed or voice answers, hints, feedback, and retries. product guides">Solo practice</a><a href="live-companion.html" data-group="Product guides" data-title="Live companion" data-search="live companion ready room checks, live transcription and guidance, and the source-only recording design. product guides">Live companion</a><a href="resume-studio-and-jobs.html" data-group="Product guides" data-title="Resume Studio &amp; Jobs" data-search="resume studio &amp; jobs tailor your résumé per role, turn job descriptions into practice, and draft referrals. product guides">Resume Studio &amp; Jobs</a><a href="connected-sources.html" data-group="Product guides" data-title="Documents &amp; connected sources" data-search="documents &amp; connected sources import local documents and reviewed connector material — selection controls retrieval. product guides">Documents &amp; connected sources</a><h4>Reference</h4><a href="agent-skills.html" data-group="Reference" data-title="Agent Skills" data-search="agent skills nine standalone skills for your own ai agent — install, validate, and package. reference">Agent Skills</a><a href="mobile-app.html" data-group="Reference" data-title="Mobile companion" data-search="mobile companion private-beta status for android and ios, and the physical-device gates still open. reference">Mobile companion</a><a href="security-and-privacy.html" data-group="Reference" data-title="Security &amp; privacy" data-search="security &amp; privacy local-first keys and data, capture and recording boundaries, and responsible use. reference">Security &amp; privacy</a><a href="troubleshooting.html" data-group="Reference" data-title="Troubleshooting &amp; diagnostics" data-search="troubleshooting &amp; diagnostics symptom table for common issues, plus how to export redacted diagnostics. reference">Troubleshooting &amp; diagnostics</a><a href="faq.html" data-group="Reference" data-title="FAQ" data-search="faq platforms, keys, recording, consent, and source-only features — answered directly. reference">FAQ</a><h4>Developers</h4><a href="developers.html" data-group="Developers" data-title="For developers" data-search="for developers workspace setup, verification commands, code ownership, and where the full record lives. developers">For developers</a><h4>More from MockMate</h4>
+    <a href="/landing.html">Website</a>
+    <a href="/download.html">Download</a>
+    <a href="/pricing.html">Pricing</a>
+    <a href="/trust.html">Trust &amp; security</a>
+    <a href="/roadmap.html">Roadmap</a>
+    <a href="/changelog.html">Changelog</a>
+    <a href="https://github.com/vsv2014/MockMate" target="_blank" rel="noopener">GitHub repository</a></nav>
+    <div class="side-foot">Source v1.7.1 · Published installer v1.7.0 Windows preview.<br><a href="https://github.com/vsv2014/MockMate/blob/main/docs/README.md" target="_blank" rel="noopener">Full documentation index →</a></div>
+  </aside>
+  <div class="main-col">
+    <main id="main">
+    <div class="crumbs"><a href="index.html">Documentation</a><span aria-hidden="true">/</span><span>Getting started</span></div>
+    <article class="article">
+      <h1>AI keys &amp; models</h1>
+      <p class="lede">BYOK vs Managed AI, where keys go, how Automatic picks a model, and the budget saver.</p>
+      <p>MockMate works two ways: bring your own keys (<strong>BYOK</strong>, the default), or use a hosted <strong>Managed AI</strong> deployment when one is configured. A key works only with the provider that issued it — you never need a key per model.</p>
+<div class="callout callout-note"><div class="co-title">Note</div><p>The public Windows preview is BYOK-only. Managed AI is available only in builds connected to a configured hosted backend.</p></div>
+<h2 id="where-keys-go">Where keys go</h2>
+<p>A key in the wrong place has no effect. Where a key belongs depends on how you run MockMate:</p>
+<div class="table-wrap"><table><thead><tr><th>You are…</th><th>Put keys here</th></tr></thead><tbody><tr><td>Using the desktop app (BYOK)</td><td><strong>Settings → API keys</strong> on your own device. Keys are encrypted at rest with OS secure storage and sent only to the provider that issued them.</td></tr><tr><td>Running from source (development)</td><td>An untracked project-root <code>.env</code> copied from <a href="https://github.com/vsv2014/MockMate/blob/main/.env.example" target="_blank" rel="noopener"><code>.env.example</code></a>. The dev server, local backend, and Electron all read it on launch.</td></tr><tr><td>Hosting Managed AI for others</td><td>Server-side environment variables only — the backend's <code>.env</code> plus your hosting provider's settings. End users never see these keys.</td></tr></tbody></table></div>
+<h2 id="which-keys">Which keys</h2>
+<p>One chat key is enough. Model choice follows each key's live catalog, so nothing needs reconfiguring when models rotate.</p>
+<div class="table-wrap"><table><thead><tr><th>Key (env var)</th><th>Provider</th><th>What it unlocks</th></tr></thead><tbody><tr><td><code>OPENAI_API_KEY</code></td><td>OpenAI</td><td>Fast, balanced, and maximum GPT tiers, subject to the key's access</td></tr><tr><td><code>ANTHROPIC_API_KEY</code></td><td>Anthropic</td><td>Claude fast, balanced, and maximum tiers</td></tr><tr><td><code>GEMINI_API_KEY</code></td><td>Google Gemini</td><td>Gemini fast and balanced tiers; free tier available</td></tr><tr><td><code>GROQ_API_KEY</code></td><td>Groq</td><td>GPT-OSS 120B</td></tr><tr><td><code>CEREBRAS_API_KEY</code></td><td>Cerebras</td><td>GPT-OSS 120B</td></tr><tr><td><code>OPENROUTER_API_KEY</code></td><td>OpenRouter</td><td>Multi-model gateway</td></tr><tr><td><code>DEEPGRAM_API_KEY</code></td><td>Deepgram</td><td>Live voice transcription — separate from chat keys</td></tr><tr><td><code>LLM_API_KEY</code> + <code>LLM_BASE_URL</code> + <code>LLM_MODEL</code></td><td>Any OpenAI-compatible endpoint</td><td>Your endpoint and model (server/development)</td></tr></tbody></table></div>
+<div class="callout callout-tip"><div class="co-title">Tip</div><p>Cheapest end-to-end setup: one free Gemini key plus a Deepgram key covers Solo, Live, and screen-solve.</p></div>
+<p><strong>BYOK is the default model</strong> — your key, your provider bill, your contracts. The hosted managed tier exists for zero-setup convenience and must never be fed pooled free-tier keys. Rationale: <a href="https://github.com/vsv2014/MockMate/blob/main/docs/MANAGED_VS_BYOK.md" target="_blank" rel="noopener">Managed SaaS vs BYOK</a>.</p>
+<h2 id="how-automatic-chooses-a-model">How Automatic chooses a model</h2>
+<p>In <strong>Live setup → More options</strong> you can pin a specific provider/model, or leave it on <strong>Automatic</strong> (balanced depth):</p>
+<ul><li><strong>Automatic</strong> leads with the strongest balanced route your keys can serve, with fast tiers as automatic failover. Among routes with equal standing, the one with the best <em>measured</em> time-to-first-token wins.</li><li>Provider rate-limit headers are tracked: a route reporting no quota headroom is skipped <em>before</em> it can fail, until its window resets.</li><li><strong>Settings → API keys</strong> shows the current fast and strong picks.</li><li>If your key cannot access the newest model, Automatic uses the newest one it can serve. Retired models are dropped automatically.</li></ul>
+<h3 id="answer-depth-and-the-budget-saver">Answer depth and the budget saver</h3>
+<p>Depth trades speed for quality:</p>
+<div class="table-wrap"><table><thead><tr><th>Depth</th><th>Behaviour</th></tr></thead><tbody><tr><td>Fast</td><td>Lowest-latency tiers; keeps answers quick</td></tr><tr><td>Balanced (default)</td><td>Strong routes for Live answers</td></tr><tr><td>Fullest</td><td>Maximum tiers — slowest and most expensive by design</td></tr></tbody></table></div>
+<p>Free tiers cap tokens <em>per minute</em>, so long sessions step down instead of dying at the limit: after roughly 15 answers (or ~60k tokens), the in-app <strong>budget saver</strong> switches the rest of the session to the fast tier with concise answers — watch for the notice next to the token gauge. If every provider reports exhaustion, the server retries once with a smaller fast request before giving up.</p>
+<div class="callout callout-warning"><div class="co-title">Warning</div><p>If answers feel slow, removing a key you do not want tried — or pinning a provider — helps more than adding keys. Every added key joins the failover pool.</p></div>
+<h2 id="testing-a-new-key">Testing a new key</h2>
+<p>After saving a key, run its connection test in Settings. A passed blocking + streaming probe proves the key can serve its models and makes that route preferred.</p>
+      <div class="page-meta">
+        <span>Built from <a href="https://github.com/vsv2014/MockMate/blob/main/docs/guide/ai-keys.md" target="_blank" rel="noopener">docs/guide/ai-keys.md</a></span>
+        <span aria-hidden="true">·</span>
+        <a href="https://github.com/vsv2014/MockMate/issues/new" target="_blank" rel="noopener">Suggest an edit / report an issue</a>
+      </div>
+    </article>
+    <nav class="pager" aria-label="Page navigation">
+    <a href="getting-started.html"><span class="p-dir">← Previous</span><span class="p-title">Get MockMate</span></a>
+    <a class="next" href="first-interview-kit.html"><span class="p-dir">Next →</span><span class="p-title">Your first Interview Kit</span></a>
+  </nav>
+      <footer class="site-foot">
+    <a class="flogo" href="/landing.html"><img src="/icon.png" alt="" width="24" height="24">MockMate</a>
+    <span>© 2026 MockMate</span>
+    <nav aria-label="Footer">
+      <a href="/roadmap.html">Roadmap</a><a href="/pricing.html">Pricing</a><a href="/trust.html">Trust</a><a href="/changelog.html">Changelog</a><a href="index.html">Documentation</a><a href="https://github.com/vsv2014/MockMate/issues" target="_blank" rel="noopener">Report issue</a>
+    </nav>
+  </footer>
+    </main>
+  </div>
+  <aside class="toc" aria-label="On this page">
+    <h4>On this page</h4><a href="#where-keys-go" class="">Where keys go</a><a href="#which-keys" class="">Which keys</a><a href="#how-automatic-chooses-a-model" class="">How Automatic chooses a model</a><a href="#answer-depth-and-the-budget-saver" class="lvl3">Answer depth and the budget saver</a><a href="#testing-a-new-key" class="">Testing a new key</a>
+  </aside>
+</div>
+<script src="/docs/assets/docs.js" defer></script>
+</body>
+</html>

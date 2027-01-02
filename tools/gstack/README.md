@@ -42,6 +42,5 @@ Upstream references under vendor are not automatically executed. The
 project-local Codex skill lives at .agents/skills/mockmate-gstack/SKILL.md;
 invoke it explicitly by name on a compatible host or read it directly.
 Full gstack/Bun setup, platform-specific QA and the paired outcome/cost
-benchmark are not included. See docs/engineering/gstack-pilot.md for further
-evaluation. Upgrade only via a reviewed PR, with exact provenance, license,
+benchmark are not included. Upgrade only via a reviewed PR, with exact provenance, license,
 and regression evidence updated together.

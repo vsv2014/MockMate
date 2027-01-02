@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Get MockMate — MockMate Docs</title>
+<meta name="description" content="Download the Windows preview, verify the checksum, and check platform availability.">
+<meta name="theme-color" content="#f4f0e9">
+<link rel="icon" href="/icon.png" type="image/png">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/docs/assets/docs.css">
+<script>(function(){try{var s=localStorage.getItem('mm-theme');if(s==='dark'||(!s&&window.matchMedia('(prefers-color-scheme: dark)').matches))document.documentElement.setAttribute('data-theme','dark');}catch(e){}})();</script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="topbar">
+    <button class="menu-btn" id="menu-btn" type="button" aria-label="Toggle documentation navigation" aria-expanded="false">☰</button>
+    <a class="brand" href="index.html"><img src="/icon.svg" alt="" width="30" height="30"><span>MockMate</span></a>
+    <span class="docs-badge">Docs</span>
+    <div class="search-wrap" role="search">
+      <span class="sicon" aria-hidden="true">⌕</span>
+      <input id="docs-search-input" type="search" placeholder="Search docs…" aria-label="Search documentation" autocomplete="off">
+      <kbd>/</kbd>
+      <div class="search-results" id="docs-search-results"></div>
+    </div>
+    <nav class="topnav" aria-label="MockMate">
+      <a class="nl" href="/landing.html">Website</a>
+      <a class="nl" href="https://github.com/vsv2014/MockMate" target="_blank" rel="noopener">GitHub</a>
+      <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Toggle dark mode">◐</button>
+      <a class="btn-download" href="https://github.com/vsv2014/MockMate/releases/tag/v1.7.0" id="docs-download" target="_blank" rel="noopener">↓ Windows preview</a>
+    </nav>
+  </header>
+<div class="scrim" id="docs-scrim"></div>
+<div class="layout">
+  <aside class="sidebar" id="docs-sidebar" aria-label="Documentation">
+    <nav><h4>Getting started</h4><a href="getting-started.html" class="active" aria-current="page" data-group="Getting started" data-title="Get MockMate" data-search="get mockmate download the windows preview, verify the checksum, and check platform availability. getting started">Get MockMate</a><a href="ai-keys.html" data-group="Getting started" data-title="AI keys &amp; models" data-search="ai keys &amp; models byok vs managed ai, where keys go, how automatic picks a model, and the budget saver. getting started">AI keys &amp; models</a><a href="first-interview-kit.html" data-group="Getting started" data-title="Your first Interview Kit" data-search="your first interview kit the core loop: build a role-specific kit, practice in solo, improve with evidence. getting started">Your first Interview Kit</a><h4>Product guides</h4><a href="solo-practice.html" data-group="Product guides" data-title="Solo practice" data-search="solo practice grounded rehearsal with typed or voice answers, hints, feedback, and retries. product guides">Solo practice</a><a href="live-companion.html" data-group="Product guides" data-title="Live companion" data-search="live companion ready room checks, live transcription and guidance, and the source-only recording design. product guides">Live companion</a><a href="resume-studio-and-jobs.html" data-group="Product guides" data-title="Resume Studio &amp; Jobs" data-search="resume studio &amp; jobs tailor your résumé per role, turn job descriptions into practice, and draft referrals. product guides">Resume Studio &amp; Jobs</a><a href="connected-sources.html" data-group="Product guides" data-title="Documents &amp; connected sources" data-search="documents &amp; connected sources import local documents and reviewed connector material — selection controls retrieval. product guides">Documents &amp; connected sources</a><h4>Reference</h4><a href="agent-skills.html" data-group="Reference" data-title="Agent Skills" data-search="agent skills nine standalone skills for your own ai agent — install, validate, and package. reference">Agent Skills</a><a href="mobile-app.html" data-group="Reference" data-title="Mobile companion" data-search="mobile companion private-beta status for android and ios, and the physical-device gates still open. reference">Mobile companion</a><a href="security-and-privacy.html" data-group="Reference" data-title="Security &amp; privacy" data-search="security &amp; privacy local-first keys and data, capture and recording boundaries, and responsible use. reference">Security &amp; privacy</a><a href="troubleshooting.html" data-group="Reference" data-title="Troubleshooting &amp; diagnostics" data-search="troubleshooting &amp; diagnostics symptom table for common issues, plus how to export redacted diagnostics. reference">Troubleshooting &amp; diagnostics</a><a href="faq.html" data-group="Reference" data-title="FAQ" data-search="faq platforms, keys, recording, consent, and source-only features — answered directly. reference">FAQ</a><h4>Developers</h4><a href="developers.html" data-group="Developers" data-title="For developers" data-search="for developers workspace setup, verification commands, code ownership, and where the full record lives. developers">For developers</a><h4>More from MockMate</h4>
+    <a href="/landing.html">Website</a>
+    <a href="/download.html">Download</a>
+    <a href="/pricing.html">Pricing</a>
+    <a href="/trust.html">Trust &amp; security</a>
+    <a href="/roadmap.html">Roadmap</a>
+    <a href="/changelog.html">Changelog</a>
+    <a href="https://github.com/vsv2014/MockMate" target="_blank" rel="noopener">GitHub repository</a></nav>
+    <div class="side-foot">Source v1.7.1 · Published installer v1.7.0 Windows preview.<br><a href="https://github.com/vsv2014/MockMate/blob/main/docs/README.md" target="_blank" rel="noopener">Full documentation index →</a></div>
+  </aside>
+  <div class="main-col">
+    <main id="main">
+    <div class="crumbs"><a href="index.html">Documentation</a><span aria-hidden="true">/</span><span>Getting started</span></div>
+    <article class="article">
+      <h1>Get MockMate</h1>
+      <p class="lede">Download the Windows preview, verify the checksum, and check platform availability.</p>
+      <p>MockMate is a desktop-first AI workspace for interview preparation, practice, session review, and career tools. This page gets you from nothing to your first practice session.</p>
+<div class="callout callout-note"><div class="co-title">Note</div><p>The current public installer is the <strong>v1.7.0 unsigned Windows x64 preview</strong>. It uses your own AI provider keys (BYOK) and updates manually. The source in this repository is v1.7.1 — newer changes merged after the preview are not in that installer yet.</p></div>
+<h2 id="download-the-windows-preview">Download the Windows preview</h2>
+<ol><li>Open the <a href="https://github.com/vsv2014/MockMate/releases/tag/v1.7.0" target="_blank" rel="noopener">v1.7.0 release page</a>.</li><li>Download <code>MockMate-Personal-Preview-1.7.0-UNSIGNED.exe</code>.</li><li>Verify the download against the published checksum:</li></ol>
+<div class="codeblock"><div class="cb-head"><span class="cb-lang">bash</span><button type="button" class="cb-copy">Copy</button></div><pre><code># Windows PowerShell — compare the hash, then check SHA256SUMS.txt
+Get-FileHash .\MockMate-Personal-Preview-1.7.0-UNSIGNED.exe -Algorithm SHA256
+</code></pre></div>
+<p>The expected SHA-256 is published in <a href="https://github.com/vsv2014/MockMate/releases/download/v1.7.0/SHA256SUMS.txt" target="_blank" rel="noopener">SHA256SUMS.txt</a>. Only continue if the hashes match.</p>
+<div class="callout callout-warning"><div class="co-title">Warning</div><p>This preview is unsigned, so Windows SmartScreen may warn or block installation. Verify the checksum first, and only install if you trust the source. There is currently no public macOS or Linux installer.</p></div>
+<h2 id="platform-availability">Platform availability</h2>
+<div class="table-wrap"><table><thead><tr><th>Platform</th><th>Status</th></tr></thead><tbody><tr><td>Windows x64</td><td>Unsigned preview installer available</td></tr><tr><td>macOS</td><td>Source only — no public installer yet</td></tr><tr><td>Linux</td><td>Source only — no public installer yet</td></tr><tr><td>Web</td><td>The v1.7.1 web application is available; native installers are separate</td></tr><tr><td>Mobile</td><td>Private beta — see <a href="mobile-app.html">Mobile companion</a></td></tr></tbody></table></div>
+<p>Availability is tracked in full on the <a href="/download.html">download page</a> and in the <a href="https://github.com/vsv2014/MockMate/blob/main/docs/evidence/VALIDATION_STATUS.md" target="_blank" rel="noopener">validation record</a>. CI success alone is never presented as physical-device acceptance.</p>
+<h2 id="add-your-ai-keys">Add your AI keys</h2>
+<p>MockMate never ships provider keys in the app, the installer, or the repository. After installing:</p>
+<ol><li>Open <strong>Settings → API keys</strong> and add a key from a provider you use.</li><li>Run the connection test for the key — a passed probe makes that route preferred.</li><li>Pick a model depth (Fast, Balanced, or fullest) in Live setup when you go live.</li></ol>
+<p>One chat key is enough. The cheapest end-to-end setup is one free Gemini key plus a Deepgram key for voice. Full details: <a href="ai-keys.html">AI keys &amp; models</a>.</p>
+<h2 id="run-from-source">Run from source</h2>
+<p>Prefer to build it yourself? You need Node.js <strong>24.x</strong>, then install from the lockfiles:</p>
+<div class="codeblock"><div class="cb-head"><span class="cb-lang">bash</span><button type="button" class="cb-copy">Copy</button></div><pre><code>git clone https://github.com/vsv2014/MockMate.git
+cd MockMate
+npm ci
+npm --prefix backend ci
+npm run electron:dev
+</code></pre></div>
+<p>The workspace can boot without AI keys. For development-only keys, copy <a href="https://github.com/vsv2014/MockMate/blob/main/.env.example" target="_blank" rel="noopener"><code>.env.example</code></a> to an untracked project-root <code>.env</code>.</p>
+<div class="callout callout-tip"><div class="co-title">Tip</div><p>New to the codebase? Start with <a href="first-interview-kit.html">Your first Interview Kit</a> to learn the product loop, then <a href="developers.html">For developers</a> for setup checks and code ownership.</p></div>
+<h2 id="license">License</h2>
+<p>The public core in this repository is MIT-licensed. Commercial skill materials are distributed separately — see the <a href="https://github.com/vsv2014/MockMate/blob/main/docs/PUBLIC_CORE_COMMERCIAL_BOUNDARY.md" target="_blank" rel="noopener">public-core / commercial boundary</a>.</p>
+      <div class="page-meta">
+        <span>Built from <a href="https://github.com/vsv2014/MockMate/blob/main/docs/guide/getting-started.md" target="_blank" rel="noopener">docs/guide/getting-started.md</a></span>
+        <span aria-hidden="true">·</span>
+        <a href="https://github.com/vsv2014/MockMate/issues/new" target="_blank" rel="noopener">Suggest an edit / report an issue</a>
+      </div>
+    </article>
+    <nav class="pager" aria-label="Page navigation">
+    <a class="spacer" aria-hidden="true" tabindex="-1"></a>
+    <a class="next" href="ai-keys.html"><span class="p-dir">Next →</span><span class="p-title">AI keys &amp; models</span></a>
+  </nav>
+      <footer class="site-foot">
+    <a class="flogo" href="/landing.html"><img src="/icon.png" alt="" width="24" height="24">MockMate</a>
+    <span>© 2026 MockMate</span>
+    <nav aria-label="Footer">
+      <a href="/roadmap.html">Roadmap</a><a href="/pricing.html">Pricing</a><a href="/trust.html">Trust</a><a href="/changelog.html">Changelog</a><a href="index.html">Documentation</a><a href="https://github.com/vsv2014/MockMate/issues" target="_blank" rel="noopener">Report issue</a>
+    </nav>
+  </footer>
+    </main>
+  </div>
+  <aside class="toc" aria-label="On this page">
+    <h4>On this page</h4><a href="#download-the-windows-preview" class="">Download the Windows preview</a><a href="#platform-availability" class="">Platform availability</a><a href="#add-your-ai-keys" class="">Add your AI keys</a><a href="#run-from-source" class="">Run from source</a><a href="#license" class="">License</a>
+  </aside>
+</div>
+<script src="/docs/assets/docs.js" defer></script>
+</body>
+</html>
