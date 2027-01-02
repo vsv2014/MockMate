@@ -50,11 +50,26 @@ try {
   assert.equal((await call('/auth/me', 200, { token: refreshed.token })).user.email, accounts[0].email)
   await call('/arch/capabilities', 200, { token: refreshed.token })
   await call('/auth/logout', 200, { token: refreshed.token, method: 'POST' })
-  await call('/me', 200, { token: a, method: 'DELETE' })
-  tokens[0] = null
+  // Sign-out revokes every token for that account (all devices), so nothing the
+  // account held before logout can be reused — including the deletion call.
+  // Asserting the revoked token fails, then re-authenticating, is what makes
+  // this step prove the 2027-01-02 session change instead of tripping over it.
   await call('/auth/me', 401, { token: a })
+  await call('/auth/me', 401, { token: refreshed.token })
+  const relogin = await call('/auth/login', 200, { method: 'POST', body: accounts[0] })
+  // The account export surface must exist on a packaged file-store build and
+  // must be honest that this deployment holds no hosted content sections.
+  const exportManifest = await call('/me/export', 200, { token: relogin.token })
+  assert.equal(exportManifest.hosted, false, 'File-store export manifest must not claim hosted sections')
+  assert.ok(Array.isArray(exportManifest.localOnly) && exportManifest.localOnly.length > 0,
+    'Export manifest must name the device-only stores it cannot cover')
+  await call('/me/export/sessions', 503, { token: relogin.token })
+  await call('/me', 200, { token: relogin.token, method: 'DELETE' })
+  tokens[0] = null
+  // Deletion is terminal: the session that performed it is gone with the account.
+  await call('/auth/me', 401, { token: relogin.token })
   assert.equal((await call('/auth/me', 200, { token: b })).user.email, accounts[1].email)
-  console.log('Packaged loopback auth smoke passed: signup, duplicate/bad login, sign-in, refresh, ARCH capability, sign-out acknowledgement, account deletion and account isolation.')
+  console.log('Packaged loopback auth smoke passed: signup, duplicate/bad login, sign-in, refresh, ARCH capability, all-device sign-out, export manifest on file store, account deletion and account isolation.')
 } finally {
   for (const token of tokens.filter(Boolean)) {
     await call('/me', 200, { method: 'DELETE', token })
