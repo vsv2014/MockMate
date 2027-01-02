@@ -121,22 +121,22 @@ The checkpoint exists because the renderer can crash mid-interview (`src/lib/liv
 
 ## 4. Export and deletion, per store (feeds step 2)
 
-| Store | Exported today? | Deleted today? |
+| Store | Export route (from step 2) | Deleted today? |
 | --- | --- | --- |
-| Account, usage, STT tickets, stream claims | no export route | yes (`store.deleteUser`, both backends) |
-| Sessions (hosted, mobile) | no export route | yes (`DELETE /me` transaction) |
-| Documents (hosted) | no export route | yes |
-| Live companion | no export route | yes |
-| Partner/pilot rows | only `/api/partners/institutional/me/export` (pilot-scoped) | yes (`partnerStore.purgeUser`) |
-| **Commercial growth/referral rows** | no export route | **NO in Mongo** — see §6 |
-| Session history (local, desktop/web) | only the "Export legacy data" button in `src/sessions/HistoryScreen.jsx:38`, which dumps `mm-sessions` raw, and only inside an error branch | yes, `purgeScopedStorage` after `DELETE /me` |
-| Profile (local extras) | no | yes (same purge) |
-| Saved jobs | no | yes (same purge) |
-| Live checkpoint | no | yes (same purge) |
-| BYOK keys, connector vault | no | yes (`electronAPI.connectors.request({op:'purge'})`) |
+| Account, usage, STT tickets, stream claims | `GET /me/export` + `/me/export/usage` | yes (`store.deleteUser`, both backends) |
+| Sessions (hosted, mobile) | `GET /me/export/sessions` | yes (`DELETE /me` transaction) |
+| Documents (hosted) | `GET /me/export/documents` | yes |
+| Live companion | `GET /me/export/companion` | yes |
+| Commercial ledger rows | `GET /me/export/commercial` | **yes now** — see §6 |
+| Partner/pilot rows | pilot-scoped `/api/partners/institutional/me/export` | yes (`partnerStore.purgeUser`) |
+| Session history (local, desktop/web) | merged client-side by `src/lib/accountExport.js` | yes, `purgeScopedStorage` after `DELETE /me` |
+| Profile (local extras) | merged client-side | yes (same purge) |
+| Saved jobs | merged client-side | yes (same purge) |
+| Live checkpoint | merged client-side | yes (same purge) |
+| BYOK keys, connector vault | deliberately not exported | yes (`electronAPI.connectors.request({op:'purge'})`) |
 | Local recordings | user-chosen MP4 export | yes, fail-closed before the server call |
 
-**Consequence.** Until the four stores exist server-side, "export my data" can only produce what is on *this* device, and a phone or a second machine contributes nothing to the export. Export coverage is therefore blocked behind §3, not ahead of it.
+**Consequence, after step 2.** A single export now merges the hosted sections with this device's stores (`src/lib/accountExport.js`, wired in `src/Account.jsx`). A second machine still contributes nothing until §3 lands — exporting from device A cannot include device B's local rows. Details, evidence and what remains: `docs/PRIVACY_EXPORT_RETENTION_2027-01-02.md`.
 
 ---
 
@@ -153,9 +153,9 @@ Not blocked, and not needing an owner: schema additions, the batch-import route,
 
 ---
 
-## 6. One defect found while mapping (fix in step 2, not here)
+## 6. One defect found while mapping (fixed in step 2)
 
-`deleteCommercialRecordsForUser` exists in both store backends (`backend/src/store.js:239` file, `:892` Mongo) and its comment says growth and referral data are deleted with the account — **but no route calls it.** The Mongo `deleteUser` (`store.js:848-859`) removes `User`, `Usage`, `SttTicket` and stream-registry claims only. The file backend *does* filter those rows inline in its `deleteUser` (`store.js:200`). Result: after account deletion on Railway, non-financial `CommercialRecord` rows (growth events, referral profile) stay in the database, and file mode and Mongo mode behave differently. The financial rows staying is an owner/policy question (the existing comment ties it to the unapproved retention policy); the non-financial ones are a straightforward deletion-coverage bug.
+`deleteCommercialRecordsForUser` exists in both store backends (`backend/src/store.js:239` file, `:892` Mongo) and its comment says growth and referral data are deleted with the account — **but no route calls it.** The Mongo `deleteUser` (`store.js:848-859`) removes `User`, `Usage`, `SttTicket` and stream-registry claims only. The file backend *does* filter those rows inline in its `deleteUser` (`store.js:200`). Result: after account deletion on Railway, non-financial `CommercialRecord` rows (growth events, referral profile) stayed in the database, and file mode and Mongo mode behaved differently. **Fixed in step 2** by one shared carve-out (`commercialSurvivesDeletion` / `commercialDeletionFilter`) used by both backends and wired into the Mongo `deleteUser`; the financial rows staying is still an owner/policy question (the existing comment ties it to the unapproved retention policy). See `docs/PRIVACY_EXPORT_RETENTION_2027-01-02.md` §3.1.
 
 ---
 

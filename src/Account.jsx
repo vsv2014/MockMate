@@ -1,6 +1,8 @@
 import { workspaceTextSize } from './lib/typography.js'
 import React, { useState, useEffect } from 'react'
 import { startCheckout, openBillingPortal, deleteAccount, getReferralDashboard } from './auth/api'
+import { buildAccountExport } from './lib/accountExport.js'
+import { downloadTextFile } from './lib/clipboard.js'
 import { T } from './auth/tokens'
 import InstitutionalPilotPanel from './InstitutionalPilotPanel'
 
@@ -33,6 +35,7 @@ export default function Account({ auth, onManageKeys }) {
 
   const [signingOut, setSigningOut] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [exporting, setExporting] = useState(false)
   const [accountMsg, setAccountMsg] = useState('')
   const [billingBusy, setBillingBusy] = useState(false)
   const [billingMsg, setBillingMsg] = useState('')
@@ -65,6 +68,20 @@ export default function Account({ auth, onManageKeys }) {
       setAccountMsg(e?.message || 'Could not delete the account.')
       setDeleting(false)
     }
+  }
+
+  // Privacy access request: hosted sections from the server plus this device's
+  // own stores. Provider keys and recording media are excluded by design.
+  async function exportData() {
+    if (isGuest || exporting) return
+    setExporting(true); setAccountMsg('')
+    try {
+      const payload = await buildAccountExport()
+      const stamp = new Date().toISOString().slice(0, 10)
+      downloadTextFile(`mockmate-account-export-${stamp}.json`, JSON.stringify(payload, null, 2), 'application/json')
+    } catch (error) {
+      setAccountMsg(error?.message || 'Could not prepare your export. Please try again.')
+    } finally { setExporting(false) }
   }
 
   async function upgrade() {
@@ -156,6 +173,11 @@ export default function Account({ auth, onManageKeys }) {
       <button onClick={signOut} disabled={signingOut || deleting} style={{ width: '100%', padding: '10px', background: '#3a1518', border: '1px solid #5a2228', color: '#ff8b8b', borderRadius: 8, fontSize: workspaceTextSize(12), fontWeight: 600, cursor: signingOut ? 'default' : 'pointer', opacity: signingOut ? 0.6 : 1 }}>
         {signingOut ? (isGuest ? 'Leaving…' : 'Signing out…') : (isGuest ? 'Leave guest session' : 'Sign out')}
       </button>
+      {!isGuest && (
+        <button onClick={exportData} disabled={exporting || deleting || signingOut} style={{ width: '100%', padding: '9px', background: 'transparent', border: `1px solid ${T.border}`, color: T.text2, borderRadius: 8, fontSize: workspaceTextSize(11), cursor: exporting ? 'default' : 'pointer', opacity: exporting ? 0.6 : 1 }}>
+          {exporting ? 'Preparing your export…' : 'Export my data (JSON)'}
+        </button>
+      )}
       {!isGuest && (
         <button onClick={removeAccount} disabled={deleting || signingOut} style={{ width: '100%', padding: '9px', background: 'transparent', border: `1px solid ${T.borderStrong}`, color: '#f87171', borderRadius: 8, fontSize: workspaceTextSize(11), cursor: deleting ? 'default' : 'pointer', opacity: deleting ? 0.6 : 1 }}>
           {deleting ? 'Deleting account…' : 'Delete account and data'}

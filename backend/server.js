@@ -10,6 +10,7 @@ import { rateLimit } from 'express-rate-limit'
 import { initStore, storeMode, storeReady, closeStore, store } from './src/store.js'
 import authRoutes from './src/routes/auth.js'
 import meRoutes from './src/routes/me.js'
+import meExportRoutes from './src/routes/me.export.js'
 import { requireAuth } from './src/middleware/auth.js'
 import { checkCap, reserveSttLease, settleSttLease, recordLlm, releaseLlm, enforceManagedModelPolicy, describeManagedTextRouting } from './src/middleware/meter.js'
 import { registerApiRoutes } from '../api/_lib/apiRoutes.js'
@@ -149,6 +150,8 @@ app.use(createHealthRouter({
 app.get('/arch/capabilities', requireAuth, (req, res) => res.json(publicCapabilityStatus({ hosted: Boolean(hostedConfig?.hosted) })))
 app.use('/auth', authRoutes)
 app.use('/me', meRoutes)
+// Privacy access request: GET /me/export and its paginated sections.
+app.use('/me', meExportRoutes)
 app.use('/billing', billingRoutes)
 app.use('/billing/razorpay', razorpayRoutes)
 app.use('/commercial', commercialRoutes)

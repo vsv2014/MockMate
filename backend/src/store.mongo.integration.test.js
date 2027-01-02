@@ -560,3 +560,59 @@ describeMongo('real Mongo managed STT ticket contract', () => {
     }
   })
 })
+
+describeMongo('real Mongo account deletion data coverage', () => {
+  let oldMongoUri
+  let oldJwtSecret
+
+  beforeAll(async () => {
+    oldMongoUri = process.env.MONGO_URI
+    oldJwtSecret = process.env.JWT_SECRET
+    process.env.MONGO_URI = mongoUri
+    process.env.JWT_SECRET = 'mongo-integration-jwt-secret'.repeat(4)
+    await initStore()
+    await Promise.all([mongoose.models.User.syncIndexes(), mongoose.models.CommercialRecord.syncIndexes()])
+  })
+
+  afterEach(async () => {
+    await Promise.all([
+      mongoose.models.CommercialRecord.deleteMany({}),
+      mongoose.models.User.deleteMany({ email: /@mongo-integration\.invalid$/ }),
+    ])
+  })
+
+  afterAll(async () => {
+    await closeStore()
+    if (oldMongoUri === undefined) delete process.env.MONGO_URI
+    else process.env.MONGO_URI = oldMongoUri
+    if (oldJwtSecret === undefined) delete process.env.JWT_SECRET
+    else process.env.JWT_SECRET = oldJwtSecret
+  })
+
+  it('removes growth and referral rows and keeps financial kinds', async () => {
+    const user = await store().createUser({ email: `del-${crypto.randomUUID()}@mongo-integration.invalid` })
+    const other = await store().createUser({ email: `other-${crypto.randomUUID()}@mongo-integration.invalid` })
+    const put = (id, kind, userId, data) => store().putCommercialRecord({ id, kind, userId, data })
+    await put(`signup-${user.id}`, 'signup', user.id, { source: 'landing' })
+    await put(`referral-${user.id}`, 'referral_profile', user.id, { code: `CODE${user.id.slice(0, 6)}` })
+    await put(`revenue-${user.id}`, 'revenue', user.id, { paymentIntentId: `pi_${user.id}` })
+    await put(`signup-${other.id}`, 'signup', other.id, { source: 'landing' })
+
+    expect(await store().deleteUser(user.id)).toBe(true)
+
+    const remaining = await store().listCommercialRecords({ userId: user.id, limit: 100 })
+    expect(remaining.map(row => row.kind).sort()).toEqual(['revenue'])
+    expect((await store().listCommercialRecords({ userId: other.id, limit: 100 })).map(row => row.kind)).toEqual(['signup'])
+  })
+
+  it('frees the referral code for reuse after deletion', async () => {
+    const user = await store().createUser({ email: `ref-${crypto.randomUUID()}@mongo-integration.invalid` })
+    const code = `R${crypto.randomUUID().slice(0, 7).toUpperCase()}`
+    await store().putCommercialRecord({ id: `rp-${user.id}`, kind: 'referral_profile', userId: user.id, data: { code } })
+    await store().deleteUser(user.id)
+    const next = await store().createUser({ email: `next-${crypto.randomUUID()}@mongo-integration.invalid` })
+    await expect(store().putCommercialRecord({
+      id: `rp-${next.id}`, kind: 'referral_profile', userId: next.id, data: { code },
+    })).resolves.toMatchObject({ created: true })
+  })
+})
