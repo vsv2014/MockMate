@@ -41,6 +41,62 @@ Desktop CI attaches unsigned validation artifacts to runs. The Windows CI instal
 4. The workflow checks provenance, dependency contracts, production audits, tests, API smoke, the production build, and the final configured application. It checks for valid Authenticode signatures and the configured publisher on the installer and packaged executable, then runs the packaged Windows smoke. The publish job stages exactly one `MockMate-Setup-X.Y.Z.exe`, one `latest.yml` and one blockmap and marks the release stable and Latest.
 5. Verify the published tag, exact asset versions, Authenticode signer and updater hashes. Record the clean install, upgrade, rollback, local-data retention and relevant physical device results for the downloaded artifact. [Release checklist](RELEASE_CHECKLIST.md)
 
+## Owner runbook: publishing the next Windows release
+
+Everything below is owner-side: the agent session cannot read or write Actions
+secrets/variables, cannot dispatch workflows, and cannot merge pull requests.
+
+1. **Merge the reviewed pull request.** Both publishing workflows require current
+   `main` HEAD, so nothing can be released from an unmerged branch.
+2. **Get an installable candidate for ₹0 while the paid gates are open** — the
+   isolated test preview never creates a release, and with `recording_disabled=true`
+   it excludes `ffmpeg-static`, so it also skips the FFmpeg distribution gate:
+
+   ```bash
+   gh workflow run manual-personal-preview.yml -R vsv2014/MockMate --ref main \
+     -f recording_disabled=true -f allow_known_advisories=false -f endurance_minutes=0
+   gh run watch <run-id>
+   ```
+
+   Download `mockmate-isolated-windows-test-<run>` (14-day retention): unsigned
+   `.exe`, `SHA256SUMS.txt`, `TEST-PREVIEW-NOTICE.txt` with the source ref and commit.
+3. **Produce the two pieces of evidence the public gate demands** on a real Windows
+   machine — the exact-binary FFmpeg licensing review (archive it; the version this
+   branch ships is `ffmpeg-static@5.3.0`, GPL-3.0-or-later) and the clean
+   local-recording acceptance run. Record both in `docs/evidence/<version>.md`.
+4. **Configure the required Actions values** on
+   [Settings → Secrets and variables → Actions](https://github.com/vsv2014/MockMate/settings/secrets/actions)
+   and [`…/variables`](https://github.com/vsv2014/MockMate/settings/variables/actions):
+   `MOCKMATE_FFMPEG_DISTRIBUTION_APPROVED=true`,
+   `MOCKMATE_FFMPEG_LICENSE_REVIEW_REFERENCE`,
+   `MOCKMATE_LOCAL_RECORDING_WINDOWS_ACCEPTED=true`,
+   `MOCKMATE_LOCAL_RECORDING_VALIDATION_REFERENCE`, plus for the signed path
+   `WIN_CSC_LINK`, `WIN_CSC_KEY_PASSWORD` and `MOCKMATE_WINDOWS_PUBLISHER`. Purchase
+   guidance and the three integration paths: [SIGNING.md](../SIGNING.md).
+5. **Publish the signed stable release** once `package.json.version`, both lockfile
+   fields and `.github/release-request.json` agree:
+
+   ```bash
+   gh workflow run release.yml -R vsv2014/MockMate --ref main -f tag=vX.Y.Z
+   ```
+
+   The job re-checks provenance, the dependency contracts, production audits, the
+   test suite, the packaged FFmpeg binary, both Authenticode signatures, then runs the
+   packaged Windows smoke before staging exactly one installer + `latest.yml` +
+   blockmap and marking the release **Latest**. An unsigned public preview instead
+   dispatches [`unsigned-public.yml`](../.github/workflows/unsigned-public.yml) with
+   `approve_public_preview=true`.
+6. **Close the loop on the published artifact:** verify the downloaded installer hash,
+   run install/upgrade/rollback on a device, and write the tag, commit, run URL,
+   SHA-256 and signer into ``docs/evidence/<version>.md`` and
+   [VALIDATION_STATUS.md](evidence/VALIDATION_STATUS.md).
+   [Release checklist](RELEASE_CHECKLIST.md)
+
+A merge that changes `.github/release-request.json` or
+`.github/unsigned-release-request.json` **starts** the matching workflow; both stop
+at `Require reviewed FFmpeg license` until step 4 lands, so an early merge fails
+closed rather than publishing anything.
+
 ## Personal testing through Actions
 
 1. Dispatch **Build Isolated Windows Test Preview** on the branch under test. Record the selected commit in the evidence. Leave `allow_known_advisories` off for a clean run. That flag permits only this test artifact to proceed after an audit failure, and the run still uploads the audit report. Set `endurance_minutes` to the intended elapsed run time when exercising the optional desktop/API soak. The soak uses no paid AI or audio calls.
