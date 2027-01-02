@@ -145,5 +145,9 @@ jobs:
           const read = await call('/sessions/' + session._id, 'GET', token)
           assert.equal(read.status, 200)
           assert.equal((await read.json()).session.title, 'CI fixture')
-          console.log('Hosted BYOK auth, session, and managed-off smoke passed')
+          const removed = await call('/me', 'DELETE', token)
+          assert.equal(removed.status, 200, 'account deletion must complete on real Mongo')
+          assert.equal((await removed.json()).ok, true)
+          assert.equal((await call('/auth/me', 'GET', token)).status, 401, 'deleted account token must be revoked')
+          console.log('Hosted BYOK auth, session, deletion, and managed-off smoke passed')
           JS

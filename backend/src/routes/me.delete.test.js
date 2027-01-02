@@ -40,6 +40,32 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks())
 
 describe('DELETE /me companion cleanup', () => {
+  it('never overlaps operations on one MongoDB transaction session', async () => {
+    let inFlight = false
+    const completed = []
+    for (const [name, model] of [['sessions', sessionModel], ['documents', documentModel], ['companions', companionModel]]) {
+      model.deleteMany.mockReturnValue({ session: vi.fn(async supplied => {
+        expect(supplied).toBe(transaction)
+        if (inFlight) throw new Error('Concurrent transaction operation')
+        inFlight = true
+        await Promise.resolve()
+        completed.push(name)
+        inFlight = false
+        return { deletedCount: 1 }
+      }) })
+    }
+    storeMock.deleteUser.mockImplementation(async (_id, { session }) => {
+      expect(session).toBe(transaction)
+      expect(inFlight).toBe(false)
+      expect(completed).toEqual(['sessions', 'documents', 'companions'])
+      return true
+    })
+    await withServer(async base => {
+      const response = await fetch(`${base}/me`, { method: 'DELETE' })
+      expect(response.status).toBe(200)
+    })
+  })
+
   it('deletes active companion snapshots in the same account-deletion transaction', async () => {
     await withServer(async base => {
       const response = await fetch(`${base}/me`, { method: 'DELETE' })
