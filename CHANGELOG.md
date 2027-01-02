@@ -1,6 +1,7 @@
 # Changelog
 
 ## v1.8.0 source — unreleased
+- Release preparation: draft [v1.8.0 release notes](docs/RELEASE_NOTES_v1.8.0.md) and an [evidence record](docs/evidence/v1.8.0.md) for the candidate, plus the current code-signing rules in [SIGNING.md](SIGNING.md#before-you-buy-what-changed-in-the-rules-checked-2027-01-02) — hardware-protected keys since June 2023, 460-day maximum validity, EV no longer bypassing SmartScreen, and the three integration paths that fit (or do not fit) this workflow.
 
 - Hinglish interview language (desktop, web, mobile) and company name as a speech keyterm.
 - Desktop/web: Solo score progress and common HR starter questions.

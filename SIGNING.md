@@ -17,6 +17,58 @@ The latest published personal preview is [`personal-v1.6.15-1`](https://github.c
 
 ## Windows Authenticode
 
+### Before you buy: what changed in the rules (checked 2027-01-02)
+
+The workflow below still describes a `.pfx` in repository secrets, because that is what
+`electron-builder` and `scripts/require-windows-signing.mjs` consume today. Three industry
+rules now decide whether you can actually supply one:
+
+- **Private keys must live in hardware.** Since 1 June 2023 the CA/Browser Forum Code
+  Signing Baseline Requirements require the key on a FIPS 140-2 Level 2 / Common Criteria
+  EAL4+ device. A standard OV certificate is therefore normally delivered as a **USB token
+  or through the CA's cloud-signing service, not as a downloadable `.pfx`**. Confirm the
+  delivery format with the CA *before* paying, then pick the integration path below.
+- **Validity is capped at 460 days** for certificates issued on or after 1 March 2026 —
+  plan an annual renewal, and ask whether the renewed certificate keeps the same subject
+  and key lineage, because a new subject resets SmartScreen publisher reputation.
+- **EV no longer bypasses SmartScreen.** That behaviour was removed in 2024; every signed
+  file builds reputation through clean installs over time. EV also requires a registered
+  organization, so for an individual developer an **OV (standard) certificate is the option**.
+
+| Option | Approximate cost | Available to an individual in India | Key delivery | Fit with this repo |
+| --- | --- | --- | --- | --- |
+| Azure Artifact Signing (formerly Trusted Signing) | ~$9.99/month, 5,000 signatures | **No** — individuals only in the US/Canada; organizations in a fixed country list (US, CA, EU, UK, AU, NZ, JP, KR, SG, CH, NO, IL) | Service-side, no token | Needs a workflow rewrite to the Artifact Signing `signtool` plug-in; also needs a paid (non-trial) Azure subscription |
+| **Standard OV certificate** (DigiCert, Sectigo, GlobalSign, SSL.com) | ~$130–300/year (list prices vary; SSL.com was quoted at $129, DigiCert $696) | **Yes** | USB token, cloud HSM, or CA CLI; occasionally a software file | **Recommended path.** Either works unchanged if the CA gives you a file-based certificate, or needs one of the two integrations below |
+| EV certificate | ~$350+/year | No (registered organizations only) | Hardware token | Not worth it for SmartScreen purposes anymore; only if an enterprise customer's procurement demands it |
+| Microsoft Store (MSIX) | Store registration fee only | Yes | Microsoft re-signs MSIX | Not applicable: MockMate ships an NSIS `.exe`, and the Store does not re-sign MSI/EXE installers |
+
+Sources to read before deciding: [Microsoft — code signing options for Windows app
+developers](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/code-signing-options)
+· [Azure Artifact Signing](https://azure.microsoft.com/en-us/products/artifact-signing)
+· [CA/Browser Forum code signing baseline requirements](https://cabforum.org/working-groups/code/certification-practices/)
+· [GitHub — encrypted secrets for Actions](https://docs.github.com/en/actions/reference/encrypted-secrets)
+
+### Integration paths for this repository
+
+1. **File-based certificate (current workflow, zero code change).** If the CA issues an OV
+   certificate you may hold as a PKCS#12 file, follow the three steps below. This is the
+   only path where `WIN_CSC_LINK` is the right shape.
+2. **Hardware token or CA cloud signer on a self-hosted runner.** Keep the token on one
+   dedicated Windows machine, register it as a [self-hosted
+   runner](https://docs.github.com/en/actions/hosting-your-own-runners/managing-self-hosted-runners/about-self-hosted-runners),
+   and set `WIN_CSC_KEY_PASSWORD` plus the CA's signer configuration instead of a base64
+   `.pfx`. `release.yml` runs on `windows-latest`; moving it to your own runner is an
+   edit to that one job header, and the signature-verification step stays authoritative.
+3. **CA CLI signing inside the workflow.** Use the CA's command-line signer
+   (for example a REST/HSM client) in a step between *Build signed Windows installer* and
+   *Verify Authenticode signatures and publisher*, and set `build.win.signAndEditExecutable`
+   accordingly. Do not delete the verification step — it is what proves the artifact the
+   publish job stages was actually signed by `MOCKMATE_WINDOWS_PUBLISHER`.
+
+Whichever path you pick, always timestamp (`/tr` with `/td SHA256`) and sign the inner
+executables before the installer; a signature without a timestamp dies with the
+certificate's expiry.
+
 ### Prerequisites
 
 1. An **Authenticode code-signing certificate** as a `.pfx` / `.p12`
