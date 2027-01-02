@@ -331,14 +331,17 @@ export async function consumeOAuthRedirectToken() {
   if (typeof window === 'undefined' || !window.location?.search) return null
   try {
     const params = new URLSearchParams(window.location.search)
-    const token = params.get('token') || params.get('oauth_token')
-    if (!token) return null
-    await setToken(token)
-    params.delete('token')
-    params.delete('oauth_token')
+    const code = params.get('code')
+    if (!code) return null
+    // One-time code from the Google callback. Remove it from the address bar first, then trade it
+    // for a session. The session token never appears in a URL.
+    params.delete('code')
     const query = params.toString()
     const cleanUrl = `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash || ''}`
     window.history?.replaceState?.({}, '', cleanUrl)
-    return token
+    const data = await request('/auth/google/exchange', { method: 'POST', body: { code } })
+    if (!data?.token) return null
+    await setToken(data.token)
+    return data.token
   } catch { return null }
 }
