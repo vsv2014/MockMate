@@ -2,15 +2,18 @@ import { workspaceTextSize } from './lib/typography.js'
 import React, { useState, useEffect } from 'react'
 import { startCheckout, openBillingPortal, deleteAccount, getReferralDashboard } from './auth/api'
 import { buildAccountExport } from './lib/accountExport.js'
+import { PLANS, normalizePlanId } from '../shared/commercial/catalog.js'
 import { downloadTextFile } from './lib/clipboard.js'
 import { T } from './auth/tokens'
 import InstitutionalPilotPanel from './InstitutionalPilotPanel'
 
-const FALLBACK = {
-  free: { llmCalls: 40, sttSeconds: 30 * 60 },
-  pro: { llmCalls: 100000, sttSeconds: 30000 * 60 },
-  max: { llmCalls: 100000, sttSeconds: 30000 * 60 },
-}
+// Usage bars need a ceiling even before the session response lands. Take it from
+// the same catalog the server meters against — the previous hand-typed copy
+// showed 100,000 calls / 30,000 minutes for Pro, which is 50x the enforced
+// allowance and no longer exists anywhere in the product.
+const FALLBACK = Object.freeze(Object.fromEntries(Object.entries(PLANS).map(([id, plan]) => [
+  id, Object.freeze({ llmCalls: plan.allowances.llmCalls, sttSeconds: plan.allowances.sttSeconds }),
+])))
 const PRICING_URL = 'https://mock-mate-theta-nine.vercel.app/pricing.html'
 function openPricing() {
   if (typeof window === 'undefined') return
@@ -23,7 +26,7 @@ export default function Account({ auth, onManageKeys }) {
   const isGuest = !!auth?.guest
   const plan = auth?.plan === 'max' ? 'max' : auth?.plan === 'pro' ? 'pro' : 'free'
   const planLabel = isGuest ? 'Guest' : (plan === 'max' ? 'Max' : plan === 'pro' ? 'Pro' : 'Free')
-  const limits = auth?.limits || FALLBACK[plan]
+  const limits = auth?.limits || FALLBACK[normalizePlanId(auth?.plan)] || FALLBACK.free
   const usage = auth?.usage || { llmCalls: 0, sttSeconds: 0 }
   const credits = auth?.credits
   const sttMinutes = Math.round((usage.sttSeconds || 0) / 60)
