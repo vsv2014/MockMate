@@ -881,3 +881,39 @@ This section records what was implemented after the roadmap. Commits are on this
 1. **Desktop and web history:** keep local-first (as the landing page says), or move it to MongoDB. Moving it changes privacy and offline behaviour, so I have not changed it.
 2. **Hosting on ₹0:** Vercel Hobby is personal and non-commercial only, so it cannot host a paid product. Railway's free plan costs $0 but sleeps when idle. Any other host needs a new account, which I will not create without your approval.
 3. **Refresh-token rotation and CSP enforcement:** authorize them, or defer them.
+
+---
+
+## S. Final status of every P0 and P1 item (2027-01-02)
+
+Status key: **Done** (code or docs merged, tests pass) · **Partial** (part of the fix is in) · **Owner** (needs you: accounts, money, decisions or legal) · **Gated** (waits on a verified migration) · **Blocked** (cannot be verified in this environment).
+
+| Item | Status | Notes |
+| --- | --- | --- |
+| P0-1 Razorpay cancel on deletion | Done | Fail-closed; retry-safe. Live verification needs Razorpay test mode (P1-12). |
+| P0-2 Backup and restore drill | Owner | Runbook: `docs/BACKUP_RESTORE_RUNBOOK.md`. Atlas backups cost money; ₹0 means export only. |
+| P1-1 Backend manifest | Done | `stripe` declared. `openai` stays in root, which is correct. Clean-install boot verified. |
+| P1-2 Sessions | Partial | Logout revokes all tokens; 30-day absolute limit. Not done: refresh rotation; shorter access token (mobile has no refresh, so a shorter token would sign mobile users out). |
+| P1-3 Google sign-in code | Done | Single-use 60 s code. Per-replica memory store (one replica only). |
+| P1-4 Deletion ordering | Partial | Tokens revoked first; each step idempotent, so retry completes. No persisted deletion job. |
+| P1-5 Mobile revision | Done | Sends `expectedRevision`. Conflict message tells the user to reopen; reload-and-merge not built. |
+| P1-6 Remove Vercel API and rewrites | Gated | Waits on verified website migration. Not started. |
+| P1-7 ARCH routing | Done (verified) | Managed path already enforces the model by plan. BYOK behaviour left unchanged: owner decision. |
+| P1-8 Finite managed allowance | Owner | Needs measured cost per call. No live benchmark run; no paid calls authorized. |
+| P1-9 Price and currency | Owner | **Mismatch found:** public pricing page says Pro $8–12/month; #229 catalog says Pro $22/month. Pick one. |
+| P1-10 Unattributed captures | Partial | `UNATTRIBUTED` logs and runbook. No alerting channel in the repo. |
+| P1-11 Vercel commercial answer | Owner | Vercel support or legal. |
+| P1-12 Razorpay and Stripe test mode | Owner | Needs your test credentials. None requested or stored. |
+| P1-13 Website security headers | Partial | Enforced: nosniff, referrer, frame denial, permissions. CSP Report-Only: enforcing needs inline scripts moved out and a browser to verify. No browser is available here. |
+| P1-14 Web sign-up path | Owner | Product decision plus web auth origin configuration. |
+| P1-15 Railway plan and variables | Owner | Confirm in the Railway dashboard. |
+| P1-16 Tracked state file | Done | Untracked; `.data/` ignored. |
+| P1-17 Legal and policy | Owner | Privacy, terms, refunds, GST. Counsel. |
+| P2 Stripe event dedupe | Done | Event-ID dedupe plus a 60 s processing lease. |
+
+### S.1 Also changed in this round
+- Mobile conflict message; desktop logout comment; Mongo test fixed (full suite 2,883 passed, 0 failed).
+- Gates: all five pass. Web build passes. Mobile typecheck and tests pass.
+
+### S.2 Not verified here
+Real MongoDB integration, Razorpay and Stripe test mode, production deployment, Node 24 CI on this branch, physical-device mobile and desktop flows, browser rendering of the website.
