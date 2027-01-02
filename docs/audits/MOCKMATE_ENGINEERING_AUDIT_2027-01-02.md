@@ -842,3 +842,42 @@ This section records what was implemented after the roadmap. Commits are on this
 - Gates: architecture, duplication, public-boundary, auth-config, docs: all exit 0.
 - Web build (`vite build`): exit 0. Mobile typecheck and tests: exit 0.
 - Not verified here: real MongoDB integration, Razorpay and Stripe test mode, production deployment, Node 24 CI on this branch.
+
+---
+
+## R. Review of auth and billing changes, and answers to owner questions (2027-01-02)
+
+### R.1 Where data lives (verified)
+- **Backend and database:** Railway runs the API. `/ready` reports `store: mongo` on the live backend. MongoDB Atlas is the database. Nothing was moved in this work. The Railway setup was already in place.
+- **Website:** still served from Vercel (`mock-mate-theta-nine.vercel.app`). It was **not** migrated. That migration is gated on verification (roadmap Phase 5).
+- **File store:** the `.data/auth-db.json` file store is only used when `MONGO_URI` is unset. It is not used in production.
+- **Desktop and web data:** profile, session history, saved jobs and live checkpoints are stored **on the device** (localStorage, and SQLite on desktop). Files: `src/lib/profile.js`, `src/lib/accountScope.js`, `src/history.js`, `src/savedJobs.js`, `src/lib/liveCheckpoint.js`. The web and desktop apps do not call the server's `/sessions` API. Only mobile does.
+- **"Dummy" data:** none found. `src/lib/interviewJobSeed.js` runs only when the user clicks "Use for Solo/Live".
+- **Landing page:** no invented proof. The workflow preview is labelled illustrative. Its "Local-first history" claim matches the code.
+
+### R.2 Auth review
+1. **Logout now signs out every device.** Desktop and mobile both call `/auth/logout`. I corrected the desktop comment that said otherwise. This is intended, but you should confirm it is the behaviour you want.
+2. **Stolen tokens still work for up to 7 days** (`JWT_EXPIRES`). Logout revokes them, but only after the user signs out. Refresh rotation is not implemented, so the access token is still long-lived.
+3. **Refresh stops after 30 days** (`SESSION_ABSOLUTE_SECONDS`). Offline desktop users will be asked to sign in again.
+4. **Google one-time codes live in process memory.** This works with one backend replica. With two or more replicas, a code issued by one replica will fail on another. The code also disappears on restart (it lives for 60 seconds, so the risk is small).
+5. **Deploy order matters.** Google sign-in needs the backend and web app deployed together.
+
+### R.3 Billing review
+1. **Deletion cancels Razorpay immediately.** The customer loses the rest of the paid period and no refund is issued. This is a refund-policy decision, not an engineering one. Owner and counsel decide (P1-17).
+2. **Deletion returns 503 when Razorpay keys are missing and subscriptions are open.** This is intentional fail-closed behaviour. In a misconfigured environment, the operator must restore the keys before the account can be deleted.
+3. **Stripe dedupe does not lock.** Two simultaneous deliveries of the same event can both process. The business-key checks (purchase IDs) remain the backstop. Making this strict needs a lock.
+4. **Unattributed captures are logged, not alerted.** The repo has no alerting channel. The daily log check in the runbook is manual.
+
+### R.4 Status of the remaining items
+- **Done since section Q:** the Mongo test fix (the test now passes, and the full suite is green at 2,881 passed). The mobile conflict message, which previously trapped users in a retry loop.
+- **Not done, and why:**
+  - *Refresh-token rotation (P1-2):* changes the sign-in contract for desktop, web and mobile. It needs your authorization and device testing.
+  - *CSP enforcement (P1-13):* needs the inline scripts and 33 inline handlers moved out of `public/`, and browser testing of every page.
+  - *Vercel API removal (P1-6) and website migration:* gated on verification. No migration has happened.
+  - *Backup and restore drill (P0-2), Razorpay and Stripe test-mode runs (P1-12), prices (P1-9), managed allowance (P1-8, needs measured cost), Vercel answer (P1-11), web sign-up decision (P1-14), Railway confirmation (P1-15), legal (P1-17):* owner or external. They need your accounts, money or decisions, and cannot be done from the repo.
+  - *Resumable deletion (P1-4):* each step is idempotent, so a retry after sign-in completes the deletion. A persisted job is not needed yet.
+
+### R.5 Decisions needed from you
+1. **Desktop and web history:** keep local-first (as the landing page says), or move it to MongoDB. Moving it changes privacy and offline behaviour, so I have not changed it.
+2. **Hosting on ₹0:** Vercel Hobby is personal and non-commercial only, so it cannot host a paid product. Railway's free plan costs $0 but sleeps when idle. Any other host needs a new account, which I will not create without your approval.
+3. **Refresh-token rotation and CSP enforcement:** authorize them, or defer them.
