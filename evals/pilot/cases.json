@@ -336,7 +336,7 @@
     },
     {
       "id": "hr-01",
-      "domain": "hr_situational",
+      "domain": "behavioral_cross_domain",
       "question": "An employee keeps missing deadlines and the team is upset. How do you handle it?",
       "lastClassification": null,
       "screen": null,
@@ -351,6 +351,19 @@
           "hr_situational"
         ]
       },
+      "roleVariants": [
+        {
+          "id": "hr-profile",
+          "profileOverride": {
+            "targetRole": "HR Manager"
+          },
+          "expect": {
+            "questionType": "situational",
+            "playbook": "hr_situational",
+            "tier": "fast"
+          }
+        }
+      ],
       "notes": "Resolved 2027-01-01 (P3-3): HR-shaped probes for non-HR profiles route to behavioral (STAR) instead of general; hr_situational stays reserved for HR role families via pickPlaybookKey.",
       "split": "heldout"
     },

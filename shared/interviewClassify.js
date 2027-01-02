@@ -65,7 +65,9 @@ export function inferRoleFamily(profile = {}) {
   return 'unknown'
 }
 
-const EXPLICIT_NEW_TOPIC = /\b(forget (?:that|the design|about)|let'?s (?:do|switch|move)|switch(?:ing)? to|new question|coding question|leetcode|two sum|tell me about (?:yourself|a time|your)|walk me through|design (?:a|an|the)\b|design [A-Za-z])/i
+const EXPLICIT_NEW_TOPIC = /\b(forget (?:that|the design|about)|let'?s (?:do|switch|move)|switch(?:ing)? to|new question|coding question|new (?:[a-z-]+\s+){0,2}(?:problem|question|task)|different (?:problem|question|topic)|actually,?\s+(?:solve|write|implement)|leetcode|two sum|tell me about (?:yourself|a time|your)|walk me through|design (?:a|an|the)\b|design [A-Za-z])/i
+const EXPLICIT_COMPARISON = /\b(difference between|different from|versus|vs\.?)\b/i
+const ANAPHORA = /\b(that|this|it|those|these|above|previous|same)\b/i
 
 const FOLLOW_UP_SHAPE = /^(?:why(?:\s+not)?|how(?:\s+so)?|what\s+if|what\s+about|how\s+about|okay\.?\s+what about|and(?:\s+then)?|can you (?:explain|elaborate|expand|optimi[sz]e)|explain(?:\s+that|\s+more)?|elaborate|give me an example|go back|no,?\s*i meant|the other (?:one|thing)|scale that|what happens if|why (?:postgres(?:ql)?|mongodb|redis|mysql|kafka|sql|nosql)\b)/i
 /**
@@ -176,6 +178,9 @@ function looksLikeFollowUp(question, history, lastClassification = null) {
   if (INTRO_RE.test(q) || EXPERIENCE_RE.test(q) || BEHAVIORAL_RE.test(q) || PROJECT_RE.test(q) || ASSIGNMENT_RE.test(q)) return false
   // Company fit is standalone — but not sales objections that mention "our product".
   if (COMPANY_RE.test(q) && !SALES_RE.test(q)) return false
+  // A named comparison is a new technical question unless the speaker explicitly
+  // points back to the parent ("why is that different from X?").
+  if (EXPLICIT_COMPARISON.test(q) && !ANAPHORA.test(q)) return false
   if (EXPLICIT_NEW_TOPIC.test(q) && !SHORT_FOLLOW_UP.test(q)) return false
   const prior = lastInterviewer(history)
   const anchor = parentAnchorType(lastClassification)
@@ -193,7 +198,7 @@ function looksLikeFollowUp(question, history, lastClassification = null) {
   if (SHORT_FOLLOW_UP.test(q)) return true
   // A bare "how/why …" that names its own subject ("how does a hash map work?") is a
   // fresh question, so it must not be captured by the broad follow-up shape rule.
-  if (SELF_CONTAINED_INTERROGATIVE_RE.test(q) && isSelfContainedQuestion(q)) return false
+  if ((SELF_CONTAINED_INTERROGATIVE_RE.test(q) || /^(?:can you|could you|please)?\s*(?:explain|describe|define)\b/i.test(q)) && isSelfContainedQuestion(q)) return false
   if (FOLLOW_UP_SHAPE.test(q)) return true
   // A self-contained question that merely contains a pronoun is not a follow-up.
   // "What is the salary band for this role?" and "How does a hash map work?" name
@@ -299,7 +304,7 @@ const SYSTEM_DESIGN_RE = /\b(system design|high[- ]?level design|\bhld\b|\blld\b
 const DSA_RE = /\b(algorithm|complexity|big[- ]?o|dynamic programming|\bdp\b|recursion|binary search|two pointers|sliding window|\bbfs\b|\bdfs\b|leetcode|subarray|substring|linked list|\bgraph\b|\btree\b|\bheap\b|\barray\b|hashmap|hash map|optimi[sz]e|time limit|two sum|shortest path|union[- ]?find|backtracking|prefix sum|trie)\b/i
 const CODING_REQUEST_RE = /\b(?:write|show|give|provide|create|implement|code|script|automate)\b[\s\S]{0,120}\b(?:code|function|method|script|test|automation|playwright|cypress|selenium|python|javascript|typescript|java|c\+\+|c#|go)\b|\b(?:playwright|cypress|selenium)\b[\s\S]{0,120}\b(?:code|script|test|automation)\b/i
 /** Narrow technical — concept knowledge only; excludes you/your/role/strength experience. */
-const TECHNICAL_RE = /\b(what(?:'s| is| are)(?! you\b)(?! your\b)|explain(?! how you\b)|describe what|difference between|differ(?:ence)?|define|pros and cons|trade.?offs? between|when (?:would|should|do) you use|why (?:do we|use|is|are)(?! you\b)|what happens (?:when|if)|how does .{1,40} work)\b/i
+const TECHNICAL_RE = /\b(what(?:'s| is| are)(?! you\b)(?! your\b)|explain(?! how you\b)|describe what|difference between|differ(?:ence|ent)?|define|pros and cons|trade.?offs? between|when (?:would|should|do) you use|why (?:do we|use|is|are)(?! you\b)|what happens (?:when|if)|how does .{1,40} work)\b/i
 const SCREEN_CODE_RE = /\b(what does (?:this|the) code|find the bug|what'?s wrong with (?:this|the) code|time complexity of this code|optimi[sz]e this code|implement this (?:function|method|code|algorithm))\b/i
 const SCREEN_DIAGRAM_RE = /\b(explain (?:this|the) (?:architecture|diagram|design)|what'?s wrong with (?:this|the) diagram|walk me through (?:this|the) (?:architecture|diagram))\b/i
 
@@ -360,6 +365,7 @@ function classifyConceptTopic(question) {
 }
 const SALES_RE = /\b(too expensive|objection|prospect|quota|discovery call|handle (?:a )?customer who|close the deal|competitor)\b/i
 const HR_SIT_RE = /\b(employee conflict|performance (?:issue|review)|underperform|terminate|hire|interview panel|dei|harassment)\b/i
+const WORKPLACE_SCENARIO_RE = /\b(?:employee|team|manager|colleague|co-?worker)\b[^.!?]{0,80}\b(?:missing deadlines?|upset|conflict|underperform\w*|harassment|performance issue)\b|\bemployee (?:keeps )?missing deadlines?\b/i
 const MARKETING_RE = /\b(launch (?:this |the )?product|campaign|positioning|funnel|acquisition|retention|brand)\b/i
 const DESIGN_PORTFOLIO_RE = /\b(portfolio|design decision|user research|wireframe|prototype|usability|accessibility)\b/i
 const OPS_RE = /\b(improve (?:this |the )?process|sla|runbook|incident process|capacity planning|vendor)\b/i
@@ -498,6 +504,8 @@ export function classifyTurn({
     confidence = 'high'
   } else if (
     isCodingTransformFollowUp(q)
+    && !EXPLICIT_NEW_TOPIC.test(q)
+    && !CODING_REQUEST_RE.test(q)
     && (
       /^(coding|screen_code|code)$/i.test(String(recentScreen?.contentType || ''))
       || /^(coding|screen_code)$/i.test(String(recentScreen?.analysis?.contentType || recentScreen?.analysis?.screenFamily || ''))
@@ -529,7 +537,7 @@ export function classifyTurn({
   } else if (INTRO_RE.test(q)) {
     questionType = 'intro'
     confidence = 'high'
-  } else if (SCENARIO_BEHAVIORAL_RE.test(q)) {
+  } else if (SCENARIO_BEHAVIORAL_RE.test(q) && roleFamily !== 'HR') {
     // Hypothetical people-scenarios ("a teammate keeps underperforming… What do
     // you do?") are behavioral asks, not job-history questions — this check must
     // precede EXPERIENCE_RE, whose `what do you do` alternative would claim them.
@@ -557,8 +565,13 @@ export function classifyTurn({
     // "What is the assignment you did at Opptra?" must NOT become technical via "what is".
     questionType = 'project_walkthrough'
     confidence = 'high'
-  } else if (roleFamily === 'HR' && (HR_SIT_RE.test(q) || /\b(employee )?conflict\b/i.test(q) || BEHAVIORAL_RE.test(q))) {
+  } else if (roleFamily === 'HR' && (HR_SIT_RE.test(q) || WORKPLACE_SCENARIO_RE.test(q) || /\b(employee )?conflict\b/i.test(q) || BEHAVIORAL_RE.test(q))) {
     questionType = 'situational'
+    confidence = 'high'
+  } else if (WORKPLACE_SCENARIO_RE.test(q)) {
+    // Workplace scenarios are behavioral practice even when the target role is
+    // not HR; do not send them to the generic catch-all playbook.
+    questionType = 'behavioral'
     confidence = 'high'
   } else if (BEHAVIORAL_RE.test(q)) {
     questionType = 'behavioral'
@@ -648,7 +661,9 @@ export function classifyTurn({
       resolvedParent = parentType
     } else if (/coding|screen_code|code/i.test(String(recentScreen?.contentType || recentScreen?.analysis?.contentType || ''))) {
       resolvedParent = 'screen_code'
-    } else {
+    } else if (!parentType || parentType === 'general' || parentType === 'unknown') {
+      // Only invent a coding parent when there is no explicit non-coding parent.
+      // A technical/behavioral follow-up must retain that parent's context.
       resolvedParent = 'dsa'
     }
   } else if (questionType === 'follow_up' && !parentType) {

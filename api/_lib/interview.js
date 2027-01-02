@@ -215,6 +215,8 @@ export function packCandidateContext(profile = {}, extraContext = '', opts = {})
   const jdMode = needs.jd || 'none'
 
   // Soft: always allow RAG/extra when present — never hard-veto selected materials.
+  // Keep identity/resume/JD before volatile retrieval so unchanged profile material
+  // remains a stable prefix across turns (prefix caching), without dropping content.
   if (hasRag && extra) {
     if (resume && resumeMode !== 'none') {
       const cap = resumeMode === 'short' ? 500 : 800
