@@ -37,6 +37,8 @@ export type PracticeReport = { overallScore?: number; summary?: string; improvem
 
 export type SyncedSession = {
   _id: string
+  /** Server write counter. Send it back as expectedRevision so stale writes get a 409. */
+  revision?: number
   mode: 'live' | 'solo' | 'mock' | 'coding'
   title?: string
   company?: string
@@ -339,11 +341,11 @@ export const api = {
   evaluate: (body: Record<string, unknown>) => request<{ report: PracticeReport }>('/api/evaluate', {
     method: 'POST', auth: true, body: JSON.stringify(body), timeoutMs: 90_000,
   }),
-  saveScore: (id: string, score: PracticeReport) => request<{ session: SyncedSession }>(`/sessions/${encodeURIComponent(id)}`, {
-    method: 'PATCH', auth: true, body: JSON.stringify({ score }),
+  saveScore: (id: string, score: PracticeReport, expectedRevision?: number) => request<{ session: SyncedSession }>(`/sessions/${encodeURIComponent(id)}`, {
+    method: 'PATCH', auth: true, body: JSON.stringify({ score, ...(expectedRevision === undefined ? {} : { expectedRevision }) }),
   }),
-  updateSession: (id: string, transcript: TranscriptTurn[]) => request<{ session: SyncedSession }>(`/sessions/${encodeURIComponent(id)}`, {
-    method: 'PATCH', auth: true, body: JSON.stringify({ transcript }),
+  updateSession: (id: string, transcript: TranscriptTurn[], expectedRevision?: number) => request<{ session: SyncedSession }>(`/sessions/${encodeURIComponent(id)}`, {
+    method: 'PATCH', auth: true, body: JSON.stringify({ transcript, ...(expectedRevision === undefined ? {} : { expectedRevision }) }),
   }),
   updatePreferences: (preferences: NonNullable<User['preferences']>) =>
     request<{ user: User }>('/me', { method: 'PATCH', auth: true, body: JSON.stringify({ preferences }) }),
