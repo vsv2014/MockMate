@@ -9,6 +9,15 @@ Describe the concrete trigger, prior behavior, and behavior after this change.
 - Focused checks after the fix:
 - Full test/build checks:
 
+## Independent review
+
+- Final candidate head SHA:
+- Automated review link/status (Codex / CodeRabbit; pending or unavailable is not a pass):
+- Actionable findings resolved or explicitly triaged:
+- Separate reviewer evidence if automation unavailable:
+
+See [review rules and activation](https://github.com/vsv2014/MockMate/blob/main/ONBOARDING.md#pull-request-reviews). Review results never authorize merging or publishing by themselves.
+
 ## Risk and release gates
 
 - [ ] Existing files and harnesses were extended instead of replaced.

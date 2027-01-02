@@ -35,6 +35,15 @@ Required when adding/moving/changing a `shared/` runtime contract or changing th
 - [ ] Build/output, API smoke, and public-boundary checks
 - [ ] Exact-head CI inspected after the final push
 
+## Independent review
+
+- Final candidate head SHA:
+- Automated review link/status (Codex / CodeRabbit; pending or unavailable is not a pass):
+- Actionable findings resolved or explicitly triaged:
+- Separate reviewer evidence if automation unavailable:
+
+See [review rules and activation](https://github.com/vsv2014/MockMate/blob/main/ONBOARDING.md#pull-request-reviews). Review results never authorize merging or publishing by themselves.
+
 ## Remaining gates
 
 <!-- Hosted, physical-device, signed-package, update/rollback, and release gates that remain unrun. Keep the PR draft while required gates are open. -->

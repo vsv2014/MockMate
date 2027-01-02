@@ -33,6 +33,53 @@ Use Node.js 24.x. Follow the lockfile install commands in [Run from source](READ
 
 Linux and Windows CI also exercise packaged entry points. OS permissions, audio, screen-share previews, installer upgrades, rollback, and credential storage require the relevant packaged-device checks. [Desktop CI](.github/workflows/desktop-ci.yml) · [Release checklist](docs/RELEASE_CHECKLIST.md)
 
+## Pull request reviews
+
+MockMate uses distinct local reviewer agents, GitHub Actions checks and external
+PR review services. The local agents in `.codex/` do not themselves subscribe to
+GitHub events. The [Code Review Rules](AGENTS.md#code-review-rules) are the shared
+review criteria; `.coderabbit.yaml` sets advisory, incremental reviews targeting
+`main` (not drafts) and `.github/CODEOWNERS` requests the repository owner for
+eligible contributor PRs after the file is present on the base branch.
+
+**One-time owner activation (repository settings, not performed by CI):**
+
+1. In [Codex settings](https://chatgpt.com/codex/settings), select
+   `vsv2014/MockMate`, enable automatic code review for all eligible PRs, and
+   choose a ready-for-review trigger (enable new-push reviews if available).
+   Confirm the GitHub connection permits code review. See the [Codex GitHub
+   review guide](https://learn.chatgpt.com/docs/third-party/github).
+2. Install the [CodeRabbit GitHub App](https://github.com/apps/coderabbitai) on
+   **only** `vsv2014/MockMate`, after inspecting its requested permissions. Use
+   the public-repository/free review option without adding paid billing or
+   enabling automatic code changes. See the [configuration guide](https://docs.coderabbit.ai/configuration/quickstart).
+3. In [GitHub branch rules](https://github.com/vsv2014/MockMate/settings/rules),
+   protect `main` with PR-based changes, conversation resolution and appropriate
+   exact-head CI checks. Choose required checks from actual successful runs;
+   account for path-filtered jobs and optional deployment/native checks so skipped
+   jobs do not deadlock unrelated PRs. Do not make AI approval sufficient to
+   merge. Do not require sole-owner self-approval; require a distinct human
+   approval when another authorized reviewer exists. Preserve required manual
+   release gates and the narrowly scoped verified metadata-sync workflow.
+
+**Acceptance and ongoing workflow:**
+
+- Open a non-draft PR with a nonempty, reviewable diff. Confirm a real bot review
+  or review summary appears on GitHub at the current head, not just Vercel or CI
+  output. Record review links and exact head SHA. If the integration is silent,
+  test with `@codex review` or `@coderabbitai review` in the PR conversation and
+  troubleshoot the corresponding app/account settings. For a sensitive change,
+  request `@codex security review` if available and authorized.
+- After meaningful pushes, check that the new head is reviewed; CodeRabbit's
+  automatic reviews pause after five reviewed commits, and a manual request
+  can resume review. Review-service limits or failures must be recorded, not
+  reported as a pass. For an unavailable reviewer, obtain and document a
+  separate read-through by an authorized reviewer before owner merge.
+- Triage actionable findings, re-run affected tests, review the final head and
+  preserve the existing acceptance gates. Do not grant a reviewer broad repo
+  or production access, auto-fix or auto-merge privileges. A review bot's silence
+  or approval does not establish release readiness.
+
 ## Agent Skills (standalone, no app required)
 
 Public skills live in `skills/` and install with the standard skills CLI:
