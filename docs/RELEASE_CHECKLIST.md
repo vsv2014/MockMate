@@ -4,6 +4,21 @@ Record the exact commit, workflow run, installer SHA-256, OS, device, and physic
 
 Choose the signed Windows release, isolated Actions artifact, or an explicit public unsigned prerelease before running a workflow. Each path has its own trigger and artifact checks. [Release guide](RELEASE.md)
 
+## January 2, 2027 hosted revision/notes follow-up (local source only)
+
+- Branch `arena/ee74b292-mockmate`, following PR #235 head `c3e8769`; no exact-commit CI result, installer, hosted deployment, or release artifact is recorded in this entry.
+- Local source evidence: root **307 test files passed/2 skipped; 2,890 tests passed/25 skipped**; mobile TypeScript and both Metro graphs passed with **7 test files / 88 tests**. Build/output, architecture, duplication, and generated-docs checks passed. See [Validation status](evidence/VALIDATION_STATUS.md) for scope and limitations.
+- The source change requires hosted PATCH revisions, adds backend stale/missing-revision regressions, and preserves mobile notes through API/cache/outbox handling without adding a notes editor. It is not evidence of hosted two-client acceptance and does not close #24 or F-13.
+- **Open / not checked:** clean-checkout exact-commit CI; packaged Windows boot/install/update/signing; physical Android/iOS/Windows and native file/secure-storage behavior; real provider and hosted Railway/MongoDB/auth/quota/conflict round trips; actual Docker image builds; and release approvals. No checklist box is checked by this entry.
+
+## January 2, 2027 candidate status (local source only)
+
+- Candidate: `arena/ee74b292-mockmate`, rebased onto `origin/main` `9c65709377e84e84ea263f93735ccc6fb6687e7a`; no CI run, installer, or release artifact is implied by this local entry.
+- Local evidence: root **306 test files passed/2 skipped; 2,883 tests passed/25 skipped**; mobile TypeScript and both Metro graphs passed with **7 test files / 85 tests**. Production Vite build/output, platform dependency, architecture, generated-docs, dev-tooling, backend-packaging, duplication, public-boundary, and release-metadata checks passed. The full doctor/verify command remains blocked by the sandbox's missing Electron binary; see [Validation status](evidence/VALIDATION_STATUS.md) for details.
+- Final review added hosted-revision preflight, explicit conflict-dialog lane handling, cache-write fallback overlays, stale revision/acknowledgement guards, fail-closed network-error classification for offline account/history recovery and outbox retries, and a per-account serial lane for reconnect history refreshes and pending retries. These are source-level results, not physical UI acceptance.
+- **Open / not checked:** clean-checkout exact-commit CI; packaged Windows boot/install/update/signing; physical Android/iOS/Windows and native file/secure-storage behavior; real provider and hosted Railway/MongoDB/auth/quota/conflict round trips; actual Docker image builds; and release approvals. Railway and MongoDB dashboard links were not accessible from this sandbox and are not verification evidence.
+- No checklist box is checked by this entry. Do not mark native/device, real-provider, signing, Windows, hosted, or Docker-image gates complete from these local results.
+
 ## Local session recording gate (P0; currently blocked from public release)
 
 - [ ] Keep the feature marked source-only and absent from the v1.7.0 published metadata until this checklist is complete. Never imply that the local REC indicator notifies remote participants. The CI/test installer is not a public release; follow its notice and do not redistribute the provisional FFmpeg binary.

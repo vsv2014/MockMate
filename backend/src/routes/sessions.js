@@ -3,11 +3,13 @@ import mongoose from 'mongoose'
 import { Session } from '../models/Session.js'
 import { Document } from '../models/Document.js'
 import { requireAuth } from '../middleware/auth.js'
-import { normalizeTranscript, validateSessionPayload } from '../sessionDraft.js'
+import { SESSION_LIMITS, normalizeTranscript, validateSessionPayload } from '../sessionDraft.js'
 
 const router = Router()
 const MAX_SESSIONS_PER_USER = 500
-const SUMMARY_FIELDS = 'mode title company role objective responseStyle selectedDocumentIds source score revision createdAt updatedAt'
+// Notes are bounded by the shared session limit and are needed by mobile
+// History; transcript bodies remain excluded from list responses.
+const SUMMARY_FIELDS = 'mode title company role objective responseStyle selectedDocumentIds source score notes revision createdAt updatedAt'
 
 async function validateOwnedDocumentIds(userId, ids) {
   if (!ids?.length) return true
@@ -65,11 +67,20 @@ router.patch('/:id', requireAuth, async (req, res) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ error: 'Session not found.' })
     const body = req.body || {}
+    // This hosted route is used by offline/two-device clients. Never turn a
+    // missing or malformed revision into an unconditional last-write-wins PATCH.
+    const expectedRevision = body.expectedRevision
+    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
+      return res.status(400).json({
+        error: 'expectedRevision must be a non-negative integer.',
+        code: 'revision_required',
+      })
+    }
     const update = {}
     if ('transcript' in body) update.transcript = normalizeTranscript(body.transcript)
     if ('notes' in body) {
       if (typeof body.notes !== 'string') return res.status(400).json({ error: 'notes must be text.' })
-      update.notes = body.notes.trim().slice(0, 8000)
+      update.notes = body.notes.trim().slice(0, SESSION_LIMITS.notes)
     }
     if ('score' in body) {
       if (body.score !== null && (typeof body.score !== 'object' || Array.isArray(body.score))) return res.status(400).json({ error: 'score must be an object.' })
@@ -82,12 +93,16 @@ router.patch('/:id', requireAuth, async (req, res) => {
       update.selectedDocumentIds = ids
     }
 
-    const expectedRevision = Number.isInteger(body.expectedRevision) && body.expectedRevision >= 0 ? body.expectedRevision : null
-    const filter = { _id: req.params.id, user: req.userId }
-    if (expectedRevision !== null) filter.revision = expectedRevision
+    // Rows created before the revision field existed are revision zero. Keep
+    // that compatibility inside the same atomic predicate; do not fetch and
+    // then write without checking the revision again.
+    const revisionFilter = expectedRevision === 0
+      ? { $or: [{ revision: 0 }, { revision: { $exists: false } }] }
+      : { revision: expectedRevision }
+    const filter = { _id: req.params.id, user: req.userId, ...revisionFilter }
     const session = await Session.findOneAndUpdate(filter, { $set: update, $inc: { revision: 1 } }, { new: true, runValidators: true })
     if (!session) {
-      if (expectedRevision !== null && await Session.exists({ _id: req.params.id, user: req.userId })) {
+      if (await Session.exists({ _id: req.params.id, user: req.userId })) {
         return res.status(409).json({ error: 'This session changed on another device. Refresh before saving again.', code: 'revision_conflict' })
       }
       return res.status(404).json({ error: 'Session not found.' })

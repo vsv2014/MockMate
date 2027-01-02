@@ -8,10 +8,10 @@ const lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'u
 
 const expected = {
   electron: '45.8.1',
-  'electron-builder': '26.18.0',
+  'electron-builder': '26.18.1',
   'electron-updater': '6.8.11',
 }
-const safeTarVersion = '8.1.9'
+const safeTarVersion = '8.2.5'
 
 // Keep the packaging-only ESM update explicit. The stable electron-builder
 // release still declares the older ASAR/universal chain, so these overrides are
@@ -20,12 +20,13 @@ const expectedPackagingOverrides = {
   '@electron/asar': '4.3.4',
   '@electron/universal': '3.0.6',
   glob: '15.0.14',
+  minimatch: '11.0.33',
 }
 const expectedResolvedPackaging = {
   'node_modules/@electron/asar': '4.3.4',
   'node_modules/@electron/universal': '3.0.6',
   'node_modules/glob': '15.0.14',
-  'node_modules/minimatch': '11.0.18',
+  'node_modules/minimatch': '11.0.33',
   'node_modules/filelist/node_modules/minimatch': '5.1.9',
   'node_modules/rimraf': '4.3.1',
 }
@@ -55,7 +56,8 @@ assert(lock.packages?.['node_modules/tar']?.version === safeTarVersion, `resolve
 for (const [name, version] of Object.entries(expectedPackagingOverrides)) {
   assert(pkg.overrides?.[name] === version, `${name} override must be ${version}`)
 }
-assert(pkg.overrides?.['app-builder-lib']?.minimatch === '11.0.18', 'app-builder-lib minimatch override must be 11.0.18')
+assert(pkg.overrides?.minimatch === '11.0.33', 'minimatch override must be 11.0.33')
+assert(pkg.overrides?.['app-builder-lib']?.minimatch === '11.0.33', 'app-builder-lib minimatch override must be 11.0.33')
 assert(pkg.overrides?.filelist?.minimatch === '5.1.9', 'filelist must retain its compatible minimatch 5.1.9')
 assert(pkg.overrides?.temp?.rimraf === '4.3.1', 'temp rimraf override must be 4.3.1')
 for (const [packagePath, version] of Object.entries(expectedResolvedPackaging)) {
