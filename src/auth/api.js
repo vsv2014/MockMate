@@ -251,8 +251,8 @@ export async function logout() {
   authenticationGeneration.invalidate()
   const credential = await getRequestCredential().catch(() => null)
   if (!credential) return false
-  // The server endpoint acknowledges device sign-out without revoking its JWT.
-  // Native removal determines success. The notification keeps the original bearer.
+  // The server revokes every token for this account, so sign-out here also signs out other
+  // devices. Native removal determines local success. The notification keeps the original bearer.
   void request('/auth/logout', { method: 'POST', auth: true, credential }).catch(() => {})
   return clearRequestCredential(credential.revision, { requireRemoval: true })
 }
