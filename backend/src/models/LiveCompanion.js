@@ -33,6 +33,6 @@ const liveCompanionSchema = new mongoose.Schema({
 
 liveCompanionSchema.index({ codeHash: 1 }, { unique: true, sparse: true })
 liveCompanionSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 })
-liveCompanionSchema.index({ owner: 1, createdAt: -1 })
+liveCompanionSchema.index({ owner: 1, createdAt: -1, _id: -1 })
 
 export const LiveCompanion = mongoose.models.LiveCompanion || mongoose.model('LiveCompanion', liveCompanionSchema)

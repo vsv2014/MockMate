@@ -1,6 +1,6 @@
 import { completeJSON, availableProviders } from './core.js'
 import { fetchWithTimeout as fetchT } from './http.js'
-import { cancelResponse } from '../../shared/transport/httpCore.js'
+import { cancelResponse, readBoundedJSON } from '../../shared/transport/httpCore.js'
 import { fetchCompanyBoard } from '../../shared/companyBoards.js'
 import { fetchYcJobs } from '../../shared/ycJobs.js'
 import { resumeFacts, bandForYears, titleBand, parseYearsExpInput } from '../../shared/resumeFacts.js'
@@ -86,7 +86,7 @@ async function fetchJobs({ category, query }, limit = 100) {
     const r = await fetchT(`https://remotive.com/api/remote-jobs?${qs}&limit=${limit}`, { headers: { 'User-Agent': 'MockMate/1.0' } })
     try {
       if (!r.ok) { const e = new Error(`Job source returned ${r.status}`); e.status = 502; throw e }
-      return (await r.json()).jobs || []
+      return (await readBoundedJSON(r, 2 * 1024 * 1024)).jobs || []
     } finally { await cancelResponse(r) }
   }
   let jobs = await get(`category=${encodeURIComponent(category)}`)
@@ -151,7 +151,7 @@ async function fetchAdzuna({ what, where, country }, limit = 50) {
   const r = await fetchT(`https://api.adzuna.com/v1/api/jobs/${country}/search/1?${params}`, { headers: { 'User-Agent': 'MockMate/1.0' } })
   try {
     if (!r.ok) { const e = new Error(`Adzuna returned ${r.status}`); e.status = 502; throw e }
-    const data = await r.json()
+    const data = await readBoundedJSON(r, 2 * 1024 * 1024)
     return (data.results || []).map(j => ({
       id: 'az_' + j.id,
       title: stripHtml(j.title || 'Role'),

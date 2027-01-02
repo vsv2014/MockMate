@@ -1,4 +1,5 @@
 // Web search for live context — Tavily or Serper.
+import { cancelResponse, readBoundedJSON } from '../../shared/transport/httpCore.js'
 
 export function needsWebSearch(question) {
   const q = question.toLowerCase()
@@ -14,13 +15,6 @@ export function needsWebSearch(question) {
   )
 }
 
-export async function searchWeb(query, signal = AbortSignal.timeout(8000)) {
-  signal.throwIfAborted()
-  if (process.env.TAVILY_API_KEY) return searchTavily(query, signal)
-  if (process.env.SERPER_API_KEY) return searchSerper(query, signal)
-  return null
-}
-
 function untrusted(value, max = 400) {
   const clean = String(value || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max)
   if (!clean) return ''
@@ -34,13 +28,15 @@ async function searchTavily(query, signal) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ api_key: process.env.TAVILY_API_KEY, query: query.slice(0, 400), search_depth: 'basic', max_results: 3, include_answer: true })
   })
-  if (!resp.ok) throw new Error(`Tavily ${resp.status}`)
-  const data = await resp.json()
-  return {
-    engine: 'tavily',
-    answer: untrusted(data.answer, 700) || null,
-    sources: (data.results || []).slice(0, 3).map(r => ({ title: untrusted(r.title, 180), snippet: untrusted(r.content, 400), url: String(r.url || '').slice(0, 1000) }))
-  }
+  try {
+    if (!resp.ok) throw new Error(`Tavily ${resp.status}`)
+    const data = await readBoundedJSON(resp, 256 * 1024)
+    return {
+      engine: 'tavily',
+      answer: untrusted(data.answer, 700) || null,
+      sources: (data.results || []).slice(0, 3).map(r => ({ title: untrusted(r.title, 180), snippet: untrusted(r.content, 400), url: String(r.url || '').slice(0, 1000) }))
+    }
+  } finally { await cancelResponse(resp) }
 }
 
 async function searchSerper(query, signal) {
@@ -50,11 +46,20 @@ async function searchSerper(query, signal) {
     headers: { 'Content-Type': 'application/json', 'X-API-KEY': process.env.SERPER_API_KEY },
     body: JSON.stringify({ q: query.slice(0, 400), num: 3 })
   })
-  if (!resp.ok) throw new Error(`Serper ${resp.status}`)
-  const data = await resp.json()
-  return {
-    engine: 'serper',
-    answer: untrusted(data.answerBox?.answer || data.answerBox?.snippet, 700) || null,
-    sources: (data.organic || []).slice(0, 3).map(r => ({ title: untrusted(r.title, 180), snippet: untrusted(r.snippet, 400), url: String(r.link || '').slice(0, 1000) }))
-  }
+  try {
+    if (!resp.ok) throw new Error(`Serper ${resp.status}`)
+    const data = await readBoundedJSON(resp, 256 * 1024)
+    return {
+      engine: 'serper',
+      answer: untrusted(data.answerBox?.answer || data.answerBox?.snippet, 700) || null,
+      sources: (data.organic || []).slice(0, 3).map(r => ({ title: untrusted(r.title, 180), snippet: untrusted(r.content, 400), url: String(r.link || '').slice(0, 1000) }))
+    }
+  } finally { await cancelResponse(resp) }
+}
+
+export async function searchWeb(query, signal = AbortSignal.timeout(8000)) {
+  signal.throwIfAborted()
+  if (process.env.TAVILY_API_KEY) return searchTavily(query, signal)
+  if (process.env.SERPER_API_KEY) return searchSerper(query, signal)
+  return null
 }

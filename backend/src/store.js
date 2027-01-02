@@ -3,6 +3,7 @@
 import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
+import { cursorBeforeQuery, CURSOR_SORT_BY_ID } from '../../shared/pagination.js'
 import { hostedPreferences } from '../../shared/preferences/index.js'
 import {
   findUsageLease, makeUsageLease, normalizeRefundUnits, normalizeUsageLeaseIdentity,
@@ -40,10 +41,24 @@ export function commercialDeletionFilter(id) {
   }
 }
 const COMMERCIAL_DATA_FILTERS = new Set(['paymentIntentId', 'checkoutSessionId', 'providerEventId', 'originalEventId'])
+function commercialTime(value) {
+  const time = value instanceof Date ? value.getTime() : new Date(value).getTime()
+  if (!Number.isFinite(time)) throw new Error('Commercial record has an invalid createdAt value')
+  return time
+}
+
 function commercialFileMatches(item, filter = {}) {
-  return Object.entries(filter).every(([key, value]) => {
+  let cursorMatches = true
+  if (filter.before) {
+    const time = commercialTime(item.createdAt)
+    const cursorTime = commercialTime(filter.before.createdAt)
+    cursorMatches = time === cursorTime
+      ? String(item.id) < String(filter.before.id)
+      : time < cursorTime
+  }
+  return cursorMatches && Object.entries(filter).every(([key, value]) => {
     // Pagination keys are query options, never match fields.
-    if (key === 'limit' || key === 'skip') return true
+    if (key === 'limit' || key === 'skip' || key === 'before') return true
     if (key === 'code') return item.data?.code === value
     if (COMMERCIAL_DATA_FILTERS.has(key)) return item.data?.[key] === value
     return String(item[key] ?? '') === String(value ?? '')
@@ -159,6 +174,7 @@ function makeFileBackend() {
         emailVerified: Boolean(doc.emailVerified ?? Boolean(doc.googleId)),
         verifyTokenHash: doc.verifyTokenHash || null, verifyTokenExp: doc.verifyTokenExp || null,
         resetTokenHash: null, resetTokenExp: null, tokenVersion: 0, createdAt: now, lastLogin: doc.lastLogin || null,
+        subscriptionCheckout: null, googleExchangeCodeHash: null, googleExchangeCodeExp: null,
       }
       db.users.push(user)
       try { await persist() } catch (error) { db.users = db.users.filter(u => u.id !== user.id); throw error }
@@ -168,6 +184,31 @@ function makeFileBackend() {
       const u = db.users.find(x => String(x.id) === String(id)); if (!u) return null
       const before = { ...u }; Object.assign(u, patch)
       try { await persist(); return u } catch (error) { Object.assign(u, before); throw error }
+    },
+    async claimSubscriptionCheckout(id, { claimId, expiresAt } = {}) {
+      const user = db.users.find(candidate => String(candidate.id) === String(id))
+      if (!user) return { claimed: false, reason: 'not_found' }
+      const now = Date.now()
+      const nextClaim = { claimId: String(claimId || ''), expiresAt: Number(expiresAt) }
+      if (!nextClaim.claimId || !Number.isSafeInteger(nextClaim.expiresAt) || nextClaim.expiresAt <= now) {
+        throw new Error('Invalid subscription checkout claim')
+      }
+      const current = user.subscriptionCheckout
+      if (current && Number(current.expiresAt) > now && current.claimId !== nextClaim.claimId) {
+        return { claimed: false, reason: 'conflict', claim: current }
+      }
+      const previous = user.subscriptionCheckout
+      user.subscriptionCheckout = nextClaim
+      try { await persist(); return { claimed: true, user } }
+      catch (error) { user.subscriptionCheckout = previous; throw error }
+    },
+    async releaseSubscriptionCheckout(id, claimId) {
+      const user = db.users.find(candidate => String(candidate.id) === String(id))
+      if (!user || user.subscriptionCheckout?.claimId !== String(claimId)) return false
+      const previous = user.subscriptionCheckout
+      user.subscriptionCheckout = null
+      try { await persist(); return true }
+      catch (error) { user.subscriptionCheckout = previous; throw error }
     },
     async consumeVerifyToken(tokenHash) {
       const u = db.users.find(user => user.verifyTokenHash === tokenHash
@@ -183,6 +224,20 @@ function makeFileBackend() {
         lastLogin: new Date().toISOString(),
       })
       try { await persist(); return u } catch (error) { Object.assign(u, before); throw error }
+    },
+    async consumeGoogleExchangeCode(tokenHash) {
+      const user = db.users.find(candidate => candidate.googleExchangeCodeHash === tokenHash)
+      if (!user) return null
+      const previous = { googleExchangeCodeHash: user.googleExchangeCodeHash, googleExchangeCodeExp: user.googleExchangeCodeExp }
+      const expiresAt = Number(user.googleExchangeCodeExp)
+      // Clear synchronously inside the serialized mutation before any await, so
+      // concurrent presentations cannot both redeem the same code. An expired
+      // presentation is consumed too, but never returns an account.
+      Object.assign(user, { googleExchangeCodeHash: null, googleExchangeCodeExp: null })
+      try {
+        await persist()
+        return Number.isFinite(expiresAt) && expiresAt > Date.now() ? user : null
+      } catch (error) { Object.assign(user, previous); throw error }
     },
     async resetPassword(tokenHash, { passwordHash, lastLogin } = {}) {
       const u = db.users.find(user => user.resetTokenHash === tokenHash
@@ -251,7 +306,9 @@ function makeFileBackend() {
       const limit = Math.max(1, Math.min(1000, Number(filter.limit) || 100))
       const skip = Math.max(0, Number(filter.skip) || 0)
       return db.commercial.filter(item => commercialFileMatches(item, filter))
-        .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))).slice(skip, skip + limit)
+        .sort((a, b) => commercialTime(b.createdAt) - commercialTime(a.createdAt)
+          || (String(a.id) < String(b.id) ? 1 : String(a.id) > String(b.id) ? -1 : 0))
+        .slice(skip, skip + limit)
     },
     async countCommercialRecords(filter = {}) { return db.commercial.filter(item => commercialFileMatches(item, filter)).length },
     async deleteCommercialRecordsForUser(id) {
@@ -638,7 +695,8 @@ function makeFileBackend() {
   }
 
   for (const method of [
-    'createUser', 'updateUser', 'consumeVerifyToken', 'resetPassword', 'deleteUser', 'revokeUserTokens',
+    'createUser', 'updateUser', 'claimSubscriptionCheckout', 'releaseSubscriptionCheckout',
+    'consumeVerifyToken', 'consumeGoogleExchangeCode', 'resetPassword', 'deleteUser', 'revokeUserTokens',
     'addUsage', 'reserveLlmUsage', 'releaseLlmUsage', 'reserveSttUsage', 'releaseSttUsage',
     'reserveUsageLease', 'markUsageLeaseDispatched', 'heartbeatUsageLease',
     'requestUsageLeaseSettlement', 'settleUsageLease',
@@ -675,6 +733,10 @@ async function makeMongoBackend() {
     currentRole: { type: String, default: '' }, targetRole: { type: String, default: '' }, yearsExp: { type: String, default: '' },
     language: { type: String, default: 'English' }, resume: { type: String, default: '' }, preferences: { type: Object, default: {} },
     stripeCustomerId: { type: String, default: null }, planExpiry: { type: Date, default: null },
+    // Internal, non-exported checkout mutex. Null means no active claim.
+    subscriptionCheckout: { type: mongoose.Schema.Types.Mixed, default: null },
+    googleExchangeCodeHash: { type: String, default: null, index: true },
+    googleExchangeCodeExp: { type: Number, default: null },
     emailVerified: { type: Boolean, default: false },
     verifyTokenHash: { type: String, default: null, index: true }, verifyTokenExp: { type: Number, default: null },
     resetTokenHash: { type: String, default: null, index: true }, resetTokenExp: { type: Number, default: null },
@@ -729,6 +791,7 @@ async function makeMongoBackend() {
     referrerUserId: { type: String, default: null, index: true },
     data: { type: mongoose.Schema.Types.Mixed, default: {} },
   }, { timestamps: true })
+  commercialRecordSchema.index({ userId: 1, createdAt: -1, id: -1 }, { name: 'commercial_user_created_id' })
   commercialRecordSchema.index({ kind: 1, 'data.code': 1 }, {
     unique: true,
     partialFilterExpression: { kind: 'referral_profile', 'data.code': { $type: 'string' } },
@@ -766,7 +829,7 @@ async function makeMongoBackend() {
     const query = {}
     for (const [key, value] of Object.entries(filter || {})) {
       // Pagination keys are query options, never match fields.
-      if (key === 'limit' || key === 'skip') continue
+      if (key === 'limit' || key === 'skip' || key === 'before') continue
       if (key === 'code') query['data.code'] = value
       else if (['paymentIntentId', 'checkoutSessionId', 'providerEventId', 'originalEventId'].includes(key)) query[`data.${key}`] = value
       else query[key] = value
@@ -828,6 +891,42 @@ async function makeMongoBackend() {
       catch (error) { if (error?.code === 11000) throw duplicateUserError(); throw error }
     },
     async updateUser(id, patch, { session } = {}) { return lean(await User.findByIdAndUpdate(id, patch, { returnDocument: 'after', session })) },
+    async claimSubscriptionCheckout(id, { claimId, expiresAt } = {}) {
+      const claim = { claimId: String(claimId || ''), expiresAt: Number(expiresAt) }
+      if (!claim.claimId || !Number.isSafeInteger(claim.expiresAt) || claim.expiresAt <= Date.now()) {
+        throw new Error('Invalid subscription checkout claim')
+      }
+      // No upsert: a missing user must never be created by a checkout claim.
+      // The second predicate handles the initial null/missing claim. If another
+      // replica claims between these operations, the conditional update loses.
+      let updated = await User.findOneAndUpdate({
+        _id: id,
+        $or: [
+          { 'subscriptionCheckout.claimId': claim.claimId },
+          { 'subscriptionCheckout.expiresAt': { $lte: Date.now() } },
+        ],
+      }, { $set: { subscriptionCheckout: claim } }, { returnDocument: 'after' })
+      if (!updated) {
+        updated = await User.findOneAndUpdate({
+          _id: id,
+          $or: [{ subscriptionCheckout: { $exists: false } }, { subscriptionCheckout: null }],
+        }, { $set: { subscriptionCheckout: claim } }, { returnDocument: 'after' })
+      }
+      if (!updated) {
+        let user = null
+        try { user = await User.findById(id).lean() } catch (error) {
+          if (!(error instanceof mongoose.Error.CastError && error.path === '_id')) throw error
+        }
+        return { claimed: false, reason: user ? 'conflict' : 'not_found' }
+      }
+      return { claimed: true, user: lean(updated) }
+    },
+    async releaseSubscriptionCheckout(id, claimId) {
+      const updated = await User.findOneAndUpdate({
+        _id: id, 'subscriptionCheckout.claimId': String(claimId),
+      }, { $set: { subscriptionCheckout: null } }, { returnDocument: 'after' })
+      return Boolean(updated)
+    },
     async consumeVerifyToken(tokenHash) {
       const updated = await User.findOneAndUpdate({
         verifyTokenHash: tokenHash,
@@ -841,6 +940,20 @@ async function makeMongoBackend() {
         },
       }, { returnDocument: 'after', runValidators: true })
       return lean(updated)
+    },
+    async consumeGoogleExchangeCode(tokenHash) {
+      // Return the pre-consumption document so expiry can be checked without
+      // losing it. The hash predicate and clearing write are one Mongo operation;
+      // even an expired presentation is consumed and cannot authorize a session.
+      const updated = await User.findOneAndUpdate({
+        googleExchangeCodeHash: tokenHash,
+      }, {
+        $set: { googleExchangeCodeHash: null, googleExchangeCodeExp: null },
+      }, { returnDocument: 'before' })
+      const user = lean(updated)
+      if (!user || !Number.isFinite(Number(user.googleExchangeCodeExp))
+        || Number(user.googleExchangeCodeExp) <= Date.now()) return null
+      return user
     },
     async resetPassword(tokenHash, { passwordHash, lastLogin } = {}) {
       if (typeof passwordHash !== 'string' || !passwordHash) return null
@@ -907,9 +1020,11 @@ async function makeMongoBackend() {
     async getCommercialRecord(id) { return commercialLean(await CommercialRecord.findOne({ id: String(id) }).lean()) },
     async findCommercialRecord(filter = {}) { return commercialLean(await CommercialRecord.findOne(commercialMatch(filter)).lean()) },
     async listCommercialRecords(filter = {}) {
-      const limit = Math.max(1, Math.min(1000, Number(filter.limit) || 100))
-      const skip = Math.max(0, Number(filter.skip) || 0)
-      const records = await CommercialRecord.find(commercialMatch(filter)).sort({ createdAt: -1 }).skip(skip).limit(limit).lean()
+      const limit = Math.max(1, Math.min(1000, Math.floor(Number(filter.limit) || 100)))
+      const skip = Math.max(0, Math.floor(Number(filter.skip) || 0))
+      const query = commercialMatch(filter)
+      if (filter.before) query.$and = [...(query.$and || []), cursorBeforeQuery(filter.before, 'id')]
+      const records = await CommercialRecord.find(query).sort(CURSOR_SORT_BY_ID).skip(skip).limit(limit).lean()
       return records.map(commercialLean)
     },
     async countCommercialRecords(filter = {}) { return CommercialRecord.countDocuments(commercialMatch(filter)) },

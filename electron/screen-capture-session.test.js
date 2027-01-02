@@ -3,6 +3,11 @@ import vm from 'node:vm'
 import jwt from 'jsonwebtoken'
 import crypto from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
+import credentialStorage from './credential-storage.cjs'
+import connectorOwnerModule from './connector-owner.cjs'
+
+const { credentialEncryptionAvailable, requireCredentialEncryption } = credentialStorage
+const { createConnectorOwnerResolver } = connectorOwnerModule
 
 const main = readFileSync(new URL('./main.cjs', import.meta.url), 'utf8')
 const localSecret = 'synthetic-test-secret'
@@ -68,8 +73,18 @@ function harness(platform = 'win32') {
     }),
     AUTH_TOKEN_FILE: () => '/mock/auth-token.bin',
     path: { dirname: () => '/mock' },
-    safeStorage: { isEncryptionAvailable: () => false },
+    credentialEncryptionAvailable,
+    requireCredentialEncryption,
+    safeStorage: {
+      isEncryptionAvailable: () => true,
+      getSelectedStorageBackend: () => 'generic',
+      encryptString: value => Buffer.from(value),
+      decryptString: value => value.toString(),
+    },
     getJwtSecret: () => localSecret,
+    createConnectorOwnerResolver,
+    API_BASE: 'https://accounts.invalid',
+    fetch: vi.fn(),
     fs: {
       readFileSync: () => storedToken,
       mkdirSync: vi.fn(),
@@ -86,9 +101,12 @@ function harness(platform = 'win32') {
     : main.indexOf('async function captureScreen')
   const section = main.slice(sectionStart, main.indexOf('async function listScreenDisplays'))
   const ipc = main.split('\n').filter(line => /^ipcMain\.handle\('(capture-screen|screen-capture-session)'/.test(line)).join('\n')
-  const authStart = main.includes('function readAuthToken() {') ? main.indexOf('function readAuthToken() {') : main.indexOf("ipcMain.handle('auth-get-token'")
+  const authStart = main.includes('function readAuthToken(bytes =') ? main.indexOf('function readAuthToken(bytes =') : main.indexOf("ipcMain.handle('auth-get-token'")
   const auth = main.slice(authStart, main.indexOf('// Secure connected-account gateway'))
-  vm.runInNewContext(section + '\n' + ipc + '\n' + auth, scope)
+  const connectorRead = main.slice(main.indexOf('function readSessionToken()'), main.indexOf('function getConnectorGateway()'))
+  const connectorOwner = main.slice(main.indexOf('const connectorOwner ='), main.indexOf('function connectorSender'))
+  vm.runInNewContext(section + '\n' + ipc + '\n' + auth + '\n' + connectorRead + '\n' + connectorOwner
+    + '\nglobalThis.connectorOwner = connectorOwner', scope)
 
   let captureIdentity
   const update = (state, context = event) => {
@@ -111,6 +129,14 @@ function harness(platform = 'win32') {
 }
 
 describe('explicit Live screen capture', () => {
+  it('never falls back to plaintext for connector credentials', async () => {
+    const h = harness()
+    expect(h.scope.readSessionToken()).toBe(h.getToken())
+    h.scope.safeStorage.isEncryptionAvailable = () => false
+    expect(() => h.scope.readSessionToken()).toThrow(/encryption unavailable/)
+    await expect(h.scope.connectorOwner()).rejects.toThrow(/session changed/)
+  })
+
   it('reports credential removal failure if the native token remains readable', async () => {
     const h = harness()
     const before = h.getToken()

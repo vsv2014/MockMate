@@ -95,7 +95,7 @@ describe('mobile authentication generations', () => {
     expect(secure.setItemAsync).not.toHaveBeenCalled()
   })
 
-  it('revokes the local credential before awaiting logout relay cleanup', async () => {
+  it('stops the relay before revoking and clearing the captured credential', async () => {
     const companionId = '64f000000000000000000001'
     const companionKey = `mockmate.phone-companion.id.${encodeURIComponent('account-a')}`
     const relayStarted = Promise.withResolvers<void>()
@@ -115,10 +115,18 @@ describe('mobile authentication generations', () => {
     const pending = api.logout('account-a', companionId)
     await relayStarted.promise
     try {
-      expect(secure.values.has(TOKEN_KEY)).toBe(false)
+      // tokenVersion makes the old bearer unusable after /auth/logout. Keep it
+      // until the relay DELETE has completed, then verify the request order.
+      expect(secure.values.has(TOKEN_KEY)).toBe(true)
+      expect(secure.values.has(companionKey)).toBe(true)
       relayReply.resolve(Response.json({ ok: true }))
       await pending
+      expect(secure.values.has(TOKEN_KEY)).toBe(false)
       expect(secure.values.has(companionKey)).toBe(false)
+      expect(fetchMock.mock.calls.map(call => String(call[0]))).toEqual([
+        `https://api.mockmate.test/companion/${companionId}`,
+        'https://api.mockmate.test/auth/logout',
+      ])
     } finally {
       relayReply.resolve(Response.json({ ok: true }))
       await pending.catch(() => {})
@@ -131,19 +139,44 @@ describe('mobile authentication generations', () => {
     secure.values.set(TOKEN_KEY, 'token-a')
     secure.values.set(OWNER_KEY, 'account-a')
     secure.values.set(companionKey, companionId)
-    secure.deleteItemAsync
-      .mockImplementationOnce(async (key: string) => { secure.values.delete(key) })
-      .mockRejectedValueOnce(new Error('owner deletion failed'))
+    secure.deleteItemAsync.mockImplementation(async (key: string) => {
+      if (key === OWNER_KEY) throw new Error('owner deletion failed')
+      secure.values.delete(key)
+    })
     fetchMock.mockResolvedValue(Response.json({ ok: true }))
     const { api } = await import('../api')
     await expect(api.logout('account-a', companionId)).resolves.toEqual({
       relayStopped: true,
       companionIdCleared: true,
       ownerIdCleared: false,
+      serverRevoked: true,
     })
     expect(secure.values.has(TOKEN_KEY)).toBe(false)
     expect(secure.values.get(OWNER_KEY)).toBe('account-a')
     expect(secure.values.has(companionKey)).toBe(false)
+  })
+
+  it('preserves the saved session when server revocation is offline or rejected', async () => {
+    secure.values.set(TOKEN_KEY, 'token-a')
+    secure.values.set(OWNER_KEY, 'account-a')
+    const { api } = await import('../api')
+    fetchMock.mockRejectedValueOnce(new Error('offline'))
+    await expect(api.logout('account-a')).rejects.toMatchObject({ code: 'server_revocation_incomplete' })
+    expect(secure.values.get(TOKEN_KEY)).toBe('token-a')
+    expect(secure.values.get(OWNER_KEY)).toBe('account-a')
+
+    fetchMock.mockResolvedValueOnce(Response.json({ ok: true }))
+    await expect(api.logout('account-a')).resolves.toMatchObject({ serverRevoked: true })
+    expect(secure.values.has(TOKEN_KEY)).toBe(false)
+  })
+
+  it('reports incomplete server revocation when the captured token is already invalid', async () => {
+    secure.values.set(TOKEN_KEY, 'token-a')
+    secure.values.set(OWNER_KEY, 'account-a')
+    fetchMock.mockResolvedValueOnce(Response.json({ error: 'invalid' }, { status: 401 }))
+    const { api } = await import('../api')
+    await expect(api.logout('account-a')).resolves.toMatchObject({ serverRevoked: false })
+    expect(secure.values.has(TOKEN_KEY)).toBe(false)
   })
 
   it('rejects a stale logout without clearing a replacement login or pairing', async () => {
@@ -216,8 +249,9 @@ describe('mobile authentication generations', () => {
     await api.login('a@test.invalid', 'password')
     await api.rememberCompanionId('account-a', newCompanionId)
     try {
+      const rejection = expect(pending).rejects.toMatchObject({ name: 'ApiError', status: 401 })
       relayReply.resolve(Response.json({ ok: true }))
-      await pending
+      await rejection
       expect(secure.values.get(TOKEN_KEY)).toBe('token-b')
       expect(secure.values.get(companionKey)).toBe(newCompanionId)
     } finally {
@@ -419,17 +453,22 @@ describe('mobile restore and account deletion', () => {
 })
 
 describe('mobile logout credential-restore failures', () => {
-  it('stops before network cleanup when secure token revocation fails', async () => {
+  it('does not clear the credential or companion when secure token removal fails', async () => {
     const companionId = '64f000000000000000000001'
     const companionKey = `mockmate.phone-companion.id.${encodeURIComponent('account-a')}`
     secure.values.set(TOKEN_KEY, 'token-a')
     secure.values.set(companionKey, companionId)
     secure.deleteItemAsync.mockRejectedValueOnce(new Error('secure deletion failed'))
+    fetchMock.mockResolvedValue(Response.json({ ok: true }))
     const { api } = await import('../api')
     await expect(api.logout('account-a', companionId)).rejects.toMatchObject({ name: 'ApiError', status: 0 })
     expect(secure.values.get(TOKEN_KEY)).toBe('token-a')
     expect(secure.values.get(companionKey)).toBe(companionId)
-    expect(fetchMock).not.toHaveBeenCalled()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls.map(call => String(call[0]))).toEqual([
+      `https://api.mockmate.test/companion/${companionId}`,
+      'https://api.mockmate.test/auth/logout',
+    ])
   })
 
   it('does not confuse SecureStore failure with a missing credential', async () => {

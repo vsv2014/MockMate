@@ -15,7 +15,7 @@ const userId = '64f000000000000000000001'
 const record = (id, providerEventId, status) => ({ id, userId, data: { providerEventId, status } })
 
 function respond(status, body = {}) {
-  return { ok: status < 400, status, json: async () => body }
+  return Response.json(body, { status })
 }
 
 let fetchMock

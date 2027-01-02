@@ -5,6 +5,10 @@ import { store } from '../store.js'
 import { resolveCheckout, planForProviderPriceId } from '../checkoutPlans.js'
 import { getCreditPack, parseCreditPacks } from '../commercial.js'
 import { activateCreditPurchase, checkoutAttribution, recordRefund, recordSettlement } from '../commercialService.js'
+import {
+  isClosedSubscription, isOpenSubscription, listAllLocalSubscriptions, reconcileUserSubscriptions,
+} from '../razorpaySubscriptionUtils.js'
+import { cancelResponse, readBoundedJSON } from '../../../shared/transport/httpCore.js'
 
 const router = Router()
 const API_BASE = 'https://api.razorpay.com/v1'
@@ -25,9 +29,14 @@ async function razorpayRequest(path, { method = 'GET', body, request = fetch } =
     ...(body ? { body: JSON.stringify(body) } : {}),
     signal: AbortSignal.timeout(10_000),
   })
-  const data = await response.json().catch(() => ({}))
-  if (!response.ok) throw Object.assign(new Error('Razorpay request failed'), { status: 502 })
-  return data
+  try {
+    const data = await readBoundedJSON(response, 1024 * 1024)
+    if (!response.ok) throw Object.assign(new Error('Razorpay request failed'), { status: 502 })
+    return data
+  } catch (error) {
+    if (error?.status === 502) throw error
+    throw Object.assign(new Error('Razorpay request failed'), { status: 502, cause: error })
+  } finally { await cancelResponse(response) }
 }
 
 export function verifyRazorpaySignature(rawBody, signature, secret = process.env.RAZORPAY_WEBHOOK_SECRET) {
@@ -57,6 +66,56 @@ async function activateOrder(order, payment) {
     checkoutSessionId: order.id, referralCode: notes.referralCode,
   })
   return { activated: Boolean(user), userId: user?.id || null }
+}
+
+async function validateChargedSubscription({ userId, current, payment, existing, request }) {
+  const mapped = planForProviderPriceId('razorpay', current.plan_id)
+  if (!mapped) return { activated: false, reason: 'subscription_price_unknown' }
+  let resolved
+  try {
+    resolved = resolveCheckout({
+      provider: 'razorpay', planId: mapped.planId, currency: mapped.currency, interval: mapped.interval,
+    })
+  } catch {
+    return { activated: false, reason: 'subscription_price_unknown' }
+  }
+  if (current.plan_id !== resolved.priceId) return { activated: false, reason: 'subscription_plan_or_state_mismatch' }
+  if (existing?.data?.planId && existing.data.planId !== current.plan_id) {
+    return { activated: false, reason: 'subscription_plan_mismatch' }
+  }
+  if (existing?.data?.mockmatePlan && existing.data.mockmatePlan !== mapped.planId) {
+    return { activated: false, reason: 'subscription_entitlement_mismatch' }
+  }
+  // Legacy rows may lack amount/currency. Never use their presence as permission
+  // to skip validation: the server catalog and captured payment are authoritative.
+  if (existing?.data?.amountMinor != null && Number(existing.data.amountMinor) !== resolved.amountMinor) {
+    return { activated: false, reason: 'subscription_amount_or_currency_mismatch' }
+  }
+  if (existing?.data?.currency && String(existing.data.currency).toUpperCase() !== resolved.currency) {
+    return { activated: false, reason: 'subscription_amount_or_currency_mismatch' }
+  }
+  if (!['active', 'authenticated'].includes(current.status)) {
+    return { activated: false, reason: 'subscription_plan_or_state_mismatch' }
+  }
+
+  const reconciliation = await reconcileUserSubscriptions({ store: store(), userId, request })
+  const providerCurrent = reconciliation.owned.find(subscription => String(subscription.id) === String(current.id))
+  if (!providerCurrent || providerCurrent.plan_id !== current.plan_id
+    || providerCurrent.status !== current.status) {
+    return { activated: false, reason: 'subscription_reconciliation_incomplete' }
+  }
+  const otherOpen = reconciliation.open.filter(subscription => String(subscription.id) !== String(current.id))
+  if (otherOpen.length) return { activated: false, reason: 'multiple_open_subscriptions' }
+
+  if (!payment?.id || payment.status !== 'captured' || payment.subscription_id !== current.id
+    || !Number.isSafeInteger(Number(payment.amount))) {
+    return { activated: false, reason: 'payment_not_captured_or_linked' }
+  }
+  if (Number(payment.amount) !== resolved.amountMinor
+    || String(payment.currency || '').toUpperCase() !== resolved.currency) {
+    return { activated: false, reason: 'subscription_amount_or_currency_mismatch' }
+  }
+  return { activated: true, planId: mapped.planId, resolved, reconciliation }
 }
 
 async function syncSubscription(eventType, entity, paymentEntity, request) {
@@ -98,34 +157,12 @@ async function syncSubscription(eventType, entity, paymentEntity, request) {
 
   if (eventType === 'subscription.charged') {
     if (!paymentEntity?.id) return { activated: false, reason: 'missing_payment', record }
-    const mapped = planForProviderPriceId('razorpay', current.plan_id)
-    if (!mapped) return { activated: false, reason: 'subscription_price_unknown', record }
-    // The record is written by the server at checkout, so it is authoritative;
-    // pre-upgrade records must still map to a configured catalog price.
-    const expectedPlanId = existing?.data?.planId || current.plan_id
-    if (!expectedPlanId || current.plan_id !== expectedPlanId || !['active', 'authenticated'].includes(current.status)) {
-      return { activated: false, reason: 'subscription_plan_or_state_mismatch', record }
-    }
     const payment = await request(`/payments/${encodeURIComponent(paymentEntity.id)}`)
-    // A subscription charge is not eligible for entitlement until the payment is
-    // captured and explicitly linked to this subscription.
-    if (payment.status !== 'captured' || payment.subscription_id !== current.id
-      || !Number.isSafeInteger(Number(payment.amount)) || Number(payment.amount) < 1
-      || !/^[a-z]{3}$/i.test(String(payment.currency || ''))) {
-      return { activated: false, reason: 'payment_not_captured_or_linked', record }
-    }
+    if (payment?.id !== paymentEntity.id) return { activated: false, reason: 'payment_identity_mismatch', record }
+    const validation = await validateChargedSubscription({ userId: user.id, current, payment, existing, request })
+    if (!validation.activated) return { ...validation, record }
     const expiry = current.current_end ? new Date(Number(current.current_end) * 1000).toISOString() : null
-    // The server-owned provider-price mapping, not externally supplied notes,
-    // determines the entitlement. New checkouts also bind amount and currency.
-    if (existing?.data?.amountMinor != null &&
-      (Number(payment.amount) !== existing.data.amountMinor || String(payment.currency).toUpperCase() !== existing.data.currency)) {
-      return { activated: false, reason: 'subscription_amount_or_currency_mismatch', record }
-    }
-    if (existing?.data?.mockmatePlan && existing.data.mockmatePlan !== mapped.planId) {
-      return { activated: false, reason: 'subscription_entitlement_mismatch', record }
-    }
-    const grantedPlan = mapped.planId
-    await store().updateUser(user.id, { plan: grantedPlan, planExpiry: expiry })
+    await store().updateUser(user.id, { plan: validation.planId, planExpiry: expiry })
     await recordSettlement({
       provider: 'razorpay', eventId: payment.id, userId: user.id, purchaseKind: 'subscription',
       currency: payment.currency, grossMinor: payment.amount, feesMinor: null, aiCostMinor: null,
@@ -135,8 +172,8 @@ async function syncSubscription(eventType, entity, paymentEntity, request) {
   }
 
   if (['cancelled', 'completed', 'expired', 'halted'].includes(current.status)) {
-    const remaining = await store().listCommercialRecords({ kind: 'subscription', userId: user.id, limit: 100 })
-    const anotherActive = remaining.some(row => row.id !== recordId && ['active', 'authenticated', 'pending'].includes(row.data?.status))
+    const remaining = await listAllLocalSubscriptions(store(), user.id)
+    const anotherActive = remaining.some(row => row.id !== recordId && isOpenSubscription(row.data))
     if (!anotherActive) await store().updateUser(user.id, { plan: 'free', planExpiry: null })
   }
   return { activated: false, reason: 'subscription_state_reconciled', record }
@@ -222,6 +259,22 @@ router.post('/checkout', requireAuth, async (req, res) => {
   }
 })
 
+async function acquireSubscriptionCheckout(userId) {
+  if (typeof store().claimSubscriptionCheckout !== 'function') {
+    throw Object.assign(new Error('Subscription checkout locking is unavailable'), { status: 503 })
+  }
+  const claimId = crypto.randomUUID()
+  const result = await store().claimSubscriptionCheckout(userId, {
+    claimId, expiresAt: Date.now() + 120_000,
+  })
+  if (!result?.claimed) {
+    throw Object.assign(new Error(result?.reason === 'not_found' ? 'Account not found' : 'A subscription checkout is already in progress'), {
+      status: result?.reason === 'not_found' ? 404 : 409,
+    })
+  }
+  return claimId
+}
+
 router.post('/subscription/checkout', requireAuth, async (req, res) => {
   if (!configured()) return res.status(501).json({ error: 'Razorpay checkout is not configured on this server.' })
   if (!String(process.env.RAZORPAY_WEBHOOK_SECRET || '').trim()) return res.status(503).json({ error: 'Razorpay subscription checkout requires a verified webhook secret.' })
@@ -246,12 +299,18 @@ router.post('/subscription/checkout', requireAuth, async (req, res) => {
   if (!Number.isSafeInteger(totalCount) || totalCount < 1 || totalCount > 1200) {
     return res.status(503).json({ error: 'Razorpay subscription cycle count is invalid.' })
   }
+  let checkoutClaim = null
+  let createdSubscription = null
+  let recordSaved = false
   try {
     const user = await store().findUserById(req.userId)
     if (!user) return res.status(401).json({ error: 'Account not found' })
-    const existing = await store().listCommercialRecords({ kind: 'subscription', userId: user.id, limit: 100 })
-    if (existing.some(row => ['active', 'authenticated', 'pending'].includes(row.data?.status))) {
-      return res.status(409).json({ error: 'An active Razorpay subscription already exists.' })
+    checkoutClaim = await acquireSubscriptionCheckout(user.id)
+    const reconciliation = await reconcileUserSubscriptions({
+      store: store(), userId: user.id, request: razorpayRequest,
+    })
+    if (reconciliation.open.length || reconciliation.local.some(row => isOpenSubscription(row.data))) {
+      return res.status(409).json({ error: 'An active Razorpay subscription already exists or requires reconciliation.' })
     }
     const attribution = await checkoutAttribution({ userId: user.id, referralCode: req.body?.referralCode })
     const subscription = await razorpayRequest('/subscriptions', {
@@ -267,6 +326,8 @@ router.post('/subscription/checkout', requireAuth, async (req, res) => {
         },
       },
     })
+    if (!subscription?.id) throw new Error('Razorpay returned no subscription identity')
+    createdSubscription = subscription
     const data = {
       provider: 'razorpay', providerEventId: subscription.id, planId,
       mockmatePlan: resolved.planId, currency: resolved.currency, interval: resolved.interval, amountMinor: resolved.amountMinor,
@@ -275,41 +336,64 @@ router.post('/subscription/checkout', requireAuth, async (req, res) => {
       referralCode: attribution.referralCode || null,
     }
     await store().putCommercialRecord({ id: subscriptionRecordId(subscription.id), kind: 'subscription', userId: user.id, referrerUserId: null, data })
+    recordSaved = true
     res.json({
       subscriptionId: subscription.id, keyId: process.env.RAZORPAY_KEY_ID, planId,
       plan: resolved.planId, currency: resolved.currency, interval: resolved.interval,
       amountMinor: resolved.amountMinor, shortUrl: subscription.short_url || null,
     })
   } catch (error) {
+    if (createdSubscription?.id && !recordSaved) {
+      // Do not leave an untracked billable subscription when the local write fails.
+      await razorpayRequest(`/subscriptions/${encodeURIComponent(createdSubscription.id)}/cancel`, { method: 'POST', body: {} }).catch(() => {})
+    }
     if (error?.status || ['REFERRAL_NOT_FOUND', 'SELF_REFERRAL'].includes(error?.code)) {
       return res.status(error.status || (error.code === 'SELF_REFERRAL' ? 409 : 400)).json({ error: error.message, code: error.code })
     }
     console.error('[razorpay] subscription checkout:', error.message)
     res.status(502).json({ error: 'Could not start Razorpay subscription checkout.' })
+  } finally {
+    if (checkoutClaim) {
+      await store().releaseSubscriptionCheckout?.(req.userId, checkoutClaim).catch(error => {
+        console.error('[razorpay] checkout claim release:', error.message)
+      })
+    }
   }
 })
+
+async function cancelSubscriptionRecord(record) {
+  const path = `/subscriptions/${encodeURIComponent(record.data.providerEventId)}`
+  let status
+  try {
+    const result = await razorpayRequest(`${path}/cancel`, { method: 'POST', body: {} })
+    status = result.status || 'cancelled'
+  } catch (error) {
+    // The cancel call can fail because the subscription already closed. Check before giving up.
+    const current = await razorpayRequest(path).catch(() => null)
+    if (!current || !isClosedSubscription(current)) throw error
+    status = current.status
+  }
+  await store().updateCommercialRecord(record.id, { data: { ...record.data, status } })
+  return status
+}
 
 router.post('/subscription/cancel', requireAuth, async (req, res) => {
   if (!configured()) return res.status(501).json({ error: 'Razorpay checkout is not configured on this server.' })
   try {
     const user = await store().findUserById(req.userId)
     if (!user) return res.status(401).json({ error: 'Account not found' })
-    const records = await store().listCommercialRecords({ kind: 'subscription', userId: user.id, limit: 100 })
-    const record = records.find(row => ['active', 'authenticated', 'pending'].includes(row.data?.status))
-    if (!record) return res.status(404).json({ error: 'No active Razorpay subscription was found.' })
-    const subscription = await razorpayRequest(`/subscriptions/${encodeURIComponent(record.data.providerEventId)}/cancel`, { method: 'POST', body: {} })
-    await store().updateCommercialRecord(record.id, { data: { ...record.data, status: subscription.status || 'cancelled' } })
+    const records = await listAllLocalSubscriptions(store(), user.id)
+    const open = records.filter(row => isOpenSubscription(row.data) && row.data?.providerEventId)
+    if (!open.length) return res.status(404).json({ error: 'No active Razorpay subscription was found.' })
+    let status = 'cancelled'
+    for (const record of open) status = await cancelSubscriptionRecord(record)
     await store().updateUser(user.id, { plan: 'free', planExpiry: null })
-    res.json({ ok: true, status: subscription.status || 'cancelled' })
+    res.json({ ok: true, status, cancelled: open.length })
   } catch (error) {
     console.error('[razorpay] subscription cancel:', error.message)
     res.status(502).json({ error: 'Could not cancel the Razorpay subscription.' })
   }
 })
-
-// Statuses in which Razorpay can still bill the customer or retry a charge.
-const OPEN_SUBSCRIPTION_STATUSES = ['created', 'authenticated', 'active', 'pending', 'halted', 'paused']
-const CLOSED_SUBSCRIPTION_STATUSES = ['cancelled', 'completed', 'expired']
 
 /**
  * Cancel every open Razorpay subscription owned by a user. Account deletion
@@ -320,26 +404,15 @@ const CLOSED_SUBSCRIPTION_STATUSES = ['cancelled', 'completed', 'expired']
  * the account. Re-running is safe: closed subscriptions are skipped.
  */
 export async function cancelRazorpaySubscriptionsForUser(userId) {
-  const records = await store().listCommercialRecords({ kind: 'subscription', userId: String(userId), limit: 500 })
-  const open = records.filter(row => OPEN_SUBSCRIPTION_STATUSES.includes(row.data?.status) && row.data?.providerEventId)
+  const records = await listAllLocalSubscriptions(store(), userId)
+  const open = records.filter(row => isOpenSubscription(row.data) && row.data?.providerEventId)
   if (!open.length) return { cancelled: 0 }
   if (!configured()) {
     throw Object.assign(new Error('Razorpay is not configured; open subscriptions cannot be cancelled'), { status: 503 })
   }
   let cancelled = 0
   for (const record of open) {
-    const path = `/subscriptions/${encodeURIComponent(record.data.providerEventId)}`
-    let status
-    try {
-      const result = await razorpayRequest(`${path}/cancel`, { method: 'POST', body: {} })
-      status = result.status || 'cancelled'
-    } catch (error) {
-      // The cancel call can fail because the subscription already closed. Check before giving up.
-      const current = await razorpayRequest(path).catch(() => null)
-      if (!current || !CLOSED_SUBSCRIPTION_STATUSES.includes(current.status)) throw error
-      status = current.status
-    }
-    await store().updateCommercialRecord(record.id, { data: { ...record.data, status } })
+    await cancelSubscriptionRecord(record)
     cancelled += 1
   }
   return { cancelled }

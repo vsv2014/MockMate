@@ -167,12 +167,16 @@
   <script src="/assets/mockmate-web-auth-config.js"></script>
   <script src="auth-web.js"></script>
   <script>
-  (function () {
+  (async function () {
     var $ = function (id) { return document.getElementById(id); };
     var token = MMAuth.token, clearToken = MMAuth.clearToken, initials = MMAuth.initials, greeting = MMAuth.greeting;
     function goLanding() { location.href = 'landing.html'; }
     MMAuth.setUnauthorizedHandler(goLanding);   // shared api() runs this on a 401
 
+    try {
+      var oauthMe = await MMAuth.consumeOAuthRedirectToken();
+      if (oauthMe) { render(oauthMe); return; }
+    } catch (error) { goLanding(); return; }
     if (!token()) { goLanding(); return; }
 
     // user menu

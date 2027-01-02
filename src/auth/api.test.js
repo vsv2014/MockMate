@@ -157,7 +157,7 @@ describe('N06: late requests from a prior account never replace the active sessi
     expect(ss.get('mm-active-account-scope')).toBe('account-b')
   })
 
-  it('revokes the local credential while server logout is pending and ignores a late refresh', async () => {
+  it('keeps the credential retryable while server logout is pending and ignores a late refresh', async () => {
     const refreshing = Promise.withResolvers()
     const refreshReply = Promise.withResolvers()
     const revoking = Promise.withResolvers()
@@ -176,7 +176,7 @@ describe('N06: late requests from a prior account never replace the active sessi
     await refreshing.promise
     const logoutRequest = logout()
     expect(await revoking.promise).toBe('Bearer token-a')
-    expect(await getToken()).toBeNull()
+    expect(await getToken()).toBe('token-a')
 
     refreshReply.resolve(await jsonResponse(200, { token: 'refreshed-token-a' }))
     await expect(refresh).resolves.toBeNull()
@@ -184,6 +184,28 @@ describe('N06: late requests from a prior account never replace the active sessi
     await logoutRequest
     expect(await getToken()).toBeNull()
     expect(ss.has('mm-active-account-scope')).toBe(false)
+  })
+
+  it('keeps the credential and scope when offline revocation cannot be confirmed', async () => {
+    await setToken('token-a')
+    ss.set('mm-active-account-scope', 'account-a')
+    fetchMock.mockRejectedValueOnce(new Error('offline'))
+    await expect(logout()).rejects.toMatchObject({ code: 'server_revocation_incomplete' })
+    expect(await getToken()).toBe('token-a')
+    expect(ss.get('mm-active-account-scope')).toBe('account-a')
+
+    fetchMock.mockReturnValueOnce(jsonResponse(200, { ok: true }))
+    await expect(logout()).resolves.toBe(true)
+    expect(await getToken()).toBeNull()
+  })
+
+  it('does not report a rejected server revocation as a completed sign-out', async () => {
+    await setToken('token-a')
+    ss.set('mm-active-account-scope', 'account-a')
+    fetchMock.mockReturnValueOnce(jsonResponse(500, { error: 'revocation failed' }))
+    await expect(logout()).rejects.toMatchObject({ code: 'server_revocation_incomplete', status: 500 })
+    expect(await getToken()).toBe('token-a')
+    expect(ss.get('mm-active-account-scope')).toBe('account-a')
   })
 })
 

@@ -6,6 +6,8 @@ const { storeMock } = vi.hoisted(() => ({
   storeMock: {
     findUserById: vi.fn(),
     revokeUserTokens: vi.fn(),
+    updateUser: vi.fn(),
+    consumeGoogleExchangeCode: vi.fn(),
   },
 }))
 
@@ -34,41 +36,66 @@ vi.mock('../middleware/auth.js', async () => {
 import router, { issueGoogleExchangeCode, redeemGoogleExchangeCode } from './auth.js'
 
 const userId = '64f000000000000000000001'
+const exchangeCodes = new Map()
 const withServer = createTestServer('/auth', router)
 
 beforeEach(() => {
   process.env.JWT_SECRET = 'test-secret-for-session-tests'
   delete process.env.JWT_EXPIRES
+  exchangeCodes.clear()
   storeMock.findUserById.mockReset().mockResolvedValue({ id: userId, email: 'user@example.invalid', tokenVersion: 3 })
   storeMock.revokeUserTokens.mockReset().mockResolvedValue(true)
+  storeMock.updateUser.mockReset().mockImplementation(async (id, patch) => {
+    if (patch.googleExchangeCodeHash) {
+      exchangeCodes.set(patch.googleExchangeCodeHash, { userId: String(id), expiresAt: patch.googleExchangeCodeExp })
+    }
+    return { id, email: 'user@example.invalid', tokenVersion: 3, ...patch }
+  })
+  storeMock.consumeGoogleExchangeCode.mockReset().mockImplementation(async hash => {
+    const entry = exchangeCodes.get(hash)
+    exchangeCodes.delete(hash)
+    if (!entry || entry.expiresAt <= Date.now()) return null
+    return { id: entry.userId, email: 'user@example.invalid', tokenVersion: 3 }
+  })
 })
 afterEach(() => vi.restoreAllMocks())
 
 const tokenAt = (issuedAt, tv = 3) => jwt.sign({ sub: userId, tv, iat: issuedAt }, process.env.JWT_SECRET, { expiresIn: '7d' })
 
 describe('Google one-time exchange code', () => {
-  it('redeems a code exactly once', () => {
-    const code = issueGoogleExchangeCode(userId)
-    expect(redeemGoogleExchangeCode(code)).toBe(userId)
-    expect(redeemGoogleExchangeCode(code)).toBeNull()
+  it('redeems a code exactly once', async () => {
+    const code = await issueGoogleExchangeCode(userId)
+    expect(await redeemGoogleExchangeCode(code)).toBe(userId)
+    expect(await redeemGoogleExchangeCode(code)).toBeNull()
   })
 
-  it('rejects an expired code', () => {
+  it('allows only one concurrent redemption', async () => {
+    const code = await issueGoogleExchangeCode(userId)
+    const results = await Promise.all([redeemGoogleExchangeCode(code), redeemGoogleExchangeCode(code)])
+    expect(results.filter(Boolean)).toHaveLength(1)
+  })
+
+  it('stores only a hash and rejects an expired code after consuming it', async () => {
     vi.useFakeTimers()
     try {
-      const code = issueGoogleExchangeCode(userId)
-      vi.advanceTimersByTime(61_000)
-      expect(redeemGoogleExchangeCode(code)).toBeNull()
+      const code = await issueGoogleExchangeCode(userId)
+      expect(storeMock.updateUser).toHaveBeenCalledWith(userId, expect.objectContaining({
+        googleExchangeCodeHash: expect.not.stringContaining(code),
+        googleExchangeCodeExp: expect.any(Number),
+      }))
+      vi.advanceTimersByTime(55_001)
+      expect(await redeemGoogleExchangeCode(code)).toBeNull()
+      expect(exchangeCodes.size).toBe(0)
     } finally { vi.useRealTimers() }
   })
 
-  it('rejects unknown and empty codes', () => {
-    expect(redeemGoogleExchangeCode('not-a-code')).toBeNull()
-    expect(redeemGoogleExchangeCode(undefined)).toBeNull()
+  it('rejects unknown and empty codes', async () => {
+    expect(await redeemGoogleExchangeCode('not-a-code')).toBeNull()
+    expect(await redeemGoogleExchangeCode(undefined)).toBeNull()
   })
 
   it('POST /auth/google/exchange returns a session token once, then 400', async () => {
-    const code = issueGoogleExchangeCode(userId)
+    const code = await issueGoogleExchangeCode(userId)
     await withServer(async base => {
       const first = await fetch(`${base}/auth/google/exchange`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }),

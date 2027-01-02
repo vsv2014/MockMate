@@ -102,8 +102,23 @@ export class LocalRecordingStore {
     await this.fileSystem.remove(manifestPath(directory, id))
   }
 
+  private async enforceRetention(directory: string, records: LocalRecording[], protectedId?: string) {
+    let retainedBytes = records.reduce((sum, item) => sum + item.bytes, 0)
+    const oldestFirst = [...records].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+    while (records.length > LOCAL_RECORDING_LIMITS.maxRecordingsPerAccount || retainedBytes > LOCAL_RECORDING_LIMITS.maxStorageBytesPerAccount) {
+      const index = oldestFirst.findIndex(item => item.id !== protectedId)
+      if (index < 0) throw new Error('There is not enough on-device space for this recording. Delete a local clip and try again.')
+      const [oldest] = oldestFirst.splice(index, 1)
+      if (!oldest) throw new Error('Could not determine the oldest local recording.')
+      await this.removeRecordingFiles(directory, oldest.id)
+      const recordIndex = records.findIndex(item => item.id === oldest.id)
+      if (recordIndex !== -1) records.splice(recordIndex, 1)
+      retainedBytes -= oldest.bytes
+    }
+  }
+
   /** Lists only ready, unexpired files owned by this account; pending writes are recovered. */
-  async list(ownerId: string): Promise<LocalRecording[]> {
+  async list(ownerId: string, { enforceRetention = true }: { enforceRetention?: boolean } = {}): Promise<LocalRecording[]> {
     const directory = this.ownerDirectory(ownerId)
     await this.fileSystem.ensureDirectory(directory)
     const entries = await this.fileSystem.list(directory)
@@ -164,16 +179,7 @@ export class LocalRecordingStore {
     }
 
     records.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-    let retainedBytes = records.reduce((sum, item) => sum + item.bytes, 0)
-    const oldestFirst = [...records].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
-    while (records.length > LOCAL_RECORDING_LIMITS.maxRecordingsPerAccount || retainedBytes > LOCAL_RECORDING_LIMITS.maxStorageBytesPerAccount) {
-      const oldest = oldestFirst.shift()
-      if (!oldest) break
-      await this.removeRecordingFiles(directory, oldest.id)
-      const index = records.findIndex(item => item.id === oldest.id)
-      if (index !== -1) records.splice(index, 1)
-      retainedBytes -= oldest.bytes
-    }
+    if (enforceRetention) await this.enforceRetention(directory, records)
     return records
   }
 
@@ -197,17 +203,9 @@ export class LocalRecordingStore {
     if (!sourceInfo.exists || !Number.isSafeInteger(sourceInfo.size) || sourceInfo.size <= 0) throw new Error('The stopped recording file is empty or unavailable.')
     if (sourceInfo.size > LOCAL_RECORDING_LIMITS.maxClipBytes) throw new Error('This clip is larger than the on-device recording limit. Record a shorter clip.')
 
-    const current = await this.list(ownerId)
-    let retainedBytes = current.reduce((sum, item) => sum + item.bytes, 0)
-    const oldestFirst = [...current].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
-    while (current.length >= LOCAL_RECORDING_LIMITS.maxRecordingsPerAccount || retainedBytes + sourceInfo.size > LOCAL_RECORDING_LIMITS.maxStorageBytesPerAccount) {
-      const oldest = oldestFirst.shift()
-      if (!oldest) throw new Error('There is not enough on-device space for this recording. Delete a local clip and try again.')
-      await this.removeRecordingFiles(directory, oldest.id)
-      const index = current.findIndex(item => item.id === oldest.id)
-      if (index !== -1) current.splice(index, 1)
-      retainedBytes -= oldest.bytes
-    }
+    // Do not let list()'s retention sweep evict valid old clips before the new
+    // audio has been copied and verified. Expired/orphan cleanup is still safe.
+    const current = await this.list(ownerId, { enforceRetention: false })
 
     const createdAtMs = this.now()
     const id = this.idFactory(createdAtMs)
@@ -215,7 +213,8 @@ export class LocalRecordingStore {
     const destination = audioPath(directory, id)
     const sidecar = manifestPath(directory, id)
     const existing = await this.fileSystem.info(destination)
-    if (existing.exists) throw new Error('A recording with this identifier already exists. Try again.')
+    const existingSidecar = await this.fileSystem.info(sidecar)
+    if (existing.exists || existingSidecar.exists) throw new Error('A recording with this identifier already exists. Try again.')
 
     const pending: RecordingManifest = {
       schema: 1,
@@ -232,12 +231,17 @@ export class LocalRecordingStore {
     try {
       await this.fileSystem.copy(options.sourceUri, destination)
       const savedInfo = await this.fileSystem.info(destination)
-      if (!savedInfo.exists || !Number.isSafeInteger(savedInfo.size) || savedInfo.size <= 0 || savedInfo.size > LOCAL_RECORDING_LIMITS.maxClipBytes) {
+      if (!savedInfo.exists || !Number.isSafeInteger(savedInfo.size) || savedInfo.size <= 0
+        || savedInfo.size > LOCAL_RECORDING_LIMITS.maxClipBytes || savedInfo.size !== sourceInfo.size) {
         throw new Error('Could not verify the saved recording. Keep this screen open and try again.')
       }
       const ready: RecordingManifest = { ...pending, bytes: savedInfo.size, state: 'ready' }
       await this.fileSystem.writeText(sidecar, JSON.stringify(ready))
-      return { ...ready, uri: destination }
+      const record = { ...ready, uri: destination }
+      // Only now is it safe to apply retention. The new clip is protected from
+      // eviction; old clips are removed oldest-first after it is durable.
+      await this.enforceRetention(directory, [...current, record], id)
+      return record
     } catch (error) {
       // If the copy failed, do not leave a misleading entry. If the process is
       // interrupted before this cleanup, list() either recovers or removes it.

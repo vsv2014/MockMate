@@ -24,6 +24,7 @@ const {
 } = require('./window-mode.cjs')
 const { attachRequiredServiceLifecycle, waitForOptionalServiceReady, stopServiceAndWait, classifyRendererLoadFailure } = require('./service-lifecycle.cjs')
 const { ensurePortFree, makeOwnedLoopbackProbe } = require('./local-service-probe.cjs')
+const { credentialEncryptionAvailable, requireCredentialEncryption } = require('./credential-storage.cjs')
 
 // Crash/error reporting — inert unless SENTRY_DSN is set. beforeSend strips request bodies
 // so a candidate's resume/transcript never leaves the device via Sentry (privacy-first).
@@ -264,22 +265,47 @@ function applyEnvMap(map, { override = false } = {}) {
     process.env[k] = v
   }
 }
+function writeEncryptedEnvFile(filename, txt) {
+  const temporary = `${filename}.tmp-${process.pid}-${crypto.randomBytes(8).toString('hex')}`
+  try {
+    fs.writeFileSync(temporary, safeStorage.encryptString(String(txt || '')), { mode: 0o600 })
+    // The bootstrap's .env.enc writer normally maintains this last-known-good
+    // copy. This helper writes through a random temporary name, so preserve the
+    // backup explicitly before replacing the current encrypted file.
+    if (fs.existsSync(filename)) {
+      try { fs.copyFileSync(filename, `${filename}.bak`) } catch {}
+    }
+    fs.renameSync(temporary, filename)
+  } catch (error) {
+    try { fs.rmSync(temporary, { force: true }) } catch {}
+    throw error
+  }
+}
 function readUserEnvText() {
   const { enc, plain } = userEnvPaths()
-  if (fs.existsSync(enc) && safeStorage.isEncryptionAvailable()) {
-    try { return safeStorage.decryptString(fs.readFileSync(enc)) } catch (e) {
-      console.warn('[MockMate] failed to decrypt .env.enc:', e.message)
+  if (fs.existsSync(enc)) {
+    if (!credentialEncryptionAvailable(safeStorage)) {
+      throw new Error('OS credential encryption is unavailable; encrypted BYOK keys cannot be read')
     }
+    try { return safeStorage.decryptString(fs.readFileSync(enc)) }
+    catch { throw new Error('Could not decrypt BYOK keys; existing credentials were not overwritten') }
   }
   if (fs.existsSync(plain)) {
+    if (!credentialEncryptionAvailable(safeStorage)) {
+      // Do not turn a legacy plaintext file into an undocumented fallback.
+      console.warn('[MockMate] plaintext userData/.env was not loaded because OS credential encryption is unavailable')
+      return ''
+    }
     const txt = fs.readFileSync(plain, 'utf8')
-    // Migrate plaintext → encrypted at rest when the OS keychain is available.
-    if (txt && safeStorage.isEncryptionAvailable()) {
+    if (txt) {
       try {
-        fs.writeFileSync(enc, safeStorage.encryptString(txt), { mode: 0o600 })
+        // The encrypted file must be durable before the legacy copy is removed.
+        writeEncryptedEnvFile(enc, txt)
         fs.rmSync(plain, { force: true })
         console.log('[MockMate] migrated BYOK keys to encrypted userData/.env.enc')
-      } catch (e) { console.warn('[MockMate] BYOK encrypt migrate failed:', e.message) }
+      } catch {
+        throw new Error('Could not migrate plaintext BYOK keys to encrypted storage; the plaintext file was not loaded')
+      }
     }
     return txt
   }
@@ -287,19 +313,22 @@ function readUserEnvText() {
 }
 function writeUserEnvText(txt) {
   const { enc, plain } = userEnvPaths()
+  requireCredentialEncryption(safeStorage)
   fs.mkdirSync(path.dirname(plain), { recursive: true })
-  if (safeStorage.isEncryptionAvailable()) {
-    fs.writeFileSync(enc, safeStorage.encryptString(String(txt || '')), { mode: 0o600 })
-    try { fs.rmSync(plain, { force: true }) } catch {}
-    return { encrypted: true }
+  writeEncryptedEnvFile(enc, String(txt || ''))
+  try { fs.rmSync(plain, { force: true }) } catch {
+    throw new Error('Encrypted BYOK keys were saved, but the legacy plaintext file could not be removed. Remove userData/.env through device settings before continuing.')
   }
-  fs.writeFileSync(plain, String(txt || ''), { mode: 0o600 })
-  return { encrypted: false }
+  return { encrypted: true }
 }
 function loadEnv() {
   // Priority: user BYOK (override) → optional developer-side exe-dir/app .env (fill gaps only).
-  // Public release packaging excludes .env.
-  const userTxt = readUserEnvText()
+  // Public release packaging excludes .env. A damaged or inaccessible user
+  // credential file must not prevent the rest of the app from starting.
+  let userTxt = ''
+  try { userTxt = readUserEnvText() } catch (error) {
+    console.warn('[MockMate] user credential file unavailable:', error.message)
+  }
   if (userTxt) applyEnvMap(parseEnvText(userTxt), { override: true })
   for (const envPath of [
     path.join(path.dirname(app.getPath('exe')), '.env'),
@@ -1402,8 +1431,8 @@ ipcMain.on('set-room-active', (_e, active) => {
 ipcMain.on('send-hint', (_e, payload) => { if (copilotWindow && !copilotWindow.isDestroyed()) sendHintToCopilot(payload) })
 
 // ── Auth token storage (JWT) — encrypted at rest via OS keychain (safeStorage),
-// stored in userData. NEVER localStorage. Falls back to a userData file if the
-// OS has no keychain (some headless Linux) — still off the renderer, still off disk-as-localStorage.
+// stored in userData. NEVER localStorage. Without OS-backed encryption, account
+// sessions are unavailable rather than writing a reusable bearer token in plaintext.
 const AUTH_TOKEN_FILE = () => path.join(app.getPath('userData'), 'auth-token.bin')
 
 function readAuthTokenSnapshot() {
@@ -1413,9 +1442,8 @@ function readAuthTokenSnapshot() {
     if (error?.code === 'ENOENT') return { token: null }
     throw error
   }
-  const token = safeStorage.isEncryptionAvailable()
-    ? safeStorage.decryptString(bytes)
-    : bytes.toString('utf8')
+  if (!credentialEncryptionAvailable(safeStorage)) throw new Error('OS credential encryption unavailable; sign in again')
+  const token = safeStorage.decryptString(bytes)
   return { token }
 }
 
@@ -1548,18 +1576,17 @@ ipcMain.handle('session-store', async (event, payload = {}) => {
   }
 })
 
-function readAuthToken() {
-  const bytes = fs.readFileSync(AUTH_TOKEN_FILE())
-  return safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(bytes) : bytes.toString('utf8')
+function readAuthToken(bytes = fs.readFileSync(AUTH_TOKEN_FILE())) {
+  if (!credentialEncryptionAvailable(safeStorage)) throw new Error('OS credential encryption unavailable; sign in again')
+  return safeStorage.decryptString(bytes)
 }
 
 function writeAuthTokenAtomically(token) {
   const filename = AUTH_TOKEN_FILE()
   const directory = path.dirname(filename)
   fs.mkdirSync(directory, { recursive: true })
-  const data = safeStorage.isEncryptionAvailable()
-    ? safeStorage.encryptString(token)
-    : Buffer.from(token, 'utf8')
+  requireCredentialEncryption(safeStorage)
+  const data = safeStorage.encryptString(token)
   const temporary = `${filename}.${process.pid}.${crypto.randomBytes(8).toString('hex')}.tmp`
   let descriptor
   try {
@@ -1703,8 +1730,7 @@ ipcMain.handle('auth-clear-token', async event => {
 // server-signed MockMate account identity, never a renderer-supplied user ID.
 let connectorGateway
 function readSessionToken() {
-  const tokenBytes = fs.readFileSync(AUTH_TOKEN_FILE())
-  return safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(tokenBytes) : tokenBytes.toString('utf8')
+  return readAuthToken()
 }
 function getConnectorGateway() {
   if (!connectorGateway) connectorGateway = createConnectorGateway({
@@ -1728,10 +1754,7 @@ function getConnectorGateway() {
 const connectorOwner = createConnectorOwnerResolver({
   readSnapshot: () => {
     const bytes = fs.readFileSync(AUTH_TOKEN_FILE())
-    return {
-      bytes,
-      token: safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(bytes) : bytes.toString('utf8'),
-    }
+    return { bytes, token: readAuthToken(bytes) }
   },
   verifyLocal: token => {
     const decoded = jwt.verify(token, getJwtSecret(), { algorithms: ['HS256'] })
@@ -2114,9 +2137,13 @@ ipcMain.handle('write-env', (event, content) => {
     const existing = parseEnvText(readUserEnvText())
     const incoming = parseEnvText(content)
     const ALLOWED = /(_API_KEY|_MODEL|_BASE_URL|_APP_ID|_APP_KEY)$/
-    for (const [k, v] of Object.entries(incoming)) if (v && ALLOWED.test(k)) { existing[k] = v; process.env[k] = v }
-    const merged = Object.entries(existing).map(([k, v]) => `${k}=${v}`).join('\n') + '\n'
+    const next = { ...existing }
+    for (const [k, v] of Object.entries(incoming)) if (v && ALLOWED.test(k)) next[k] = v
+    const merged = Object.entries(next).map(([k, v]) => `${k}=${v}`).join('\n') + '\n'
     const { encrypted } = writeUserEnvText(merged)
+    // Do not expose a rejected write through process.env while the IPC call
+    // reports failure. Publish only after encrypted persistence succeeds.
+    for (const [k, v] of Object.entries(incoming)) if (v && ALLOWED.test(k)) process.env[k] = v
     return { ok: true, encrypted }
   } catch (e) { return { ok: false, error: e.message } }
 })
@@ -2139,9 +2166,10 @@ ipcMain.handle('remove-provider-key', (event, provider) => {
   if (!keys) return { ok: false, error: 'Unknown provider' }
   try {
     const existing = parseEnvText(readUserEnvText())
-    for (const key of keys) { delete existing[key]; delete process.env[key] }
+    for (const key of keys) delete existing[key]
     const merged = Object.entries(existing).map(([k, v]) => `${k}=${v}`).join('\n') + '\n'
     const { encrypted } = writeUserEnvText(merged)
+    for (const key of keys) delete process.env[key]
     return { ok: true, encrypted }
   } catch (e) { return { ok: false, error: e.message } }
 })

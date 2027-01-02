@@ -95,6 +95,34 @@
   }
   function errorMessage(error, fallback) { return error && error.message || fallback || 'Could not reach the account service.'; }
 
+  async function consumeOAuthRedirectToken(options) {
+    options = options || {};
+    var canCommit = typeof options.canCommit === 'function' ? options.canCommit : function () { return true; };
+    if (!API || !global.location || !global.location.search) return null;
+    var params = new URLSearchParams(global.location.search);
+    var code = params.get('code');
+    if (!code) return null;
+    params.delete('code');
+    var query = params.toString();
+    var cleanUrl = (global.location.pathname || '/') + (query ? '?' + query : '') + (global.location.hash || '');
+    if (!global.history || typeof global.history.replaceState !== 'function') {
+      throw new Error('This browser could not remove the sign-in code from the address bar. Please try again.');
+    }
+    // Scrub before exchange so a transient network failure cannot leave the
+    // one-time code in history. Never put the resulting JWT in a URL.
+    global.history.replaceState({}, '', cleanUrl);
+    var data = await api('/auth/google/exchange', { method: 'POST', body: { code: code } });
+    if (!canCommit()) return null;
+    if (!data || typeof data.token !== 'string' || !data.token) throw new Error('Sign-in did not return a session. Please try again.');
+    // Verify the candidate before replacing any existing browser credential.
+    var me = await verifySession(data.token);
+    // A password login or closed auth dialog may have won while either request
+    // was in flight. Do not publish the callback's token into that newer state.
+    if (!canCommit()) return null;
+    if (!setToken(data.token)) throw new Error('This browser could not save your session. Check storage settings and try again.');
+    return me;
+  }
+
   function initials(name, email) {
     var s = (name || email || '?').trim(); var p = s.split(/[\s@.]+/).filter(Boolean);
     return ((p[0] && p[0][0] || '') + (p[1] && p[1][0] || '')).toUpperCase() || '?';
@@ -105,6 +133,7 @@
   global.MMAuth = {
     API: API, available: Boolean(API), unavailableMessage: unavailableMessage, errorMessage: errorMessage,
     token: token, setToken: setToken, clearToken: clearToken, verifySession: verifySession,
+    consumeOAuthRedirectToken: consumeOAuthRedirectToken,
     setUnauthorizedHandler: setUnauthorizedHandler, api: api,
     initials: initials, planLabel: planLabel, greeting: greeting,
   };

@@ -55,6 +55,7 @@ function showLogoutCleanupWarning(cleanup: CompanionCleanupResult) {
     !cleanup.relayStopped && 'MockMate could not confirm relay deletion. If a desktop session is still sharing, end Live there; any unreachable relay expires within two hours.',
     !cleanup.companionIdCleared && 'This device could not clear its saved phone-companion ID.',
     cleanup.ownerIdCleared === false && 'This device could not clear its saved account recovery key. Clear MockMate app storage through device settings before another account uses this installation.',
+    cleanup.serverRevoked === false && 'MockMate could not confirm server-wide sign-out because this device’s token was already invalid. Other devices may still have a valid session; sign in again and retry sign-out when connected.',
   ].filter(Boolean)
   if (warnings.length) Alert.alert('Signed out; cleanup incomplete', warnings.join(' '))
 }
@@ -925,7 +926,7 @@ function AccountScreen({ account, onRefresh, onSignOut, onAccountDeleted }: { ac
     }} busy={busy} />
     <Pressable accessibilityRole="button" onPress={() => Alert.alert(
       'Permanently delete account?',
-      'Your account, hosted documents, session history, active phone-companion relays, and this account’s recordings in MockMate local storage will be deleted. Any OS-level backup copy is controlled by your device settings. This cannot be undone.',
+      'Your account, hosted documents, session history, and active phone-companion relays will be deleted. MockMate will then attempt to delete this account’s recordings and offline session cache from this device and report any incomplete cleanup. Any OS-level backup copy is controlled by your device settings. This cannot be undone.',
       [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Delete account', style: 'destructive', onPress: async () => {

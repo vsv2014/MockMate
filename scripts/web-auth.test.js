@@ -12,13 +12,21 @@ function browser({ origin = 'https://mockmate.test', configuredBase, legacyBase,
     setItem: (key, value) => values.set(key, String(value)),
     removeItem: key => values.delete(key),
   }
+  const history = {
+    replaceState: vi.fn((_state, _title, url) => {
+      const next = new URL(url, location)
+      location.pathname = next.pathname
+      location.search = next.search
+      location.hash = next.hash
+    }),
+  }
   const window = {
-    location, MOCKMATE_WEB_AUTH_API_BASE: configuredBase, MOCKMATE_API_BASE: legacyBase,
+    location, history, MOCKMATE_WEB_AUTH_API_BASE: configuredBase, MOCKMATE_API_BASE: legacyBase,
     document: { querySelector: () => metaBase ? { content: metaBase } : null },
   }
   const fetch = vi.fn(async () => Response.json({ ok: true }))
-  vm.runInNewContext(webAuthSource, { window, document: window.document, sessionStorage, URL, fetch, Error, Object })
-  return { auth: window.MMAuth, fetch, values }
+  vm.runInNewContext(webAuthSource, { window, document: window.document, sessionStorage, URL, URLSearchParams, fetch, Error, Object })
+  return { auth: window.MMAuth, fetch, values, history, location }
 }
 
 describe('static web auth backend configuration', () => {
@@ -81,6 +89,65 @@ describe('static web auth backend configuration', () => {
     expect(auth.token()).toBe('current-token')
     fetch.mockResolvedValueOnce(new Response('Not found', { status: 404 }))
     await expect(auth.api('/auth/login', { method: 'POST' })).rejects.toMatchObject({ status: 404, message: expect.stringMatching(/account service could not be found/) })
+  })
+
+  it('exchanges and verifies a Google code after removing it from the URL', async () => {
+    const { auth, fetch, history, location } = browser({ origin: 'https://mockmate.test/landing.html?code=one-time&next=%2Faccount', configuredBase: 'https://api.mockmate.test' })
+    fetch.mockImplementation(async url => {
+      if (String(url).endsWith('/auth/google/exchange')) return Response.json({ token: 'google-token', user: { id: 'account-a' } })
+      if (String(url).endsWith('/auth/me')) return Response.json({ user: { id: 'account-a' } })
+      throw new Error(`Unexpected ${url}`)
+    })
+    await expect(auth.consumeOAuthRedirectToken()).resolves.toMatchObject({ user: { id: 'account-a' } })
+    expect(auth.token()).toBe('google-token')
+    expect(location.search).toBe('?next=%2Faccount')
+    expect(history.replaceState).toHaveBeenCalledBefore(fetch)
+    expect(fetch.mock.calls[1][1].headers.Authorization).toBe('Bearer google-token')
+  })
+
+  it('keeps an existing browser session when Google candidate verification fails', async () => {
+    const { auth, fetch } = browser({ origin: 'https://mockmate.test/landing.html?code=one-time', configuredBase: 'https://api.mockmate.test' })
+    auth.setToken('current-token')
+    fetch.mockImplementation(async url => String(url).endsWith('/auth/google/exchange')
+      ? Response.json({ token: 'candidate-token', user: { id: 'account-b' } })
+      : Response.json({ error: 'invalid' }, { status: 401 }))
+    await expect(auth.consumeOAuthRedirectToken()).rejects.toMatchObject({ status: 401 })
+    expect(auth.token()).toBe('current-token')
+  })
+
+  it('does not publish a callback after a newer browser auth attempt wins', async () => {
+    const { auth, fetch } = browser({ origin: 'https://mockmate.test/landing.html?code=one-time', configuredBase: 'https://api.mockmate.test' })
+    auth.setToken('current-token')
+    const verification = Promise.withResolvers()
+    let current = true
+    fetch.mockImplementation(async url => {
+      if (String(url).endsWith('/auth/google/exchange')) return Response.json({ token: 'stale-token' })
+      if (String(url).endsWith('/auth/me')) return verification.promise
+      throw new Error(`Unexpected ${url}`)
+    })
+    const pending = auth.consumeOAuthRedirectToken({ canCommit: () => current })
+    await Promise.resolve()
+    await Promise.resolve()
+    current = false
+    verification.resolve(Response.json({ user: { id: 'account-a' } }))
+    await expect(pending).resolves.toBeNull()
+    expect(auth.token()).toBe('current-token')
+  })
+
+  it('refuses to exchange when the browser cannot scrub the callback URL', async () => {
+    const { auth, fetch, history } = browser({ origin: 'https://mockmate.test/landing.html?code=one-time', configuredBase: 'https://api.mockmate.test' })
+    history.replaceState = undefined
+    await expect(auth.consumeOAuthRedirectToken()).rejects.toThrow(/could not remove/)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+})
+
+describe('web callback consumers', () => {
+  it('uses the verified handoff on both existing account surfaces', () => {
+    for (const name of ['landing.html', 'dashboard.html']) {
+      const html = readFileSync(new URL('../public/' + name, import.meta.url), 'utf8')
+      expect(html).toContain('MMAuth.consumeOAuthRedirectToken')
+    }
   })
 })
 

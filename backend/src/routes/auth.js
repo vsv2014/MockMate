@@ -10,17 +10,17 @@ import { effectivePlan, limitFor } from '../plans.js'
 import { signToken, requireAuth } from '../middleware/auth.js'
 import { sendResetEmail, sendVerificationEmail } from '../mailer.js'
 import { claimReferral } from '../commercialService.js'
+import { cancelResponse, readBoundedJSON } from '../../../shared/transport/httpCore.js'
 
 const router = Router()
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const RESET_TTL_MS = 30 * 60 * 1000
 const VERIFY_TTL_MS = 24 * 60 * 60 * 1000
 const GOOGLE_STATE_TTL_MS = 10 * 60 * 1000
-const GOOGLE_EXCHANGE_TTL_MS = 60 * 1000
+// Stay strictly below the audit's 60-second single-use-code bound.
+const GOOGLE_EXCHANGE_TTL_MS = 55 * 1000
 // Longest time a session may live without a fresh password or Google sign-in. Refresh cannot extend past it.
 const ABSOLUTE_SESSION_SECONDS = Number(process.env.SESSION_ABSOLUTE_SECONDS) > 0 ? Number(process.env.SESSION_ABSOLUTE_SECONDS) : 30 * 24 * 3600
-// One-time Google sign-in codes. Process-local: valid for a single backend replica (see P2-4).
-const googleExchangeCodes = new Map()
 const PASSWORD_MAX_BYTES = 72
 const sha256 = s => crypto.createHash('sha256').update(String(s)).digest('hex')
 const requireEmailVerification = () => envFlag('REQUIRE_EMAIL_VERIFICATION')
@@ -250,6 +250,12 @@ router.post('/reset-password', recoveryLimiter, async (req, res) => {
   } catch { res.status(500).json({ error: 'Could not reset your password. Please try again.' }) }
 })
 
+async function readGoogleJSON(response) {
+  try { return await readBoundedJSON(response, 64 * 1024) }
+  catch { return null }
+  finally { await cancelResponse(response) }
+}
+
 function googleConfigReady() {
   return ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REDIRECT_URI', 'DESKTOP_REDIRECT'].every(key => String(process.env[key] || '').trim())
 }
@@ -267,6 +273,7 @@ function sameValue(a, b) {
 }
 
 router.get('/google', (req, res) => {
+  res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' })
   if (!googleConfigReady()) return res.status(503).json({ error: 'Google sign-in is not configured' })
   const state = crypto.randomBytes(24).toString('base64url')
   res.cookie('mm_google_oauth_state', state, { httpOnly: true, sameSite: 'lax', secure: req.secure || envFlag('MOCKMATE_HOSTED'), maxAge: GOOGLE_STATE_TTL_MS, path: '/auth/google/callback' })
@@ -275,6 +282,7 @@ router.get('/google', (req, res) => {
 })
 
 router.get('/google/callback', async (req, res) => {
+  res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' })
   try {
     if (!googleConfigReady()) return res.status(503).send('Google sign-in is not configured')
     const { code, state } = req.query
@@ -287,12 +295,16 @@ router.get('/google/callback', async (req, res) => {
       body: new URLSearchParams({ code, client_id: process.env.GOOGLE_CLIENT_ID, client_secret: process.env.GOOGLE_CLIENT_SECRET, redirect_uri: process.env.GOOGLE_REDIRECT_URI, grant_type: 'authorization_code' }),
       signal: AbortSignal.timeout(10_000),
     })
-    const tokenRes = await tokenResponse.json().catch(() => ({}))
-    if (!tokenResponse.ok || !tokenRes.id_token) return res.status(401).send('Google sign-in failed')
+    const tokenRes = await readGoogleJSON(tokenResponse)
+    if (!tokenResponse.ok || !tokenRes?.id_token) return res.status(401).send('Google sign-in failed')
 
     const infoRes = await fetch('https://oauth2.googleapis.com/tokeninfo?id_token=' + encodeURIComponent(tokenRes.id_token), { signal: AbortSignal.timeout(10_000) })
-    if (!infoRes.ok) return res.status(401).send('Google token verification failed')
-    const profile = await infoRes.json()
+    if (!infoRes.ok) {
+      await cancelResponse(infoRes)
+      return res.status(401).send('Google token verification failed')
+    }
+    const profile = await readGoogleJSON(infoRes)
+    if (!profile) return res.status(401).send('Google token verification failed')
     if (profile.aud !== process.env.GOOGLE_CLIENT_ID) return res.status(401).send('Google token audience mismatch')
     if (profile.email_verified !== 'true' && profile.email_verified !== true) return res.status(401).send('Google email is not verified')
     if (!profile.email || !profile.sub) return res.status(401).send('Google profile incomplete')
@@ -305,34 +317,38 @@ router.get('/google/callback', async (req, res) => {
     }
     if (!user) user = await store().createUser({ email: profile.email, googleId: profile.sub, name: profile.name || '', lastLogin: new Date().toISOString() })
     else user = await store().updateUser(user.id, { googleId: profile.sub, lastLogin: new Date().toISOString() })
-    // The session token never travels in a URL. The client trades this one-time code for it.
-    res.redirect(appendQueryParameter(process.env.DESKTOP_REDIRECT, 'code', issueGoogleExchangeCode(user.id)))
+    // The session token never travels in a URL. The client removes this one-time
+    // code from the address bar before exchanging it; never cache the redirect.
+    res.redirect(appendQueryParameter(process.env.DESKTOP_REDIRECT, 'code', await issueGoogleExchangeCode(user.id)))
   } catch (e) {
     console.error('[auth/google] callback failed:', e?.message || e)
     res.status(500).send('Google sign-in error')
   }
 })
 
-export function issueGoogleExchangeCode(userId) {
-  const now = Date.now()
-  for (const [key, entry] of googleExchangeCodes) if (entry.expiresAt <= now) googleExchangeCodes.delete(key)
+export async function issueGoogleExchangeCode(userId) {
   const code = crypto.randomBytes(32).toString('base64url')
-  googleExchangeCodes.set(code, { userId: String(userId), expiresAt: now + GOOGLE_EXCHANGE_TTL_MS })
+  const updated = await store().updateUser(userId, {
+    googleExchangeCodeHash: sha256(code), googleExchangeCodeExp: Date.now() + GOOGLE_EXCHANGE_TTL_MS,
+  })
+  if (!updated) throw new Error('Google sign-in account no longer exists')
   return code
 }
 
-// Single use: a code is removed on first presentation, even if it has expired.
-export function redeemGoogleExchangeCode(code) {
-  const entry = googleExchangeCodes.get(String(code || ''))
-  googleExchangeCodes.delete(String(code || ''))
-  if (!entry || entry.expiresAt <= Date.now()) return null
-  return entry.userId
+// Atomic in the store: the hash is cleared on first presentation, including an
+// expired presentation, and concurrent replicas cannot both redeem it.
+export async function redeemGoogleExchangeCode(code) {
+  const value = String(code || '')
+  if (!value || value.length > 256) return null
+  const user = await store().consumeGoogleExchangeCode(sha256(value))
+  return user?.id ? String(user.id) : null
 }
 
 router.post('/google/exchange', loginLimiter, async (req, res) => {
-  const userId = redeemGoogleExchangeCode(req.body?.code)
-  if (!userId) return res.status(400).json({ error: 'Sign-in code is invalid or has expired. Please sign in again.' })
+  res.set('Cache-Control', 'no-store')
   try {
+    const userId = await redeemGoogleExchangeCode(req.body?.code)
+    if (!userId) return res.status(400).json({ error: 'Sign-in code is invalid or has expired. Please sign in again.' })
     const user = await store().findUserById(userId)
     if (!user) return res.status(400).json({ error: 'Sign-in code is invalid or has expired. Please sign in again.' })
     res.json({ token: signToken(user.id, user.tokenVersion || 0), user: toSafeUser(user) })

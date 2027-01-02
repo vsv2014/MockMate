@@ -68,6 +68,15 @@ function save(store: LocalRecordingStore, overrides: Partial<Parameters<LocalRec
   })
 }
 
+async function fillArchive(store: LocalRecordingStore, setClock: (value: number) => void) {
+  const ids: string[] = []
+  for (let index = 0; index < LOCAL_RECORDING_LIMITS.maxRecordingsPerAccount; index += 1) {
+    setClock(1_800_000_000_000 + index * 1000)
+    ids.push((await save(store)).id)
+  }
+  return ids
+}
+
 describe('account-scoped local recordings', () => {
   it('copies a stopped clip to local app storage before any network action', async () => {
     const { fs, store } = setup()
@@ -124,6 +133,59 @@ describe('account-scoped local recordings', () => {
     expect(fs.files.has(`${directory}/${expiredId}.m4a`)).toBe(false)
     expect(fs.files.has(`${directory}/${expiredId}.json`)).toBe(false)
     expect(fs.files.has(`${directory}/r-orphan-00000001.m4a`)).toBe(false)
+  })
+
+  it('does not evict old clips when the new copy fails', async () => {
+    const { fs, store, setClock } = setup()
+    const ids = await fillArchive(store, setClock)
+    setClock(1_800_000_100_000)
+    fs.copy = async () => { throw new Error('injected copy failure') }
+    await expect(save(store)).rejects.toThrow('injected copy failure')
+    expect((await store.list(OWNER)).map(item => item.id)).toHaveLength(LOCAL_RECORDING_LIMITS.maxRecordingsPerAccount)
+    expect(fs.files.has(`${ROOT}/${OWNER}/${ids[0]}.m4a`)).toBe(true)
+  })
+
+  it('does not evict old clips when post-copy verification or ready metadata fails', async () => {
+    const { fs, store, setClock } = setup()
+    const ids = await fillArchive(store, setClock)
+    setClock(1_800_000_100_000)
+    const originalCopy = fs.copy.bind(fs)
+    const originalInfo = fs.info.bind(fs)
+    let copied = false
+    fs.copy = async (source, destination) => { await originalCopy(source, destination); copied = true }
+    fs.info = async path => {
+      if (copied && path.includes('00000021') && path.endsWith('.m4a')) throw new Error('injected info failure')
+      return originalInfo(path)
+    }
+    await expect(save(store)).rejects.toThrow('injected info failure')
+    expect(fs.files.has(`${ROOT}/${OWNER}/${ids[0]}.m4a`)).toBe(true)
+
+    // Use a fresh archive for a manifest failure so the previous injected info
+    // failure cannot mask the write under test.
+    const fresh = setup()
+    const freshIds = await fillArchive(fresh.store, fresh.setClock)
+    fresh.setClock(1_800_000_100_000)
+    const originalWrite = fresh.fs.writeText.bind(fresh.fs)
+    fresh.fs.writeText = async (path, text) => {
+      if (path.includes('00000021') && text.includes('"state":"ready"')) throw new Error('injected manifest failure')
+      return originalWrite(path, text)
+    }
+    await expect(save(fresh.store)).rejects.toThrow('injected manifest failure')
+    expect(fresh.fs.files.has(`${ROOT}/${OWNER}/${freshIds[0]}.m4a`)).toBe(true)
+  })
+
+  it('cleans up the new clip when oldest-clip eviction cannot be completed', async () => {
+    const { fs, store, setClock } = setup()
+    const ids = await fillArchive(store, setClock)
+    setClock(1_800_000_100_000)
+    const originalRemove = fs.remove.bind(fs)
+    fs.remove = async path => {
+      if (path === `${ROOT}/${OWNER}/${ids[0]}.m4a`) throw new Error('injected remove failure')
+      return originalRemove(path)
+    }
+    await expect(save(store)).rejects.toThrow('injected remove failure')
+    expect(fs.files.has(`${ROOT}/${OWNER}/${ids[0]}.m4a`)).toBe(true)
+    expect((await store.list(OWNER)).some(item => item.id === 'r-recording-00000021')).toBe(false)
   })
 
   it('keeps the archive bounded by clip count and bytes, evicting the oldest first', async () => {

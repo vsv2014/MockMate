@@ -492,7 +492,20 @@ describe('Hint cancellation', () => {
     vi.useFakeTimers()
     script = (_params, opts) => transport === 'blocking' ? hint : tokenStream(['A synthetic answer.'], opts)
     const lookup = Promise.withResolvers()
-    const fetchSearch = vi.fn(async () => ({ ok: true, json: () => lookup.promise }))
+    const fetchSearch = vi.fn(async () => {
+      let cancelled = false
+      const body = new ReadableStream({
+        start(controller) {
+          lookup.promise.then(value => {
+            if (cancelled) return
+            controller.enqueue(new TextEncoder().encode(JSON.stringify(value)))
+            controller.close()
+          }).catch(() => {})
+        },
+        cancel() { cancelled = true },
+      })
+      return new Response(body, { status: 200 })
+    })
     vi.stubGlobal('fetch', fetchSearch)
     const input = { question: companyQuestion, provider: 'groq' }
     const result = transport === 'blocking' ? generateHint(input) : streamHint(input)

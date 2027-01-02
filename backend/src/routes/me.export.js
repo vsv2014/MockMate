@@ -3,8 +3,9 @@
  *
  * `GET /me/export` returns a manifest plus the profile section; the bulk
  * sections are paginated so a single response can never grow to the size of a
- * whole account. Callers page with `before` (createdAt cursors) until
- * `nextBefore` is null.
+ * whole account. Callers page with `before` (`createdAt` + row ID cursors) until
+ * `nextBefore` is null. Companion and commercial sections use the same paging
+ * contract so equal timestamps and concurrent inserts cannot skip rows.
  *
  * Scope is the honest part: this covers only what the hosted store holds.
  * `localOnly` names the device-side stores that a complete export must merge
@@ -13,6 +14,9 @@
 import { Router } from 'express'
 import { store, storeMode, toSafeUser } from '../store.js'
 import { requireAuth } from '../middleware/auth.js'
+import {
+  CURSOR_SORT, CURSOR_SORT_BY_ID, cursorBeforeQuery, decodeCursor, encodeCursor,
+} from '../../../shared/pagination.js'
 
 const router = Router()
 
@@ -32,11 +36,23 @@ export const LOCAL_ONLY_SECTIONS = Object.freeze([
 const noStore = (_req, res, next) => { res.set('Cache-Control', 'no-store'); next() }
 
 const cursorBefore = req => {
-  const raw = req.query.before ? new Date(String(req.query.before)) : null
-  return raw && !Number.isNaN(raw.getTime()) ? raw : null
+  if (req.query.before === undefined) return null
+  return decodeCursor(req.query.before)
 }
 
-const pageLimit = (req, max) => Math.min(max, Math.max(1, Number(req.query.limit) || max))
+const pageLimit = (req, max) => {
+  const requested = Number(req.query.limit)
+  if (!Number.isFinite(requested)) return max
+  return Math.min(max, Math.max(1, Math.floor(requested)))
+}
+
+const invalidCursor = res => res.status(400).json({
+  error: 'The export cursor is invalid. Restart the export from the beginning.',
+  code: 'invalid_export_cursor',
+})
+
+const nextCursor = (rows, limit, idField = '_id') => rows.length === limit
+  ? encodeCursor(rows[rows.length - 1], idField) : null
 
 const hostedUnavailable = res => res.status(503).json({
   error: 'Hosted content is stored only when this deployment runs on MongoDB.', code: 'export_store_unavailable',
@@ -98,14 +114,15 @@ router.get('/export/sessions', noStore, requireAuth, async (req, res) => {
   if (storeMode() !== 'mongo') return hostedUnavailable(res)
   try {
     const { Session } = await hostedModels()
+    let before
+    try { before = cursorBefore(req) } catch { return invalidCursor(res) }
     const query = { user: req.userId }
-    const before = cursorBefore(req)
-    if (before) query.createdAt = { $lt: before }
-    const rows = await Session.find(query).sort({ createdAt: -1 }).limit(pageLimit(req, SESSION_PAGE)).lean()
+    if (before) Object.assign(query, cursorBeforeQuery(before))
+    const limit = pageLimit(req, SESSION_PAGE)
+    const rows = await Session.find(query).sort(CURSOR_SORT).limit(limit).lean()
     res.json({
       sessions: rows.map(publicSession),
-      nextBefore: rows.length === pageLimit(req, SESSION_PAGE)
-        ? new Date(rows[rows.length - 1].createdAt).toISOString() : null,
+      nextBefore: nextCursor(rows, limit),
     })
   } catch (error) {
     console.error('[me/export/sessions] failed:', error.message)
@@ -117,17 +134,18 @@ router.get('/export/documents', noStore, requireAuth, async (req, res) => {
   if (storeMode() !== 'mongo') return hostedUnavailable(res)
   try {
     const { Document } = await hostedModels()
+    let before
+    try { before = cursorBefore(req) } catch { return invalidCursor(res) }
     const query = { user: req.userId }
-    const before = cursorBefore(req)
-    if (before) query.createdAt = { $lt: before }
-    const rows = await Document.find(query).sort({ createdAt: -1 }).limit(pageLimit(req, DOCUMENT_PAGE)).lean()
+    if (before) Object.assign(query, cursorBeforeQuery(before))
+    const limit = pageLimit(req, DOCUMENT_PAGE)
+    const rows = await Document.find(query).sort(CURSOR_SORT).limit(limit).lean()
     res.json({
       documents: rows.map(row => ({
         id: String(row._id), name: row.name, type: row.type, chars: row.chars,
         text: row.text || '', createdAt: row.createdAt, updatedAt: row.updatedAt,
       })),
-      nextBefore: rows.length === pageLimit(req, DOCUMENT_PAGE)
-        ? new Date(rows[rows.length - 1].createdAt).toISOString() : null,
+      nextBefore: nextCursor(rows, limit),
     })
   } catch (error) {
     console.error('[me/export/documents] failed:', error.message)
@@ -139,14 +157,20 @@ router.get('/export/companion', noStore, requireAuth, async (req, res) => {
   if (storeMode() !== 'mongo') return hostedUnavailable(res)
   try {
     const { LiveCompanion } = await hostedModels()
+    let before
+    try { before = cursorBefore(req) } catch { return invalidCursor(res) }
+    const query = { owner: req.userId }
+    if (before) Object.assign(query, cursorBeforeQuery(before))
+    const limit = pageLimit(req, COMPANION_ROWS)
     // codeHash carries select:false, so it is never part of the result document.
-    const rows = await LiveCompanion.find({ owner: req.userId }).sort({ createdAt: -1 }).limit(COMPANION_ROWS).lean()
+    const rows = await LiveCompanion.find(query).sort(CURSOR_SORT).limit(limit).lean()
     res.json({
       companion: rows.map(row => ({
         id: String(row._id), status: row.status, pairedAt: row.pairedAt,
         snapshotRevision: row.snapshotRevision, snapshot: row.snapshot ?? null,
         expiresAt: row.expiresAt, createdAt: row.createdAt,
       })),
+      nextBefore: nextCursor(rows, limit),
     })
   } catch (error) {
     console.error('[me/export/companion] failed:', error.message)
@@ -156,12 +180,15 @@ router.get('/export/companion', noStore, requireAuth, async (req, res) => {
 
 router.get('/export/commercial', noStore, requireAuth, async (req, res) => {
   try {
-    const skip = Math.max(0, Number(req.query.skip) || 0)
+    let before
+    try { before = cursorBefore(req) } catch { return invalidCursor(res) }
     const limit = pageLimit(req, COMMERCIAL_PAGE)
-    const rows = await store().listCommercialRecords({ userId: String(req.userId), limit, skip })
+    const rows = await store().listCommercialRecords({
+      userId: String(req.userId), limit, ...(before ? { before } : {}),
+    })
     res.json({
       commercial: rows.map(row => ({ id: row.id, kind: row.kind, data: row.data, createdAt: row.createdAt })),
-      nextSkip: rows.length === limit ? skip + rows.length : null,
+      nextBefore: nextCursor(rows, limit, 'id'),
     })
   } catch (error) {
     console.error('[me/export/commercial] failed:', error.message)
