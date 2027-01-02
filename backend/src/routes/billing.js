@@ -341,7 +341,7 @@ export async function stripeWebhook(req, res) {
   try {
     event = s.webhooks.constructEvent(req.body, req.headers['stripe-signature'], process.env.STRIPE_WEBHOOK_SECRET)
   } catch (e) {
-    console.error('[billing] webhook signature:', e.message)
+    logEvent('warn', 'billing', 'webhook_signature_invalid', { message: String(e?.message || e).slice(0, 200) })
     return res.status(400).send('Webhook signature invalid')
   }
 

@@ -10,7 +10,7 @@ import { atsScore, tailorResume, referralMessage, resumeLatex } from './career.j
 import { archRuntimeSummary, recordArchMetric, reasoningPolicy as defaultReasoningPolicy } from '../../backend/src/arch.js'
 import { applyArchReasoningPolicy, isProviderFailureError, OPERATION_BY_PATH } from './routePolicy.js'
 import { errorPayload, setRetryAfterHeader } from './http.js'
-import { withRequestTrace, currentRequestTrace, emitRequestDiagnostic, attemptedManagedTextCompletion, attemptedManagedCompletion } from './traceContext.js'
+import { withRequestTrace, currentRequestTrace, emitRequestDiagnostic, logEvent, attemptedManagedTextCompletion, attemptedManagedCompletion } from './traceContext.js'
 
 export { applyArchReasoningPolicy, isProviderFailureError, OPERATION_BY_PATH } from './routePolicy.js'
 
@@ -70,6 +70,17 @@ export function registerApiRoutes(app, opts = {}) {
     try { await fn(req, path) }
     catch (e) { console.error(`[api] metering ${kind} failed for ${path}:`, e?.message || e) }
   }
+  // Log a failed operation once, at the severity of its outcome: 5xx are
+  // unrecovered server failures (stderr); 4xx are client/provider-reject
+  // conditions the caller already sees (structured warn on stdout). Without
+  // this, 4xx outcomes masquerade as errors here, and complete 5xx from the
+  // token/embed handlers vanish entirely (the report hook is a noop hosted).
+  const logApiFailure = (e, path) => {
+    const status = Number(e?.status || e?.statusCode) || 500
+    const message = String(e?.message || e).slice(0, 300)
+    if (status >= 500) console.error(`[api] ${path} → ${status}: ${message}`)
+    else logEvent('warn', 'api', 'request_failed', { path, status, message })
+  }
   const resolveReasoningPolicy = typeof opts.reasoningPolicy === 'function' ? opts.reasoningPolicy : defaultReasoningPolicy
 
   const bodyWithPolicy = (path, raw = {}) => applyArchReasoningPolicy(path, raw, resolveReasoningPolicy)
@@ -98,7 +109,7 @@ export function registerApiRoutes(app, opts = {}) {
   }
   app.get('/api/models', ...guardLight, async (req, res) => {
     try { const models = await listModels(); res.json({ models, ...getModelDiscoveryStatus(models) }) }
-    catch (e) { console.error('[api] GET /api/models:', e.message); res.json({ models: [], discoveredProviders: [] }) }
+    catch (e) { logEvent('warn', 'api', 'models_unavailable', { message: String(e?.message || e).slice(0, 300) }); res.json({ models: [], discoveredProviders: [] }) }
   })
   app.get('/api/arch', ...guardLight, (req, res) => {
     try {
@@ -137,13 +148,13 @@ export function registerApiRoutes(app, opts = {}) {
       res.json(grant)
     } catch (e) {
       await runMeter(onSttRelease, req, '/api/deepgram-token', 'stt-release')
-      report(e); setRetryAfterHeader(res, e); res.status(e.status || 500).json(errorPayload(e))
+      report(e); logApiFailure(e, '/api/deepgram-token'); setRetryAfterHeader(res, e); res.status(e.status || 500).json(errorPayload(e))
     }
   })
 
   app.post('/api/token', ...guardLight, async (req, res) => {
     try { res.json(await mintToken({ ...(req.body || {}), requesterId: req.userId || null })) }
-    catch (e) { report(e); setRetryAfterHeader(res, e); res.status(e.status || 500).json(errorPayload(e)) }
+    catch (e) { report(e); logApiFailure(e, '/api/token'); setRetryAfterHeader(res, e); res.status(e.status || 500).json(errorPayload(e)) }
   })
 
   // Embeddings consume a provider request too. Managed deployments use the full guard so document
@@ -169,7 +180,7 @@ export function registerApiRoutes(app, opts = {}) {
       } catch (e) {
         await release()
         if (signal.aborted) return
-        report(e); setRetryAfterHeader(res, e); res.status(e.status || 500).json(errorPayload(e))
+        report(e); logApiFailure(e, '/api/embed'); setRetryAfterHeader(res, e); res.status(e.status || 500).json(errorPayload(e))
         return
       }
       if (vectors.length) await runMeter(onLlm, req, '/api/embed', 'consume')
@@ -214,7 +225,7 @@ export function registerApiRoutes(app, opts = {}) {
         recordArchMetric('provider_failure_count', 1)
       }
       report(e)
-      console.error(`[api] POST ${path} → ${e.status || 500}: ${e.message}`)
+      logApiFailure(e, `POST ${path}`)
       setRetryAfterHeader(res, e); res.status(e.status || 500).json(errorPayload(e))
     }
   })

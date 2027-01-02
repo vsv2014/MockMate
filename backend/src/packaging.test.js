@@ -120,5 +120,8 @@ describe('backend container packaging', () => {
     expect(routingAt).toBeLessThan(server.search(/from '\.\/src\/routes\//))
     const dockerfile = fs.readFileSync(path.join(ROOT, 'backend/Dockerfile'), 'utf8')
     expect(dockerfile).toMatch(/NODE_OPTIONS=--no-warnings/)
+    expect(server).toMatch(/createErrorHandler\(\)/)
+    const railway = fs.readFileSync(path.join(ROOT, 'railway.toml'), 'utf8')
+    expect(railway).toMatch(/NODE_OPTIONS\s*=\s*"--no-warnings"/)
   })
 })

@@ -3,6 +3,7 @@ import multer from 'multer'
 import mammoth from 'mammoth'
 import { PDFParse } from 'pdf-parse'
 import { requireAuth } from '../middleware/auth.js'
+import { logEvent } from '../../../api/_lib/traceContext.js'
 import { createDocumentWithCap } from '../models/Document.js'
 
 const router = Router()
@@ -80,7 +81,7 @@ router.post('/', requireAuth, receiveUpload, async (req, res) => {
   try {
     text = (await extractText(req.file)).replace(/\u0000/g, '').trim()
   } catch (error) {
-    console.error('[documents/upload] extraction failed:', error.message)
+    logEvent('warn', 'documents', 'upload_extraction_failed', { message: String(error?.message || error).slice(0, 300) })
     return res.status(error.status || 422).json({ error: error.status ? error.message : 'This document could not be read. It may be encrypted or damaged.' })
   }
 

@@ -19,6 +19,7 @@ import { requireAuth } from './src/middleware/auth.js'
 import { checkCap, reserveSttLease, settleSttLease, recordLlm, releaseLlm, enforceManagedModelPolicy, describeManagedTextRouting } from './src/middleware/meter.js'
 import { registerApiRoutes } from '../api/_lib/apiRoutes.js'
 import { logEvent } from '../api/_lib/traceContext.js'
+import { createErrorHandler } from './src/middleware/errorHandler.js'
 import billingRoutes, { stripeWebhook } from './src/routes/billing.js'
 import commercialRoutes from './src/routes/commercial.js'
 import razorpayRoutes, { razorpayWebhook } from './src/routes/razorpay.js'
@@ -108,7 +109,15 @@ function corsOriginAllowed(origin) {
   return false
 }
 const managedSttGateway = makeManagedSttGateway({ originAllowed: corsOriginAllowed })
-app.use(cors({ origin(origin, cb) { corsOriginAllowed(origin) ? cb(null, true) : cb(new Error('CORS origin is not allowed')) }, credentials: true }))
+app.use(cors({
+  origin(origin, cb) {
+    if (corsOriginAllowed(origin)) return cb(null, true)
+    const error = new Error('CORS origin is not allowed')
+    error.status = 403
+    cb(error)
+  },
+  credentials: true,
+}))
 
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff')
@@ -125,7 +134,9 @@ app.use((req, res, next) => {
   req.requestId = /^[a-zA-Z0-9_-]{6,96}$/.test(supplied) ? supplied : `srv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
   res.setHeader('X-MockMate-Request-Id', req.requestId)
   const started = Date.now()
-  res.on('finish', () => console.log(JSON.stringify({ ts: new Date().toISOString(), component: 'http', event: 'request_completed', level: res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info', requestId: req.requestId, method: req.method, path: req.path, status: res.statusCode, durationMs: Date.now() - started, authenticated: !!req.userId })))
+  // /livez is probed by Railway + the Docker healthcheck every few seconds;
+  // logging each hit to the access log is pure volume with no signal.
+  res.on('finish', () => { if (req.path === '/livez') return; console.log(JSON.stringify({ ts: new Date().toISOString(), component: 'http', event: 'request_completed', level: res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info', requestId: req.requestId, method: req.method, path: req.path, status: res.statusCode, durationMs: Date.now() - started, authenticated: !!req.userId })) })
   next()
 })
 
@@ -326,10 +337,12 @@ initStore()
         })
       }
     } catch (error) {
-      console.error('[backend] partner pilot wiring failed (core API continues):', error?.message || error)
+      logEvent('warn', 'backend', 'partner_pilot_wiring_failed', { message: String(error?.message || error).slice(0, 300) })
     }
     const HOST = process.env.HOST || '127.0.0.1'
     if (storeMode() !== 'mongo' && HOST !== '127.0.0.1' && HOST !== 'localhost') throw new Error(`Refusing to bind ${HOST} without Mongo storage (usage caps would be disabled).`)
+    // Final JSON error handler — registered after every route (incl. partner routes above).
+    app.use(createErrorHandler())
     server = app.listen(PORT, HOST, () => {
       processReady = true
       console.log(`[backend] auth${storeMode() === 'mongo' ? (hostedByok ? '+BYOK accounts' : '+managed AI') : ''} API on http://${HOST}:${PORT} (store: ${storeMode()})`)

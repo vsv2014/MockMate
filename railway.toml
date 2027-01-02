@@ -42,6 +42,8 @@ restartPolicyMaxRetries = 10
 # Defense-in-depth: dotenv 18 prints an informational "◇ injected env" banner
 # to stderr unless quieted, which Railway's log collector reports as an error.
 DOTENV_QUIET = "true"
+# Paired with the warning listener in backend/server.js (see backend/Dockerfile).
+NODE_OPTIONS = "--no-warnings"
 HOST = "0.0.0.0"
 MOCKMATE_HOSTED = "1"
 TRUST_PROXY_HOPS = "1"

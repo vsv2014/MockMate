@@ -164,6 +164,8 @@ check(/process\.on\('unhandledRejection'/.test(serverJs), 'backend/server.js mus
 check(/process\.on\('uncaughtException'/.test(serverJs), 'backend/server.js must handle uncaughtException with a structured fatal log')
 check(/process\.on\('warning'/.test(serverJs), 'backend/server.js must reroute Node process warnings when --no-warnings is set')
 check(/NODE_OPTIONS=--no-warnings/.test(dockerfile), 'Dockerfile must set NODE_OPTIONS=--no-warnings (paired with the server.js warning listener)')
+check(/NODE_OPTIONS\s*=\s*"--no-warnings"/.test(railway), 'railway.toml must set NODE_OPTIONS=--no-warnings for the Nixpacks fallback path (paired with the server.js warning listener)')
+check(/createErrorHandler\(\)/.test(serverJs), 'backend/server.js must register the JSON error handler (createErrorHandler) after all routes')
 
 // No duplicate keys inside a table.
 const seen = new Map()

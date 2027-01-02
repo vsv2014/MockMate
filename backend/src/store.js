@@ -806,7 +806,15 @@ async function makeMongoBackend() {
   }
   const streamClaim = (registry, streamId) => registry?.claims?.find(row => row.streamId === streamId) || null
   const backend = {
-    async init() { mongoose.set('strictQuery', true); await mongoose.connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 8000 }); console.log('[store] mongo connected:', mongoose.connection.name) },
+    async init() {
+      mongoose.set('strictQuery', true)
+      // Without an 'error' listener, a driver connection error event throws
+      // (EventEmitter semantics) and kills the process. Log the genuine
+      // error and let mongoose reconnect instead.
+      mongoose.connection.on('error', error => console.error('[store] mongo connection error:', error.message))
+      await mongoose.connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 8000 })
+      console.log('[store] mongo connected:', mongoose.connection.name)
+    },
     isReady() { return mongoose.connection.readyState === 1 },
     async close() { if (mongoose.connection.readyState !== 0) await mongoose.disconnect() },
     async findUserByEmail(email) { return lean(await User.findOne({ email: (email || '').toLowerCase() })) },

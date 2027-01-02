@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import { store } from './store.js'
+import { logEvent } from '../../api/_lib/traceContext.js'
 import {
   commissionConfig, commissionFor, commissionRefundAdjustment, getCreditPack,
   hashGrowthSession, normalizeAttribution, normalizeCode, normalizeGrowthEvent,
@@ -81,7 +82,7 @@ export async function claimReferral(userIdOrInput, input = {}) {
   await recordGrowthEvent({
     userId: id, event: 'referral', internal: true, sessionId: `referral:${id}`,
     eventId: `referral:${id}`, attribution,
-  }).catch(error => console.error('[commercial] referral growth event failed:', error?.message || error))
+  }).catch(error => logEvent('warn', 'commercial', 'referral_growth_event_failed', { message: String(error?.message || error).slice(0, 300) }))
   return { claim: result.record, alreadyClaimed: false }
 }
 
