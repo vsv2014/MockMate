@@ -20,6 +20,19 @@ export function currentPeriod() {
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`
 }
 
+const FINANCIAL_COMMERCIAL_KINDS = new Set(['revenue', 'commission', 'refund', 'credit_purchase', 'subscription'])
+const commercialRecordInvolves = (record, id) => String(record.userId ?? '') === String(id)
+  || String(record.referrerUserId ?? '') === String(id)
+const COMMERCIAL_DATA_FILTERS = new Set(['paymentIntentId', 'checkoutSessionId', 'providerEventId', 'originalEventId'])
+function commercialFileMatches(item, filter = {}) {
+  return Object.entries(filter).every(([key, value]) => {
+    if (key === 'limit') return true
+    if (key === 'code') return item.data?.code === value
+    if (COMMERCIAL_DATA_FILTERS.has(key)) return item.data?.[key] === value
+    return String(item[key] ?? '') === String(value ?? '')
+  })
+}
+
 export function toSafeUser(u) {
   if (!u) return null
   return {
@@ -46,7 +59,7 @@ function sttStreamConflictError() {
 function makeFileBackend() {
   const dir = process.env.MOCKMATE_DATA_DIR || path.join(process.cwd(), '.data')
   const file = path.join(dir, 'auth-db.json')
-  let db = { users: [], usage: [], sttTickets: [], sttStreamSlots: [] }
+  let db = { users: [], usage: [], sttTickets: [], sttStreamSlots: [], commercial: [] }
   let mutationChain = Promise.resolve()
   let activeMutation = null
 
@@ -58,12 +71,13 @@ function makeFileBackend() {
       const backup = path.join(dir, `auth-db.corrupt.${Date.now()}.json`)
       try { fs.copyFileSync(file, backup) } catch {}
       console.error(`[store] load failed; preserved corrupt DB at ${backup}:`, error.message)
-      db = { users: [], usage: [], sttTickets: [], sttStreamSlots: [] }
+      db = { users: [], usage: [], sttTickets: [], sttStreamSlots: [], commercial: [] }
     }
     if (!db.users) db.users = []
     if (!db.usage) db.usage = []
     if (!db.sttTickets) db.sttTickets = []
     if (!db.sttStreamSlots) db.sttStreamSlots = []
+    if (!db.commercial) db.commercial = []
     // Usage rows predate durable leases. Add the additive array in memory; the
     // next durable mutation persists it without rewriting unrelated user data.
     for (const row of db.usage) if (!Array.isArray(row.leases)) row.leases = []
@@ -169,17 +183,128 @@ function makeFileBackend() {
     },
     async deleteUser(id) {
       const usersBefore = db.users; const usageBefore = db.usage; const ticketsBefore = db.sttTickets
-      const streamSlotsBefore = db.sttStreamSlots
+      const streamSlotsBefore = db.sttStreamSlots; const commercialBefore = db.commercial
       const nextUsers = db.users.filter(u => String(u.id) !== String(id))
       if (nextUsers.length === db.users.length) return false
       db.users = nextUsers
       db.usage = db.usage.filter(r => String(r.userId) !== String(id))
       db.sttTickets = db.sttTickets.filter(r => String(r.userId) !== String(id))
       db.sttStreamSlots = db.sttStreamSlots.filter(r => String(r.userId) !== String(id))
+      db.commercial = db.commercial.filter(item => FINANCIAL_COMMERCIAL_KINDS.has(item.kind) || !commercialRecordInvolves(item, id))
       try { await persist(); return true } catch (error) {
-        db.users = usersBefore; db.usage = usageBefore; db.sttTickets = ticketsBefore; db.sttStreamSlots = streamSlotsBefore
+        db.users = usersBefore; db.usage = usageBefore; db.sttTickets = ticketsBefore; db.sttStreamSlots = streamSlotsBefore; db.commercial = commercialBefore
         throw error
       }
+    },
+    async putCommercialRecord(record) {
+      if (!record?.id || !record?.kind || typeof record.data !== 'object') throw new Error('Invalid commercial record')
+      const existing = db.commercial.find(item => item.id === record.id)
+      if (existing) return { record: existing, created: false }
+      if (record.kind === 'referral_profile') {
+        const conflict = db.commercial.find(item => item.kind === 'referral_profile'
+          && item.data?.code === record.data?.code && String(item.userId) !== String(record.userId))
+        if (conflict) throw Object.assign(new Error('Referral code is already in use'), { code: 'REFERRAL_CODE_CONFLICT' })
+      }
+      const saved = { ...record, createdAt: record.createdAt || new Date().toISOString() }
+      db.commercial.push(saved)
+      await persist()
+      return { record: saved, created: true }
+    },
+    async updateCommercialRecord(id, patch = {}) {
+      const item = db.commercial.find(row => row.id === String(id))
+      if (!item) return null
+      const before = structuredClone(item)
+      const next = { ...item, ...patch, id: item.id, kind: item.kind }
+      Object.assign(item, next)
+      try { await persist(); return item } catch (error) { Object.assign(item, before); throw error }
+    },
+    async getCommercialRecord(id) { return db.commercial.find(item => item.id === String(id)) || null },
+    async findCommercialRecord(filter = {}) {
+      return db.commercial.find(item => commercialFileMatches(item, filter)) || null
+    },
+    async listCommercialRecords(filter = {}) {
+      const limit = Math.max(1, Math.min(1000, Number(filter.limit) || 100))
+      return db.commercial.filter(item => commercialFileMatches(item, filter))
+        .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))).slice(0, limit)
+    },
+    async countCommercialRecords(filter = {}) { return db.commercial.filter(item => commercialFileMatches(item, filter)).length },
+    async deleteCommercialRecordsForUser(id) {
+      // Growth and referral data are deleted with the account. Financial
+      // reconciliation rows are retained pseudonymised until the founder's
+      // retention/legal policy is approved; they never contain email/content.
+      const before = db.commercial
+      db.commercial = before.filter(item => FINANCIAL_COMMERCIAL_KINDS.has(item.kind) || !commercialRecordInvolves(item, id))
+      try { await persist(); return true } catch (error) { db.commercial = before; throw error }
+    },
+    async applyCreditPurchase(userId, purchase) {
+      const purchaseId = String(purchase?.purchaseId || '')
+      const llmCalls = Number(purchase?.llmCalls || 0)
+      const sttSeconds = Number(purchase?.sttSeconds || 0)
+      if (!purchaseId || purchaseId.length > 160 || !Number.isSafeInteger(llmCalls) || !Number.isSafeInteger(sttSeconds)
+        || llmCalls < 0 || sttSeconds < 0 || (!llmCalls && !sttSeconds)) throw new Error('Invalid credit purchase')
+      const existingRecord = db.commercial.find(item => item.kind === 'credit_purchase' && item.data?.purchaseId === purchaseId)
+      if (existingRecord) {
+        if (String(existingRecord.userId) !== String(userId)) throw new Error('Credit purchase belongs to another account')
+        return { applied: false, reason: 'already_recorded' }
+      }
+      const existingRow = db.usage.find(row => String(row.userId) === String(userId) && row.period === 'lifetime'
+        && (row.creditPurchaseIds || []).includes(purchaseId))
+      if (existingRow) return { applied: false, reason: 'already_applied' }
+      const crossAccountRow = db.usage.find(row => (row.creditPurchaseIds || []).includes(purchaseId))
+      if (crossAccountRow && String(crossAccountRow.userId) !== String(userId)) throw new Error('Credit purchase belongs to another account')
+      let row = db.usage.find(item => String(item.userId) === String(userId) && item.period === 'lifetime')
+      if (!row) {
+        row = { userId: String(userId), period: 'lifetime', llmCalls: 0, sttSeconds: 0,
+          creditLlmCalls: 0, creditSttSeconds: 0, creditLlmPurchased: 0, creditSttPurchased: 0, creditPurchaseIds: [] }
+        db.usage.push(row)
+      }
+      row.creditLlmCalls = Number(row.creditLlmCalls || 0)
+      row.creditSttSeconds = Number(row.creditSttSeconds || 0)
+      row.creditLlmPurchased = Number(row.creditLlmPurchased || 0)
+      row.creditSttPurchased = Number(row.creditSttPurchased || 0)
+      row.creditPurchaseIds = row.creditPurchaseIds || []
+      row.creditFrozen = Boolean(row.creditFrozen)
+      row.creditLlmPurchased += llmCalls
+      row.creditSttPurchased += sttSeconds
+      row.creditPurchaseIds.push(purchaseId)
+      await persist()
+      return { applied: true, usage: row }
+    },
+    async reserveCreditUsage(userId, kind, units = 1) {
+      const delta = Math.max(1, Math.floor(Number(units) || 0))
+      const prefix = kind === 'stt' || kind === 'creditStt' ? 'creditStt' : 'creditLlm'
+      const usedField = prefix === 'creditStt' ? 'creditSttSeconds' : 'creditLlmCalls'
+      const purchasedField = prefix === 'creditStt' ? 'creditSttPurchased' : 'creditLlmPurchased'
+      const row = db.usage.find(item => String(item.userId) === String(userId) && item.period === 'lifetime')
+      const used = Number(row?.[usedField] || 0); const purchased = Number(row?.[purchasedField] || 0)
+      if (!row || row.creditFrozen || used + delta > purchased) return false
+      row[usedField] = used + delta
+      await persist()
+      return true
+    },
+    async releaseCreditUsage(userId, kind, units = 1) {
+      const delta = Math.max(1, Math.floor(Number(units) || 0))
+      const prefix = kind === 'stt' || kind === 'creditStt' ? 'creditStt' : 'creditLlm'
+      const field = prefix === 'creditStt' ? 'creditSttSeconds' : 'creditLlmCalls'
+      const row = db.usage.find(item => String(item.userId) === String(userId) && item.period === 'lifetime')
+      if (!row) return false
+      row[field] = Math.max(0, Number(row[field] || 0) - delta)
+      await persist()
+      return true
+    },
+    async getCreditBalance(userId, kind) {
+      const row = db.usage.find(item => String(item.userId) === String(userId) && item.period === 'lifetime')
+      const prefix = kind === 'stt' || kind === 'creditStt' ? 'creditStt' : 'creditLlm'
+      const used = Number(row?.[prefix === 'creditStt' ? 'creditSttSeconds' : 'creditLlmCalls'] || 0)
+      const purchased = Number(row?.[prefix === 'creditStt' ? 'creditSttPurchased' : 'creditLlmPurchased'] || 0)
+      return Math.max(0, purchased - used)
+    },
+    async freezeCredits(userId) {
+      const row = db.usage.find(item => String(item.userId) === String(userId) && item.period === 'lifetime')
+      if (!row) return false
+      row.creditFrozen = true
+      await persist()
+      return true
     },
     async getUsage(userId, period) { return db.usage.find(r => String(r.userId) === String(userId) && r.period === period) || { userId: String(userId), period, llmCalls: 0, sttSeconds: 0 } },
     async addUsage(userId, period, { llmCalls = 0, sttSeconds = 0 }) {
@@ -240,6 +365,7 @@ function makeFileBackend() {
         }
         return existing
       }
+      if ((spec.kind === 'creditLlm' || spec.kind === 'creditStt') && row?.creditFrozen) return null
       const current = Number(row?.[spec.field] || 0)
       if (Number.isFinite(spec.limit) && current + spec.units > spec.limit) return null
       if (!row) {
@@ -492,6 +618,8 @@ function makeFileBackend() {
     'requestUsageLeaseSettlement', 'settleUsageLease',
     'acquireSttStream', 'heartbeatSttStream', 'releaseSttStream', 'reconcileSttStreams',
     'issueSttTicket', 'consumeSttTicket',
+    'putCommercialRecord', 'updateCommercialRecord', 'deleteCommercialRecordsForUser', 'applyCreditPurchase',
+    'reserveCreditUsage', 'releaseCreditUsage', 'freezeCredits',
   ]) {
     const operation = backend[method]
     backend[method] = (...args) => mutate(() => operation.apply(backend, args))
@@ -547,6 +675,9 @@ async function makeMongoBackend() {
   const usageSchema = new mongoose.Schema({
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true }, period: { type: String, required: true },
     llmCalls: { type: Number, default: 0 }, sttSeconds: { type: Number, default: 0 },
+    creditLlmCalls: { type: Number, default: 0 }, creditSttSeconds: { type: Number, default: 0 },
+    creditLlmPurchased: { type: Number, default: 0 }, creditSttPurchased: { type: Number, default: 0 },
+    creditPurchaseIds: { type: [String], default: [] }, creditFrozen: { type: Boolean, default: false },
     leases: { type: [usageLeaseSchema], default: [] },
   }, { timestamps: true })
   usageSchema.index({ userId: 1, period: 1 }, { unique: true })
@@ -557,6 +688,25 @@ async function makeMongoBackend() {
     unique: true,
     partialFilterExpression: { 'leases.leaseId': { $type: 'string' } },
     name: 'usage_lease_id_unique',
+  })
+  // Credit purchase IDs are idempotency keys across account deletion and
+  // webhook retries. A multikey unique index prevents cross-account reuse.
+  usageSchema.index({ creditPurchaseIds: 1 }, {
+    unique: true,
+    partialFilterExpression: { creditPurchaseIds: { $type: 'string' } },
+    name: 'usage_credit_purchase_id_unique',
+  })
+  const commercialRecordSchema = new mongoose.Schema({
+    id: { type: String, required: true, unique: true },
+    kind: { type: String, required: true, index: true },
+    userId: { type: String, default: null, index: true },
+    referrerUserId: { type: String, default: null, index: true },
+    data: { type: mongoose.Schema.Types.Mixed, default: {} },
+  }, { timestamps: true })
+  commercialRecordSchema.index({ kind: 1, 'data.code': 1 }, {
+    unique: true,
+    partialFilterExpression: { kind: 'referral_profile', 'data.code': { $type: 'string' } },
+    name: 'commercial_referral_code_unique',
   })
   const sttStreamClaimSchema = new mongoose.Schema({
     userId: { type: String, required: true },
@@ -578,10 +728,24 @@ async function makeMongoBackend() {
   sttTicketSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 })
   const User = mongoose.models.User || mongoose.model('User', userSchema)
   const Usage = mongoose.models.Usage || mongoose.model('Usage', usageSchema)
+  const CommercialRecord = mongoose.models.CommercialRecord || mongoose.model('CommercialRecord', commercialRecordSchema)
   const SttTicket = mongoose.models.SttTicket || mongoose.model('SttTicket', sttTicketSchema)
   const SttStreamRegistry = mongoose.models.SttStreamRegistry
     || mongoose.model('SttStreamRegistry', sttStreamRegistrySchema)
   const lean = u => (u ? { ...u.toObject(), id: String(u._id) } : null)
+  const commercialLean = record => record ? {
+    ...(typeof record.toObject === 'function' ? record.toObject() : record), id: String(record.id),
+  } : null
+  const commercialMatch = filter => {
+    const query = {}
+    for (const [key, value] of Object.entries(filter || {})) {
+      if (key === 'limit') continue
+      if (key === 'code') query['data.code'] = value
+      else if (['paymentIntentId', 'checkoutSessionId', 'providerEventId', 'originalEventId'].includes(key)) query[`data.${key}`] = value
+      else query[key] = value
+    }
+    return query
+  }
   const streamRegistryId = 'global'
   const streamRegistryCollection = SttStreamRegistry.collection
   // Mongo's clock is authoritative for distributed stream leases. Convert
@@ -682,6 +846,118 @@ async function makeMongoBackend() {
       ])
       return result.deletedCount === 1
     },
+    async putCommercialRecord(record) {
+      if (!record?.id || !record?.kind || typeof record.data !== 'object') throw new Error('Invalid commercial record')
+      const existing = await CommercialRecord.findOne({ id: record.id }).lean()
+      if (existing) return { record: commercialLean(existing), created: false }
+      try {
+        const saved = await CommercialRecord.create(record)
+        return { record: commercialLean(saved), created: true }
+      } catch (error) {
+        if (error?.code === 11000) {
+          const current = await CommercialRecord.findOne({ id: record.id }).lean()
+          if (current) return { record: commercialLean(current), created: false }
+          if (record.kind === 'referral_profile') throw Object.assign(new Error('Referral code is already in use'), { code: 'REFERRAL_CODE_CONFLICT' })
+        }
+        throw error
+      }
+    },
+    async updateCommercialRecord(id, patch = {}) {
+      const { id: ignoredId, kind: ignoredKind, ...safePatch } = patch
+      const updated = await CommercialRecord.findOneAndUpdate(
+        { id: String(id) }, { $set: { ...safePatch, id: String(id) } }, { returnDocument: 'after' },
+      )
+      return commercialLean(updated)
+    },
+    async getCommercialRecord(id) { return commercialLean(await CommercialRecord.findOne({ id: String(id) }).lean()) },
+    async findCommercialRecord(filter = {}) { return commercialLean(await CommercialRecord.findOne(commercialMatch(filter)).lean()) },
+    async listCommercialRecords(filter = {}) {
+      const limit = Math.max(1, Math.min(1000, Number(filter.limit) || 100))
+      const records = await CommercialRecord.find(commercialMatch(filter)).sort({ createdAt: -1 }).limit(limit).lean()
+      return records.map(commercialLean)
+    },
+    async countCommercialRecords(filter = {}) { return CommercialRecord.countDocuments(commercialMatch(filter)) },
+    async deleteCommercialRecordsForUser(id) {
+      await CommercialRecord.deleteMany({
+        kind: { $nin: [...FINANCIAL_COMMERCIAL_KINDS] },
+        $or: [{ userId: String(id) }, { referrerUserId: String(id) }],
+      })
+      return true
+    },
+    async applyCreditPurchase(userId, purchase) {
+      const purchaseId = String(purchase?.purchaseId || '')
+      const llmCalls = Number(purchase?.llmCalls || 0)
+      const sttSeconds = Number(purchase?.sttSeconds || 0)
+      if (!purchaseId || purchaseId.length > 160 || !Number.isSafeInteger(llmCalls) || !Number.isSafeInteger(sttSeconds)
+        || llmCalls < 0 || sttSeconds < 0 || (!llmCalls && !sttSeconds)) throw new Error('Invalid credit purchase')
+      const existingRecord = await CommercialRecord.findOne({ kind: 'credit_purchase', 'data.purchaseId': purchaseId }).lean()
+      if (existingRecord) {
+        if (String(existingRecord.userId) !== String(userId)) throw new Error('Credit purchase belongs to another account')
+        return { applied: false, reason: 'already_recorded' }
+      }
+      const existingRow = await Usage.findOne({ creditPurchaseIds: purchaseId }).lean()
+      if (existingRow) {
+        if (String(existingRow.userId) !== String(userId)) throw new Error('Credit purchase belongs to another account')
+        return { applied: false, reason: 'already_applied' }
+      }
+      try {
+        await Usage.updateOne({ userId, period: 'lifetime' }, { $setOnInsert: {
+          llmCalls: 0, sttSeconds: 0, leases: [], creditLlmCalls: 0, creditSttSeconds: 0,
+          creditLlmPurchased: 0, creditSttPurchased: 0, creditPurchaseIds: [], creditFrozen: false,
+        } }, { upsert: true })
+      } catch (error) { if (error?.code !== 11000) throw error }
+      try {
+        const updated = await Usage.findOneAndUpdate(
+          { userId, period: 'lifetime', creditPurchaseIds: { $ne: purchaseId } },
+          { $inc: { creditLlmPurchased: llmCalls, creditSttPurchased: sttSeconds }, $push: { creditPurchaseIds: purchaseId } },
+          { returnDocument: 'after' },
+        )
+        if (updated) return { applied: true, usage: lean(updated) }
+      } catch (error) {
+        if (error?.code !== 11000) throw error
+      }
+      const current = await Usage.findOne({ userId, period: 'lifetime', creditPurchaseIds: purchaseId }).lean()
+      if (current) return { applied: false, reason: 'already_applied' }
+      throw new Error('Credit purchase could not be applied exactly once')
+    },
+    async reserveCreditUsage(userId, kind, units = 1) {
+      const delta = Math.max(1, Math.floor(Number(units) || 0))
+      const stt = kind === 'stt' || kind === 'creditStt'
+      const usedField = stt ? 'creditSttSeconds' : 'creditLlmCalls'
+      const purchasedField = stt ? 'creditSttPurchased' : 'creditLlmPurchased'
+      const updated = await Usage.findOneAndUpdate({
+        userId, period: 'lifetime', creditFrozen: { $ne: true },
+        $expr: { $lte: [
+          { $add: [{ $ifNull: [`$${usedField}`, 0] }, delta] },
+          { $ifNull: [`$${purchasedField}`, 0] },
+        ] },
+      }, { $inc: { [usedField]: delta } }, { returnDocument: 'after' })
+      return Boolean(updated)
+    },
+    async releaseCreditUsage(userId, kind, units = 1) {
+      const delta = Math.max(1, Math.floor(Number(units) || 0))
+      const field = kind === 'stt' || kind === 'creditStt' ? 'creditSttSeconds' : 'creditLlmCalls'
+      const decremented = await Usage.updateOne(
+        { userId, period: 'lifetime', [field]: { $gte: delta } }, { $inc: { [field]: -delta } },
+      )
+      if (!decremented?.modifiedCount) {
+        await Usage.updateOne(
+          { userId, period: 'lifetime', [field]: { $gt: 0, $lt: delta } }, { $set: { [field]: 0 } },
+        )
+      }
+      return true
+    },
+    async getCreditBalance(userId, kind) {
+      const row = await Usage.findOne({ userId, period: 'lifetime' }).lean()
+      const stt = kind === 'stt' || kind === 'creditStt'
+      const used = Number(row?.[stt ? 'creditSttSeconds' : 'creditLlmCalls'] || 0)
+      const purchased = Number(row?.[stt ? 'creditSttPurchased' : 'creditLlmPurchased'] || 0)
+      return Math.max(0, purchased - used)
+    },
+    async freezeCredits(userId) {
+      const result = await Usage.updateOne({ userId, period: 'lifetime' }, { $set: { creditFrozen: true } })
+      return result.modifiedCount > 0 || result.matchedCount > 0
+    },
     async getUsage(userId, period) { return (await Usage.findOne({ userId, period })) || { userId: String(userId), period, llmCalls: 0, sttSeconds: 0 } },
     async addUsage(userId, period, { llmCalls = 0, sttSeconds = 0 }) { return await Usage.findOneAndUpdate({ userId, period }, { $inc: { llmCalls, sttSeconds } }, { returnDocument: 'after', upsert: true }) },
     async reserveLlmUsage(userId, period, limit, units = 1) {
@@ -747,6 +1023,7 @@ async function makeMongoBackend() {
       const filter = {
         userId: spec.userId, period: spec.period, 'leases.leaseId': { $ne: spec.leaseId },
       }
+      if (spec.kind === 'creditLlm' || spec.kind === 'creditStt') filter.creditFrozen = { $ne: true }
       if (Number.isFinite(spec.limit)) filter[spec.field] = { $lte: spec.limit - spec.units }
       const lease = makeUsageLease(spec)
       try {

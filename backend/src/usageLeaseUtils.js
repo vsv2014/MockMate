@@ -2,7 +2,10 @@
 // Timestamps are numeric milliseconds at the storage boundary so file and Mongo
 // backends expose the same contract without Date/number conversion drift.
 
-export const USAGE_LEASE_FIELDS = Object.freeze({ stt: 'sttSeconds', llm: 'llmCalls' })
+export const USAGE_LEASE_FIELDS = Object.freeze({
+  stt: 'sttSeconds', llm: 'llmCalls',
+  creditStt: 'creditSttSeconds', creditLlm: 'creditLlmCalls',
+})
 
 export function usageLeaseField(kind) {
   const field = USAGE_LEASE_FIELDS[kind]
