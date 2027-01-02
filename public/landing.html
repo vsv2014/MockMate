@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MockMate — Ace your next interview with grounded, evidence-based practice</title>
-  <meta name="description" content="Turn your resume, job description and selected documents into a role-specific interview kit. Practice realistic questions with follow-ups, get scored feedback on your actual answers, and review every session. Free demo — no account needed." />
+  <meta name="description" content="Explore role-specific interview kits, realistic questions, follow-ups and evidence-grounded feedback. Try the free guided walkthrough or install one of nine MIT-licensed Agent Skills — no account is needed for either." />
   <meta name="theme-color" content="#f4f0e9" />
   <link rel="canonical" href="https://mock-mate-theta-nine.vercel.app/landing.html" />
   <meta property="og:type" content="website" />
@@ -61,6 +61,12 @@
     .app-scores{display:grid;grid-template-columns:1fr 1fr;gap:10px}.app-score{background:var(--paper);border:1px solid var(--border);border-radius:10px;padding:12px}.app-score small{display:block;color:var(--muted);font-size:11px}.app-score b{font-size:18px;color:var(--accent2)}.app-score .bar{height:5px;background:var(--bg2);border-radius:99px;margin-top:8px;overflow:hidden}.app-score .bar i{display:block;height:100%;background:linear-gradient(90deg,var(--accent),var(--accent2));border-radius:99px}
     .app-follow{margin-top:14px;font-size:12.5px;color:var(--muted);border-top:1px solid var(--border);padding-top:12px}.app-follow b{color:var(--ink)}
     .app-cap{padding:10px 22px 16px;font-size:11px;color:var(--faint)}
+    .proof-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:16px;margin-top:36px}
+    .proof-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:28px}
+    .proof-card b{display:block;font-size:34px;letter-spacing:-.03em;color:var(--accent2);margin-bottom:6px}
+    .proof-card p{color:var(--muted);font-size:14px}
+    .proof-card a{color:var(--accent2);font-weight:700;text-decoration:none}
+    .proof-card a:hover{text-decoration:underline}
     .practice-band{display:flex;justify-content:center;gap:clamp(20px,6vw,72px);padding:24px;border-block:1px solid var(--border);background:var(--surface);font-size:clamp(22px,3vw,36px);font-weight:800;letter-spacing:-.035em}.practice-band span:nth-child(2){color:var(--accent)}
     .section{max-width:1160px;margin:auto;padding:96px 24px}.section-tag{display:inline-block;color:var(--accent2);font-size:12px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;margin-bottom:14px}.section h2{font-size:clamp(30px,4.3vw,50px);line-height:1.06;letter-spacing:-.04em;margin-bottom:18px}.section-p{color:var(--muted);font-size:17px;max-width:680px}
     .cards2,.cards3{display:grid;gap:16px;margin-top:36px}.cards2{grid-template-columns:repeat(2,1fr)}.cards3{grid-template-columns:repeat(3,1fr)}
@@ -81,7 +87,7 @@
     .source-callout{padding:24px 28px;border:1px solid var(--border2);border-left:4px solid var(--accent);border-radius:16px;margin-top:20px;background:var(--paper)}.source-callout p{color:var(--muted);margin:8px 0 12px}.source-callout a{color:var(--accent2)}.source-callout .section-tag{margin-bottom:6px}
     .nav-cta{white-space:nowrap}a:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
     @media(max-width:900px){.hero-grid,.explainer-grid{grid-template-columns:1fr}.hero-grid{text-align:center}.hero-copy{display:flex;flex-direction:column;align-items:center}.hero-sub{margin:auto}.hero-ctas,.hero-trust{justify-content:center}.stats{grid-template-columns:1fr 1fr}.cards3{grid-template-columns:1fr 1fr}.nav-links{display:none}}
-    @media(max-width:680px){.cards2,.cards3{grid-template-columns:1fr}.practice-band{gap:14px;font-size:20px}.mobile-cta{display:block}body{padding-bottom:72px}footer{flex-direction:column;gap:12px}.nav-right .nav-link-btn{display:none}nav{padding:12px 14px}.nav-right{gap:6px}.nav-cta{padding:9px;font-size:12px}.hero{padding-top:106px}.hero-grid{gap:24px}.app-body{padding:18px}.app-scores{grid-template-columns:1fr}.comparison th,.comparison td{padding:10px 6px;font-size:12px}}
+    @media(max-width:680px){.cards2,.cards3,.proof-grid{grid-template-columns:1fr}.practice-band{gap:14px;font-size:20px}.mobile-cta{display:block}body{padding-bottom:72px}footer{flex-direction:column;gap:12px}.nav-right .nav-link-btn{display:none}nav{padding:12px 14px}.nav-right{gap:6px}.nav-cta{padding:9px;font-size:12px}.hero{padding-top:106px}.hero-grid{gap:24px}.app-body{padding:18px}.app-scores{grid-template-columns:1fr}.comparison th,.comparison td{padding:10px 6px;font-size:12px}}
     @media(prefers-reduced-motion:reduce){*{animation:none!important;scroll-behavior:auto!important}.js .reveal{opacity:1;transform:none;transition:none}}
   </style>
 </head>
@@ -90,7 +96,7 @@
   <a class="skip" href="#main">Skip to main content</a>
   <nav>
     <a class="logo" href="#top"><img src="/icon.png" width="26" height="26" alt="" /><span>MockMate</span></a>
-    <div class="nav-links"><a href="#how">How it works</a><a href="#modes">Workspace</a><a href="/demo.html">Free demo</a><a href="/skills.html">Skills</a><a href="/pricing.html">Pricing</a><a href="#privacy">Privacy</a><a href="#faq">FAQ</a><a href="/docs/index.html">Docs</a></div>
+    <div class="nav-links"><a href="#how">How it works</a><a href="#modes">Workspace</a><a href="/demo.html">Guided demo</a><a href="/skills.html">Skills</a><a href="/pricing.html">Pricing</a><a href="#privacy">Privacy</a><a href="#faq">FAQ</a><a href="/docs/index.html">Docs</a></div>
     <div class="nav-right">
       <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Toggle dark mode">◐</button>
       <button class="nav-link-btn" id="nav-signin" type="button" style="display:none">Sign in</button>
@@ -106,11 +112,11 @@
           <span class="hero-badge"><span class="dot"></span>Latest: v1.8.0 (source) · Published installer: v1.7.0</span>
           <div class="hero-brand"><img src="/icon.png" width="38" height="38" alt="" /><span>MockMate</span></div>
           <h1>Ace your next interview with <span class="highlight">grounded, evidence-based</span> practice.</h1>
-          <p class="hero-sub">MockMate turns your resume, job description and selected documents into a role-specific interview kit — then rehearses you with realistic questions, follow-ups and scored feedback on your actual answers. Practice free in your browser, or download the desktop preview.</p>
-          <div class="hero-ctas"><a href="/demo.html" class="btn-primary">Try free practice →</a><a href="https://github.com/vsv2014/MockMate/releases/tag/v1.7.0" class="btn-secondary" id="hero-download" target="_blank" rel="noopener">↓ Windows preview</a><a href="#explainer" class="btn-secondary">▶ Watch demo</a></div>
+          <p class="hero-sub">The desktop and Agent Skills workflows can turn your resume, job description and selected documents into a role-specific interview kit — with realistic questions, follow-ups and evidence-grounded feedback. Explore the free guided demo in your browser, install a skill with your agent, or download the Windows preview.</p>
+          <div class="hero-ctas"><a href="/skills.html" class="btn-primary">Install a free skill →</a><a href="/demo.html" class="btn-secondary">Explore the guided demo</a><a href="https://github.com/vsv2014/MockMate/releases/tag/v1.7.0" class="btn-secondary" id="hero-download" target="_blank" rel="noopener">↓ Windows preview</a></div>
           <div class="download-note" id="download-note">v1.7.0 · unsigned Windows x64 preview · BYOK · manual updates</div>
           <div class="download-note">v1.8.0 is the latest source version and is not yet publicly released — no v1.8.0 installer has been published. The v1.7.0 Windows preview above is the latest downloadable release. <a href="/download.html">platform availability</a>.</div>
-          <div class="hero-trust"><span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6L9 17l-5-5"/></svg>No account needed for the demo</span><span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6L9 17l-5-5"/></svg>9 free Agent Skills</span><span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6L9 17l-5-5"/></svg>Local-first history</span><span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6L9 17l-5-5"/></svg>Use Live only when permitted</span></div>
+          <div class="hero-trust"><span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6L9 17l-5-5"/></svg>No account needed for the guided demo</span><span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6L9 17l-5-5"/></svg>9 free Agent Skills</span><span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6L9 17l-5-5"/></svg>Local-first history</span><span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6L9 17l-5-5"/></svg>Use Live only when permitted</span></div>
         </div>
         <div class="app-mock reveal" aria-label="Illustrative product workflow, not an actual app screenshot">
           <div class="app-top"><span class="window-dots" aria-hidden="true">● ● ●</span><span>MockMate / Interview Kit — Senior Product Manager</span></div>
@@ -130,9 +136,21 @@
       </div>
       <div class="stats reveal">
         <div class="stat"><b>9</b><span>Free Agent Skills (MIT)</span></div>
-        <div class="stat"><b>6</b><span>Workspace modes</span></div>
-        <div class="stat"><b>3-step</b><span>Goal → Practice → Debrief</span></div>
-        <div class="stat"><b>100%</b><span>Local history by default</span></div>
+        <div class="stat"><b>259</b><span>Deterministic benchmark scenarios</span></div>
+        <div class="stat"><b>16</b><span>MockMate workflows covered</span></div>
+        <div class="stat"><b>104</b><span>Held-out scenarios · never tuned against</span></div>
+      </div>
+    </section>
+
+    <section class="section" id="evidence" style="padding-top:0">
+      <span class="section-tag reveal">Evidence, not hype</span>
+      <h2 class="reveal">Inspect the proof. Skip the borrowed outcomes.</h2>
+      <p class="section-p reveal">The deterministic benchmark checks MockMate's own answer pipeline against explicit capabilities. It is not a live-model result or a head-to-head competitor claim. Physical device, real-provider, hosted-service and meeting share-preview acceptance remain separate gates.</p>
+      <div class="proof-grid">
+        <article class="proof-card reveal"><b>259</b><p>deterministic scenarios across 16 workflows, with no provider key required for the fixture tier. <a href="https://github.com/vsv2014/MockMate/blob/main/docs/COMPETITIVE_BENCHMARK.md">Read the benchmark and its limits →</a></p></article>
+        <article class="proof-card reveal"><b>104</b><p>held-out scenarios are kept separate from the 155 development fixtures and are never tuned against. <a href="https://github.com/vsv2014/MockMate/blob/main/evals/benchmark/heldOutScenarios.js">Inspect the held-out set →</a></p></article>
+        <article class="proof-card reveal"><b>Open</b><p>Physical Windows, real-provider, hosted and Zoom / Meet / Teams share-preview checks are still pending — not certified by source tests. <a href="https://github.com/vsv2014/MockMate/blob/main/docs/evidence/VALIDATION_STATUS.md">See validation status →</a></p></article>
+        <article class="proof-card reveal"><b>No invented proof</b><p>There are no verified subscribers, partner pilots, testimonials or collected-revenue figures yet. MockMate does not manufacture user counts, offers or testimonials. <a href="/pricing.html">Read the pricing status →</a></p></article>
       </div>
     </section>
 
@@ -141,11 +159,11 @@
     <section class="section" id="how">
       <span class="section-tag reveal">How it works</span>
       <h2 class="reveal">Three steps to interview-ready.</h2>
-      <p class="section-p reveal">Every session starts with a goal — your target role, company, resume and job description — so questions and feedback are calibrated to the actual interview, not generic prompts.</p>
+      <p class="section-p reveal">A kit can start with your target role, company, resume and job description, so questions and feedback can be calibrated to the actual opportunity instead of generic prompts.</p>
       <div class="cards3">
         <article class="card reveal"><span class="step-num">STEP 1 · GOAL</span><h3 style="margin-top:8px">Build your interview kit</h3><p>Add your resume, job description, selected documents, role and an optional interview playbook. MockMate keeps the context together for every round.</p></article>
         <article class="card reveal"><span class="step-num">STEP 2 · PRACTICE</span><h3 style="margin-top:8px">Rehearse with follow-ups</h3><p>Solo practice asks realistic questions and the follow-ups a real interviewer would ask. Live Companion transcribes and guides — only where assistance is explicitly permitted.</p></article>
-        <article class="card reveal"><span class="step-num">STEP 3 · DEBRIEF</span><h3 style="margin-top:8px">Review and re-drill</h3><p>Every session saves feedback on your actual answers — scores, missed rubric points and likely follow-ups. Revisit transcripts and re-drill your weak spots.</p></article>
+        <article class="card reveal"><span class="step-num">STEP 3 · DEBRIEF</span><h3 style="margin-top:8px">Review and re-drill</h3><p>Completed practice can save feedback on your actual answers — scores, missed rubric points and likely follow-ups. Revisit transcripts and re-drill your weak spots.</p></article>
       </div>
     </section>
 
@@ -159,7 +177,7 @@
         <article class="card reveal"><div class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v5h5"/><path d="M3.05 13A9 9 0 1 0 6 5.3L3 8"/><path d="M12 7v5l4 2"/></svg></div><span class="section-tag">03 / REVIEW</span><h3>Session History</h3><p>Revisit saved practice, feedback and transcripts. Desktop history is account-scoped and local by default.</p></article>
         <article class="card reveal"><div class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg></div><span class="section-tag">04 / LIVE</span><h3>Live Companion</h3><p>Transcription and AI guidance for sessions where assistance is explicitly permitted. Verify capture permissions and meeting rules.</p></article>
         <article class="card reveal"><div class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg></div><span class="section-tag">05 / CAREER</span><h3>Career tools</h3><p>Resume Studio, advisory matching, job exploration and referral drafts without inventing experience.</p></article>
-        <article class="card reveal"><div class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8M10 9H8"/></svg></div><span class="section-tag">06 / CONTEXT</span><h3>Selected sources</h3><p>Review and select documents for grounded responses. Connect GitHub, Google Drive or Calendar natively — or import Google Drive Docs/text via Composio through MockMate's server (read-only; you approve every file).</p></article>
+        <article class="card reveal"><div class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8M10 9H8"/></svg></div><span class="section-tag">06 / CONTEXT</span><h3>Selected sources</h3><p>Review and select documents for grounded responses. Connector availability depends on the configured workflow. Google Drive Docs/text import via Composio is source-only and still needs setup and a real-account trial; you approve every imported file.</p></article>
       </div>
     </section>
 
@@ -168,15 +186,15 @@
       <h2 class="reveal">Feedback on your actual answers — not generic tips.</h2>
       <p class="section-p reveal">Generic AI knows the question. MockMate also knows the experience, role, documents and playbook behind your answer — so feedback scores what you actually said against what the role needs.</p>
       <div class="cards2">
-        <article class="card reveal"><h3>Every answer, scored</h3><p>Structure, role relevance, STAR evidence and follow-up readiness — with the rubric points you missed and the follow-up a real interviewer would likely ask next.</p><p style="margin-top:12px"><a href="/demo.html">See a published worked scorecard →</a></p></article>
-        <article class="card reveal"><h3>Grounded in your story</h3><p>Answers draw on your resume, job description, selected documents and interview playbook — never invented experience.</p><div class="context"><span>✓ Resume</span><span>✓ Job description</span><span>✓ Selected docs</span><span>✓ Interview playbook</span><span>✓ Current conversation</span></div></article>
+        <article class="card reveal"><h3>Answers can be scored</h3><p>Where the configured workflow supports it, feedback can cover structure, role relevance, STAR evidence and follow-up readiness — with rubric points to revisit and a likely follow-up.</p><p style="margin-top:12px"><a href="/demo.html">See a published worked scorecard →</a></p></article>
+        <article class="card reveal"><h3>Grounded in your story</h3><p>The workflows are designed to draw on your resume, job description, selected documents and interview playbook rather than inventing experience.</p><div class="context"><span>✓ Resume</span><span>✓ Job description</span><span>✓ Selected docs</span><span>✓ Interview playbook</span><span>✓ Current conversation</span></div></article>
       </div>
     </section>
 
     <section class="section" id="explainer" style="padding-top:0">
       <span class="section-tag reveal">See MockMate in motion</span>
       <div class="explainer-grid">
-        <div class="reveal"><h2>Practice the first answer — and the follow-up.</h2><p class="section-p">An earlier illustrative walkthrough of the practice flow, not a demonstration of every current source feature. Playback uses your browser's native controls.</p><p class="media-links"><a href="/media/mockmate-video-transcript.txt" target="_blank" rel="noopener">Read transcript</a> · <a href="/media/mockmate-voiceover.mp3" target="_blank" rel="noopener">Audio only</a></p></div>
+        <div class="reveal"><h2>Practice the first answer — and the follow-up.</h2><p class="section-p">This is an earlier illustrative promotional walkthrough with AI-generated campaign visuals — not a live product capture or a demonstration of every current source feature. The sample question is illustrative. Playback uses your browser's native controls.</p><p class="media-links"><a href="/media/mockmate-video-transcript.txt" target="_blank" rel="noopener">Read transcript</a> · <a href="/media/mockmate-voiceover.mp3" target="_blank" rel="noopener">Audio only</a></p></div>
         <div class="video-frame reveal"><video controls playsinline preload="metadata" poster="/media/card-solo-practice.png"><source src="/media/mockmate-promotional-video.mp4" type="video/mp4" /><track kind="captions" srclang="en" label="English" src="/media/mockmate-video-captions.vtt" default />Your browser does not support HTML video.</video></div>
       </div>
     </section>
@@ -184,7 +202,7 @@
     <section class="section" style="padding-top:0">
       <span class="section-tag reveal">Coding + screen questions</span>
       <div class="cards2">
-        <div class="reveal"><h2>Stay in the interview flow.</h2><p class="section-p">During practice or explicitly permitted sessions, analyze a user-authorized coding prompt or technical screen. Check capture permissions and do not share confidential assessment content.</p></div>
+        <div class="reveal"><h2>Stay in the interview flow.</h2><p class="section-p">In source builds with the Live screen-analysis feature and a configured vision provider, analyze a user-authorized coding prompt or technical screen. This is not in the published v1.7.0 installer. Check capture permissions and do not share confidential assessment content.</p></div>
         <div class="code-sample reveal"><small>F7 · SCREEN QUESTION</small><h3 style="margin:8px 0 14px">Implement an LRU cache</h3><div class="code-row"><b>Approach</b><span>Hash map + doubly linked list</span></div><div class="code-row"><b>Complexity</b><span>O(1) get / put</span></div><div class="code-row"><b>Watch out</b><span>Update recency on reads and writes</span></div></div>
       </div>
     </section>
@@ -201,18 +219,17 @@
       <span class="section-tag reveal">Why MockMate</span>
       <h2 class="reveal">Built for interview context, not generic chat.</h2>
       <table class="comparison reveal">
-        <thead><tr><th></th><th>MockMate</th><th>Generic AI chat</th><th>Peer mock interviews</th></tr></thead>
+        <thead><tr><th>Need</th><th>MockMate</th><th>Ad-hoc AI chat</th><th>Peer practice</th></tr></thead>
         <tbody>
-          <tr><td>Grounded in your resume &amp; JD</td><td class="yes">✓</td><td class="mid">Manual</td><td class="mid">Partial</td></tr>
-          <tr><td>Role-specific questions</td><td class="yes">✓</td><td class="no">—</td><td class="mid">Varies</td></tr>
-          <tr><td>Follow-up awareness</td><td class="yes">✓</td><td class="mid">Limited</td><td class="yes">✓</td></tr>
-          <tr><td>Scored feedback on your answers</td><td class="yes">✓</td><td class="no">—</td><td class="mid">Peer-dependent</td></tr>
-          <tr><td>Session debrief &amp; history</td><td class="yes">✓</td><td class="no">—</td><td class="mid">Partial</td></tr>
-          <tr><td>On-demand (no scheduling)</td><td class="yes">✓</td><td class="yes">✓</td><td class="no">—</td></tr>
-          <tr><td>Free to start</td><td class="yes">✓</td><td class="mid">Varies</td><td class="mid">Capped</td></tr>
-          <tr><td>Local-first privacy</td><td class="yes">✓</td><td class="no">—</td><td class="no">—</td></tr>
+          <tr><td>Role context</td><td class="yes">Interview kits can keep context together</td><td class="mid">Depends on prompts</td><td class="mid">Depends on the session</td></tr>
+          <tr><td>Practice loop</td><td class="yes">Solo practice and structured skills</td><td class="mid">Depends on prompts</td><td class="mid">Format varies</td></tr>
+          <tr><td>Review</td><td class="yes">Saved sessions and evidence-grounded review where supported</td><td class="mid">Depends on the conversation</td><td class="mid">Varies</td></tr>
+          <tr><td>Credentials</td><td class="mid">BYOK option; hosted services are configuration-dependent</td><td class="mid">Provider-dependent</td><td class="mid">Varies</td></tr>
+          <tr><td>Free to start</td><td class="yes">Skills + guided demo</td><td class="mid">Varies</td><td class="mid">Varies</td></tr>
+          <tr><td>Local history</td><td class="yes">Desktop history is local by default</td><td class="mid">Service-dependent</td><td class="mid">Varies</td></tr>
         </tbody>
       </table>
+      <p style="margin-top:16px;color:var(--muted);font-size:14px">This is a workflow comparison, not a measured quality ranking or a claim that every alternative behaves identically.</p>
       <p style="margin-top:16px;color:var(--muted);font-size:14px">Compare in depth: <a href="/compare/mockmate-vs-generic-ai-chat.html" style="color:var(--accent2);font-weight:700">MockMate vs generic AI chat →</a> · <a href="/compare/ai-practice-vs-peer-practice.html" style="color:var(--accent2);font-weight:700">AI practice vs peer practice →</a></p>
     </section>
 
@@ -252,16 +269,16 @@
       <div class="source-callout reveal"><span class="section-tag">NEW IN SOURCE · NOT IN THE PUBLISHED INSTALLER</span><h3>Structured design rehearsal</h3><p>Clarify constraints, respond to a changed requirement and review independent, grounded scorecards. Merged into source after the December 3 preview; native and live-model acceptance remain open.</p><a href="https://github.com/vsv2014/MockMate/pull/185">Explore the source change →</a></div>
       <div class="source-callout reveal"><span class="section-tag">NEW IN SOURCE · NOT IN THE PUBLISHED INSTALLER</span><h3>Local session recording</h3><p>Windows-first local media capture with a visible in-app indicator and no media-upload path. In source builds, app-managed media, manifests, and retention preferences are encrypted at rest with per-account keys wrapped by OS secure storage. New captures offer 7-, 30- (default), and 90-day retention, or keep-until-deleted; migrated legacy recordings stay protected until users explicitly adopt a policy. New recordings save only the local user's assertion, not verified participant-consent proof. The indicator is shown in the local MockMate app; MockMate does not send a recording notification to participants or the meeting service. Other platform or OS indicators may vary. Tell everyone and get their agreement before recording. Physical Windows capture, packaged secure-storage, independent security/privacy and FFmpeg licensing checks still gate release.</p><a href="https://github.com/vsv2014/MockMate/blob/main/docs/LOCAL_SESSION_RECORDING.md">Review privacy scope and release gates →</a></div>
       <div class="source-callout reveal"><span class="section-tag">NEW · GOOGLE DRIVE VIA COMPOSIO · IN PR #210, NOT IN THE PUBLISHED INSTALLER</span><h3>Import a JD + project notes from Google Drive</h3><p>Connect a dedicated Google account through MockMate's account server (read-only Drive tools; the shared Composio key stays server-side, never in the app). Browse, pick individual documents, see a deterministic preview with zero LLM calls, explicitly approve, and re-import without duplicates. Saved documents ground Solo practice and load in Live with the connector network blocked.</p><p><strong style="color:#d97706">⚠ Highlight — not live-verified yet:</strong> implemented and offline-tested in PR #210; requires a one-time backend Composio setup (<code>npm run check:composio</code>) and a real dedicated-account trial before it can be called verified. Google Docs and plain-text files only — no PDFs or Sheets.</p><a href="https://github.com/vsv2014/MockMate/pull/210">See PR #210 and setup status →</a></div>
-      <div class="source-callout reveal" style="border-left-color:#d97706"><span class="section-tag" style="color:#d97706">⚠ Highlight · Not yet verified / needs setup</span><h3>What does <em>not</em> fully work yet</h3><ul style="margin:8px 0 12px 18px;color:var(--muted);font-size:14px"><li><strong>Published installer:</strong> still the v1.7.0 unsigned Windows x64 preview (BYOK keys required, manual updates, SmartScreen may warn). v1.7.1 native is a test candidate, not publicly released; no public macOS/Linux installer.</li><li><strong>Composio Drive import:</strong> in PR #210 only — not in the published installer, and pending a real Composio + Google account trial (offline-verified, not live-verified).</li><li><strong>Managed AI / speech-to-text:</strong> available only where the hosted MockMate backend is configured for your account (provider keys + plan quotas).</li><li><strong>Live capture &amp; screen behavior:</strong> varies by meeting platform and device; physical-device acceptance is still pending — verify on your own device before an important interview.</li></ul><a href="/download.html">Platform availability →</a></div>
+      <div class="source-callout reveal" style="border-left-color:#d97706"><span class="section-tag" style="color:#d97706">⚠ Highlight · Not yet verified / needs setup</span><h3>What does <em>not</em> fully work yet</h3><ul style="margin:8px 0 12px 18px;color:var(--muted);font-size:14px"><li><strong>Published installer:</strong> still the v1.7.0 unsigned Windows x64 preview (BYOK keys required, manual updates, SmartScreen may warn). no v1.8.0 native installer has been published; no public macOS/Linux installer.</li><li><strong>Composio Drive import:</strong> in PR #210 only — not in the published installer, and pending a real Composio + Google account trial (offline-verified, not live-verified).</li><li><strong>Managed AI / speech-to-text:</strong> available only where the hosted MockMate backend is configured for your account (provider keys + plan quotas).</li><li><strong>Live capture &amp; screen behavior:</strong> varies by meeting platform and device; physical-device acceptance is still pending — verify on your own device before an important interview.</li></ul><a href="/download.html">Platform availability →</a></div>
     </section>
 
     <section class="section" style="padding-top:0">
       <span class="section-tag reveal">Pricing</span>
-      <h2 class="reveal">Start free. Pay only for what you use.</h2>
+      <h2 class="reveal">Start free. Paid checkout is not open yet.</h2>
       <div class="cards3">
-        <article class="card reveal"><h3>Guided demo</h3><p>Walk through a design rehearsal and see a published worked scorecard. No account needed.</p><p style="margin-top:12px"><a href="/demo.html">Open the free demo →</a></p></article>
-        <article class="card reveal"><h3>Agent Skills</h3><p>Nine MIT-licensed skills that run on your own agent and model. Free, forever.</p><p style="margin-top:12px"><a href="/skills.html">Browse and install →</a></p></article>
-        <article class="card reveal"><h3>Desktop preview</h3><p>Windows x64 preview with BYOK keys or managed AI where configured. See the honest pricing status.</p><p style="margin-top:12px"><a href="/pricing.html">Read pricing status →</a></p></article>
+        <article class="card reveal"><h3>Guided demo</h3><p>Walk through a design rehearsal and see a published worked scorecard. No account needed; your input is not scored in the browser.</p><p style="margin-top:12px"><a href="/demo.html">Open the free guided demo →</a></p></article>
+        <article class="card reveal"><h3>Agent Skills</h3><p>Nine MIT-licensed skills that run on your own agent and model. Free and open source.</p><p style="margin-top:12px"><a href="/skills.html">Browse and install →</a></p></article>
+        <article class="card reveal"><h3>Desktop preview</h3><p>Unsigned Windows x64 BYOK preview with manual updates. Managed AI is configuration-dependent in source. See the honest pricing status.</p><p style="margin-top:12px"><a href="/pricing.html">Read pricing status →</a></p></article>
       </div>
     </section>
 
@@ -271,13 +288,13 @@
       <div class="faq reveal">
         <details><summary>How is MockMate different from ChatGPT?</summary><p>ChatGPT answers the question you type. MockMate grounds practice in your resume, job description and selected documents, calibrates questions to your target role, scores your actual answers against a rubric, and saves a session debrief you can re-drill. It is a practice loop, not a chat box.</p></details>
         <details><summary>Which roles and companies are covered?</summary><p>Interview Kits are role-specific — software engineering, product management and more. Browse <a href="/roles/">role guides</a> and build a kit for your target. Company-specific question banks are a roadmap item; today, calibration comes from your JD and playbook.</p></details>
-        <details><summary>Is MockMate really free?</summary><p>The guided demo and all nine Agent Skills are free with no account. The desktop preview is BYOK (your own provider keys) or managed AI where configured. Paid checkout is not an open offer on this deployment — see <a href="/pricing.html">pricing</a> for the honest status.</p></details>
+        <details><summary>Is MockMate really free?</summary><p>The guided demo and all nine Agent Skills are free with no account. The published desktop preview is BYOK-only (your own provider keys); managed AI depends on a separately configured source/hosted workflow. Paid checkout is not an open offer on this deployment — see <a href="/pricing.html">pricing</a> for the honest status.</p></details>
         <details><summary>How fast does an answer appear?</summary><p>Response time varies by provider, model, network, and request type. MockMate streams results as they arrive and uses fast-path routing where appropriate.</p></details>
         <details><summary>Can I use Live in any interview?</summary><p>No. Use Live only when the session permits it and capture is authorized. Platform behavior varies and no invisibility guarantee is provided.</p></details>
         <details><summary>Will other participants know when I record?</summary><p>MockMate does not send a recording notification to participants or the meeting service. The indicator appears in the local MockMate app; platform or OS indicators may vary. Tell everyone and get their agreement before recording. Local recording is a source-only feature and is not in the current public installer.</p></details>
         <details><summary>Is my data private?</summary><p>BYOK credentials stay on your device. Prompts, audio, screenshots, and other inputs may still be sent to the AI or transcription providers you configure. Managed services use the hosted MockMate backend where enabled.</p></details>
         <details><summary>Do I need an API key?</summary><p>Managed services may be available when configured for your account/environment. BYOK is also supported with compatible providers.</p></details>
-        <details><summary>Does MockMate work with Zoom, Meet, and Teams?</summary><p>Live uses system audio, so it can work alongside common meeting platforms. Verify audio capture and share-preview behavior on your actual device before an important interview.</p></details>
+        <details><summary>Does MockMate work with Zoom, Meet, and Teams?</summary><p>Live is designed to use system audio, but physical meeting compatibility and share-preview behavior have not been verified. Test audio capture and the actual Zoom, Meet, or Teams share preview on your device before an important interview; no universal compatibility is claimed.</p></details>
         <details><summary>Does Google Drive import via Composio work today?</summary><p>It is implemented in PR #210 and offline-verified end to end (connect → preview → approve → deduped import → Solo grounding → Live-offline load), but it is <strong>not in the published installer yet</strong> and still needs a one-time backend Composio configuration plus a real dedicated Google account trial. Google Docs and plain-text files only. See the highlighted status notes above and <a href="https://github.com/vsv2014/MockMate/pull/210">PR #210</a>.</p></details>
         <details><summary>Which platforms are publicly available?</summary><p>The current public installer is the v1.7.0 unsigned, isolated Windows x64 preview, published 2026-12-03. It requires your own supported provider keys and manual updates. Windows SmartScreen may warn or block installation. No current public macOS or Linux installer is offered. Newer source-only features are separate from this preview. <a href="https://github.com/vsv2014/MockMate/releases/download/v1.7.0/SHA256SUMS.txt">Verify the installer checksum</a>.</p></details>
       </div>
@@ -286,8 +303,8 @@
 
   <section class="cta">
     <h2 class="reveal">Build your<br><span class="highlight">next opportunity.</span></h2>
-    <p class="reveal">Start with the free demo, install a skill, or download the Windows preview.</p>
-    <div class="cta-actions reveal"><a href="/demo.html" class="btn-primary">Try free practice →</a><a href="https://github.com/vsv2014/MockMate/releases/tag/v1.7.0" class="btn-secondary" id="cta-download" target="_blank" rel="noopener">↓ Windows preview</a><a href="https://github.com/vsv2014/MockMate" class="btn-secondary" target="_blank" rel="noopener">Explore GitHub</a></div>
+    <p class="reveal">Start with the free guided demo, install a skill with your agent, or download the Windows preview.</p>
+    <div class="cta-actions reveal"><a href="/skills.html" class="btn-primary">Install a free skill →</a><a href="https://github.com/vsv2014/MockMate/releases/tag/v1.7.0" class="btn-secondary" id="cta-download" target="_blank" rel="noopener">↓ Windows preview</a><a href="https://github.com/vsv2014/MockMate" class="btn-secondary" target="_blank" rel="noopener">Explore GitHub</a></div>
   </section>
   <footer>
     <a class="logo" href="#top"><img src="/icon.png" width="26" height="26" alt="" />MockMate</a>

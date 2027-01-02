@@ -132,19 +132,19 @@ presentation** — the marketing surface, not the engine.
 | Pattern | MockMate status | Gap |
 |---|---|---|
 | Outcome headline | ✅ (after 2027-01-02 rebuild: "Ace your next interview…") | closed |
-| Quantified proof | ❌ none — no user count, rating, or outcome figure | **open — biggest gap** |
-| Dual CTA | ✅ Try free practice / Download | closed |
-| Free tier in hero | ✅ "No account needed for the demo" | closed |
+| Quantified proof | ⚠️ repo-backed benchmark counts; no user count, rating, or outcome figure | **user proof remains the biggest gap** |
+| Dual CTA | ✅ Install a free skill / guided demo / Download | closed; primary CTA leads to the real skill |
+| Free tier in hero | ✅ Guided demo and skills need no account | closed; the demo does not score browser input |
 | 3-step How it works | ✅ Goal → Practice → Debrief | closed |
-| Live product visual | ⚠️ CSS mockup, labeled illustrative | **open — real capture needed** |
-| Outcome testimonials | ❌ none | **open** |
-| Logo wall | ❌ none | **open** |
+| Live product visual | ⚠️ CSS mockup and promotional video, both labeled illustrative | **authentic product capture still needed** |
+| Outcome testimonials | ❌ none supplied or verified | **open — do not fabricate** |
+| Logo wall | ❌ none supplied or verified | **open — do not imply endorsements** |
 | Pricing on homepage | ⚠️ teaser section only; paid = hypothesis | partial (honest constraint) |
 | Money-back / cancel | ❌ none (no live payments) | blocked on live billing |
-| Platform compatibility | ⚠️ mentioned in FAQ only | **open** |
+| Platform compatibility | ⚠️ cautious FAQ only; physical share-preview checks pending | **do not publish a compatibility strip yet** |
 | Use-case / role pages | ✅ `/roles/`, `/guides/`, `/compare/` exist | closed (under-linked) |
-| Debrief / scored feedback | ✅ scorecard showcase | closed |
-| 60-second setup | ❌ not claimed | **open** |
+| Debrief / scored feedback | ✅ scorecard showcase and source workflows | closed, with configuration caveats |
+| 60-second setup | ❌ not claimed | use precise no-signup wording only |
 
 ---
 
@@ -152,45 +152,66 @@ presentation** — the marketing surface, not the engine.
 
 ### P0 — close the proof gap (highest leverage)
 1. **Collect and publish real testimonials.** Even 3–5 named users with role +
-   outcome ("landed X at Y") would close the single biggest gap. Until then,
-   keep the honest "no verified subscribers" stance — do **not** invent numbers.
-2. **Replace the CSS mockup with a real app capture** (screen recording of the
-   actual desktop/web app). CoPilot Interview's "This is the actual app — not a
-   mockup" is the standard. The current mockup is honestly labeled, but a real
-   capture converts better.
-3. **Add a platform-compatibility strip** (Zoom · Teams · Meet · HackerRank ·
-   CoderPad · CodeSignal · HireVue) — MockMate's Live Companion already targets
-   these; the page just doesn't say so above the fold.
+   outcome ("landed X at Y") would close the single biggest gap. No verified
+   testimonials were supplied for this change, so this remains blocked; do
+   **not** invent numbers or people.
+2. **Replace the CSS mockup with an authentic app capture** (screen recording of
+   the actual desktop/web app). CoPilot Interview's "This is the actual app — not
+   a mockup" is the standard. The repository's promotional cards and video are
+   AI-generated campaign material, not acceptable substitutes; the page now
+   labels them accordingly. An authentic capture remains required.
+3. **Do not add a platform-compatibility strip yet.** Physical Zoom / Meet /
+   Teams share-preview checks are explicitly pending in `docs/evidence/VALIDATION_STATUS.md`.
+   The landing page links to that status instead of claiming HackerRank, CoderPad,
+   CodeSignal, HireVue, or universal meeting compatibility.
 
 ### P1 — conversion mechanics
-4. **"60-second setup" claim** — MockMate's demo needs no account; make the
-   zero-friction path explicit ("No signup. No configuration. Practice in
-   under a minute.").
+4. **Use precise no-signup wording.** The guided demo needs no account, but it
+   does not score browser input and no "practice in under a minute" claim is
+   verified. The primary CTA now links to the installable free skills; the demo
+   is labeled as a guided example.
 5. **Price anchor** — once live billing exists, anchor against human coaching
    ($100–300/hr) the way CoPilot Interview does. Until then, keep the honest
    "paid = hypothesis" framing.
 6. **Free real-feature trial** — Sidekick's unlimited 2-minute live sessions
-   convert better than a demo. MockMate's guided demo is the equivalent; make
-   the "try the real thing" framing explicit.
+   convert better than a demo. MockMate's installable skills are the closest
+   honest equivalent; the guided demo is supporting material, not a scored trial.
 
 ### P2 — expansion
 7. **Question-bank scale** — Sidekick's "16,000+ questions from 1,200+
    companies" is a powerful headline. MockMate's role-specific kits + skills
-   are the honest equivalent; quantify what's real (roles covered, skills,
-   scenarios) and publish the number.
+   are the honest equivalent; quantify only what's real (roles covered, skills,
+   benchmark scenarios) and publish the number with its scope.
 8. **Enterprise wedge (Yoodli lesson)** — the institutional pilot panel already
    exists in the product (`InstitutionalPilotPanel.jsx`). A B2B page with
-   quantified pilot outcomes is the long-term expansion path.
+   quantified pilot outcomes is the long-term expansion path, but no pilot
+   outcomes are currently verified.
 9. **Money-back / cancel-anytime** — add when live billing ships; it's a
    top-3 trust element in this category.
 
 ### P3 — polish
 10. **Use-case SEO pages** — Final Round's per-format pages (HireVue, coding,
     system design…) are a traffic engine. MockMate has `/roles/` and
-    `/guides/`; expand toward per-format pages (HireVue prep, system-design
-    rehearsal, salary negotiation).
+    `/guides/`; expand toward per-format pages only after verifying the claimed
+    workflow and platform support.
 11. **Interviewer Mode** — CoPilot Interview's hiring-side mode is a unique
     wedge MockMate doesn't have; worth evaluating as a differentiator.
+
+### Implementation status — 2027-01-02
+
+- Added an evidence section linking the 259-scenario / 16-workflow deterministic
+  benchmark, the 104 held-out fixtures, and the validation-status document.
+- Removed unverified CI totals, a "100%" history claim, and the unsupported
+  platform-compatibility strip.
+- Corrected the hero and final CTA so they lead to the real free skills rather
+  than implying that the browser walkthrough scores the visitor's input.
+- Removed stale public v1.7.1 candidate claims and marked the old QA guide as
+  historical; current source remains 1.8.0 with published installer v1.7.0.
+- Disclosed that the promotional video and card artwork are illustrative
+  AI-generated campaign material, not product captures or testimonials.
+- Left authentic product footage, testimonials, live pricing, compatibility,
+  and enterprise outcomes blocked on real assets, users, configuration, or
+  physical validation rather than manufacturing them.
 
 ---
 
