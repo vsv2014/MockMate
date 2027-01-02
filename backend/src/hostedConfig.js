@@ -1,4 +1,5 @@
 import { isEnabledEnvValue } from '../../shared/envFlags.js'
+import { configuredPrices } from './checkoutPlans.js'
 
 const LLM_KEYS = ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GROQ_API_KEY', 'CEREBRAS_API_KEY', 'OPENROUTER_API_KEY', 'LLM_API_KEY']
 const MANAGED_KEYS = [...LLM_KEYS, 'DEEPGRAM_API_KEY', 'VISION_API_KEY', 'TAVILY_API_KEY', 'SERPER_API_KEY']
@@ -66,11 +67,13 @@ export function validateHostedConfig() {
   // Optional integrations may remain fully absent in a free/private beta. Once any
   // member of a group is configured, require a coherent set so readiness never says
   // healthy for a half-wired billing/OAuth flow.
-  requireIfGroupConfigured(
-    ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_PRICE_ID', 'BILLING_SUCCESS_URL', 'BILLING_CANCEL_URL'],
-    errors,
-    'Stripe billing',
-  )
+  const stripeFields = ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'BILLING_SUCCESS_URL', 'BILLING_CANCEL_URL']
+  const stripePriceConfigured = Object.keys(process.env).some(name =>
+    /^STRIPE_PRICE_ID(?:_|$)/.test(name) && String(process.env[name] || '').trim())
+  if (stripePriceConfigured || stripeFields.some(name => String(process.env[name] || '').trim())) {
+    for (const name of stripeFields) if (!String(process.env[name] || '').trim()) errors.push(`${name} is required when Stripe billing is configured.`)
+    if (!configuredPrices('stripe', process.env).length) errors.push('A uniquely configured Stripe subscription price is required when Stripe billing is configured.')
+  }
   requireIfGroupConfigured(
     ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REDIRECT_URI', 'DESKTOP_REDIRECT'],
     errors,

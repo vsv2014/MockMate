@@ -6,7 +6,7 @@ import { useTemporaryFileStore } from '../test-utils/fileStoreFixture.js'
 const pack = { id: 'practice', priceId: 'price_test', llmCalls: 10, sttSeconds: 600, amountMinor: 499, currency: 'usd' }
 const stripe = {
   paymentIntents: { retrieve: async () => ({ latest_charge: { balance_transaction: { fee: 49 } } }) },
-  subscriptions: { retrieve: async () => ({ id: 'sub_1', status: 'active', metadata: {} }) },
+  subscriptions: { retrieve: async () => ({ id: 'sub_1', status: 'active', metadata: {}, items: { data: [{ price: { id: 'price_legacy' } }] } }) },
 }
 
 describe('verified Stripe commercial events', () => {
@@ -16,6 +16,7 @@ describe('verified Stripe commercial events', () => {
     previous = { ...process.env }
     fixture = await useTemporaryFileStore('mockmate-billing-commercial-')
     process.env.STRIPE_CREDIT_PACKS = JSON.stringify([pack])
+    process.env.STRIPE_PRICE_ID = 'price_legacy'
   })
   afterEach(async () => {
     await fixture.cleanup()
@@ -78,6 +79,18 @@ describe('verified Stripe commercial events', () => {
     }, pendingStripe)
     expect(await store().listCommercialRecords({ kind: 'refund', userId: user.id })).toHaveLength(0)
     expect((await store().getUsage(user.id, 'lifetime')).creditFrozen).not.toBe(true)
+  })
+
+  it('does not grant pro for an unknown active subscription price or metadata claim', async () => {
+    const created = await store().createUser({ email: 'stripe-unknown@example.invalid' })
+    const user = await store().updateUser(created.id, { stripeCustomerId: 'cus_unknown' })
+    const unknown = { ...stripe, subscriptions: { retrieve: async () => ({
+      id: 'sub_unknown', status: 'active', metadata: { mockmatePlan: 'pro' }, items: { data: [{ price: 'unknown_price' }] },
+    }) } }
+    await handleStripeEvent({ type: 'invoice.payment_succeeded', data: { object: {
+      id: 'in_unknown', subscription: 'sub_unknown', customer: 'cus_unknown', amount_paid: 1200, currency: 'usd',
+    } } }, unknown)
+    expect((await store().findUserById(user.id)).plan).toBe('free')
   })
 
   it('reconciles a verified subscription invoice into plan and actual revenue', async () => {

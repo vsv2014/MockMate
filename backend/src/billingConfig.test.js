@@ -27,6 +27,15 @@ describe('billing flow readiness', () => {
     expect(razorpaySubscriptionCheckoutReady(ready)).toBe(true)
   })
 
+  it('recognizes per-plan checkout only when the webhook is configured', () => {
+    const stripe = { STRIPE_SECRET_KEY: 'sk_test', STRIPE_PRICE_ID_STUDENT_INR_MONTH: 'price_student' }
+    const razorpay = { RAZORPAY_KEY_ID: 'rzp_test', RAZORPAY_KEY_SECRET: 'secret', RAZORPAY_PLAN_ID_BYOK_INR_MONTH: 'plan_byok' }
+    expect(stripeSubscriptionCheckoutReady(stripe)).toBe(false)
+    expect(razorpaySubscriptionCheckoutReady(razorpay)).toBe(false)
+    expect(stripeSubscriptionCheckoutReady({ ...stripe, STRIPE_WEBHOOK_SECRET: 'whsec_test' })).toBe(true)
+    expect(razorpaySubscriptionCheckoutReady({ ...razorpay, RAZORPAY_WEBHOOK_SECRET: 'whsec_test' })).toBe(true)
+  })
+
   it('treats malformed pack configuration as unavailable rather than throwing from /auth/me', () => {
     expect(billingCapabilities({ STRIPE_SECRET_KEY: 'sk_test', STRIPE_WEBHOOK_SECRET: 'whsec_test', STRIPE_CREDIT_PACKS: '{bad' }).stripeCreditCheckout).toBe(false)
   })

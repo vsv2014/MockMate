@@ -1,17 +1,60 @@
-# Commercial offer & pricing hypotheses
+# Commercial offer & pricing
 
-Status: **hypotheses — unvalidated**. As of 2027-01-01, this document does
-not approve or activate a MockMate price, and no revenue, pricing test, or
-payment evidence exists in this repository. Every number below is a test
-design, not a forecast. Reuse existing metering (backend/src/plans.js,
-middleware/meter.js) — do not build parallel billing.
+Status: **proposed launch prices — unvalidated**. This document does not approve
+or activate a MockMate price. No revenue, pricing test or payment evidence exists
+in this repository. Reuse the existing metering (`backend/src/plans.js`,
+`middleware/meter.js`) and the shared catalog — do not build parallel billing.
+
+## Proposed launch pricing (2027-01-02)
+
+India-first, monthly, in INR. These are proposals awaiting commercial
+validation; the entitlement matrix is in [ENTITLEMENTS.md](ENTITLEMENTS.md) and
+the machine-readable source is
+[`shared/commercial/catalog.js`](../shared/commercial/catalog.js).
+
+| Plan | Price | Managed AI units/mo | Managed voice/mo | What it is for |
+| --- | --- | --- | --- | --- |
+| Free | ₹0 | 40 | 30 min | Local BYOK practice, kits, history, referrals, small managed trial |
+| BYOK | ₹200 | 0 (own keys) | none | Paid platform access; the customer pays the provider directly |
+| Student | ₹1,000 | 700 | 300 min | Managed AI + voice for active interview preparation |
+| Pro | ₹2,000 | 2,000 | 900 min | Higher allowances plus advanced professional workflows |
+
+Rules these numbers must obey (enforced by tests in
+`shared/commercial/catalog.test.js`, not by convention):
+
+- Bounded allowances only. No tier is unlimited, and no tier may claim to be.
+- Every paid plan is monotonic in price and never regresses in allowance.
+- Reference provider cost stays ≤ 35% of gross revenue per plan, with positive
+  contribution margin at **full** allowance consumption (`npm run economics`).
+- The nine public MIT skills and the guided demo stay free and ungated.
+- BYOK keeps zero managed units, so it can never spend managed provider money.
+
+Scaffolding that exists but is deliberately inert: annual pricing (2 free
+months, no price ID configured → annual checkout fails closed), regional USD/EUR
+amounts marked `planned` (explicit amounts, never runtime FX), promotional
+arithmetic (`priceAfterDiscount`; codes themselves stay server-validated),
+institutional seats (quote-only, minimum 10, never auto-charged) and a 7-day
+no-card trial config that is not yet activated.
+
+**Blocker:** activating any of this needs a merchant account decision
+(Razorpay vs Stripe for India), provider price IDs in environment configuration,
+reviewed terms/privacy/refund text, and explicit owner approval to accept
+payments. Code alone sells nothing.
 
 ## Existing infrastructure (verified code, unverified live payments)
 
-- Plans: `free` (LLM 40 calls, STT 1,800 s, input 80k chars), `pro`/`max`
-  (LLM 100k, STT 18M s, input 320k chars) — PLAN_LIMITS in plans.js.
+- Plans: `free`, `byok`, `student`, `pro` — allowances live in the shared
+  catalog and `PLAN_LIMITS` (`backend/src/plans.js`) is derived from it, so
+  metering, UI and docs cannot drift. Legacy `max` resolves to `pro`.
 - Atomic reserve/release metering, fail-closed 503 on cap, STT 300 s lease,
   rehearsal reserves max attempts then refunds unused (store.js/meter.js).
+- Checkout is server-resolved: the client names plan/currency/interval, the
+  server owns the amount (`priceFor`) and the provider price ID
+  (`backend/src/checkoutPlans.js`). An unconfigured price returns 503 rather than
+  charging a different plan's price; an unknown client-supplied amount is
+  ignored, not validated.
+- Webhooks grant the plan that the paid price ID maps to (reverse lookup),
+  instead of a hardcoded `pro`.
 - Stripe webhook endpoint exists (`/billing/webhook`); no live payment
   evidence in repo → classify billing as implemented-unverified.
 

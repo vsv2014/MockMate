@@ -2,6 +2,7 @@ import { Router } from 'express'
 import { store } from '../store.js'
 import { requireAuth } from '../middleware/auth.js'
 import { effectivePlan } from '../plans.js'
+import { resolveCheckout, planForProviderPriceId } from '../checkoutPlans.js'
 import { getCreditPack, parseCreditPacks } from '../commercial.js'
 import { checkoutSuccessUrl, stripeSubscriptionCheckoutReady } from '../billingConfig.js'
 import {
@@ -34,13 +35,34 @@ async function subscriptionsForCustomer(s, customerId) {
   return page.data || []
 }
 
+/**
+ * Map a Stripe subscription's price back to a catalog plan. The price ID is the
+ * only trusted link between money and entitlement, so an unknown price yields
+ * null instead of guessing a tier.
+ */
+function planForSubscription(sub, env = process.env) {
+  const items = sub?.items?.data || []
+  for (const item of items) {
+    const priceId = stripeId(item?.price) || stripeId(item?.plan)
+    const match = planForProviderPriceId('stripe', priceId, env)
+    if (match) return match.planId
+  }
+  const single = stripeId(sub?.plan)
+  const match = single ? planForProviderPriceId('stripe', single, env) : null
+  return match ? match.planId : null
+}
+
 async function reconcileCustomerPlan(s, customerId) {
   if (!customerId) return null
   const user = await store().findUserByStripeCustomerId(customerId)
   if (!user) return null
   const subs = await subscriptionsForCustomer(s, customerId)
   const active = subs.filter(entitled)
-  return setPlan(user, active.length ? 'pro' : 'free', { planExpiry: null })
+  // Only a recognized provider price grants an entitlement. Never promote an
+  // account because some unrelated active subscription happens to exist.
+  const plan = active.map(sub => planForSubscription(sub)).find(Boolean)
+  if (active.length && !plan) return user
+  return setPlan(user, plan || 'free', { planExpiry: null })
 }
 
 export async function cancelUserSubscriptions(user) {
@@ -76,33 +98,56 @@ async function attributionFor(user, body) {
 
 router.post('/checkout', requireAuth, async (req, res) => {
   const s = await stripe(); if (!s) return notConfigured(res)
-  if (!process.env.STRIPE_PRICE_ID) return res.status(503).json({ error: 'Billing price is not configured.' })
+  // The client names the plan, currency and interval. The server owns both the
+  // amount (catalog) and the provider price ID (env). A client-supplied amount
+  // is ignored entirely rather than validated, so it can never influence price.
+  let resolved
+  try {
+    resolved = resolveCheckout({
+      provider: 'stripe',
+      planId: req.body?.planId || req.body?.plan || 'pro',
+      currency: req.body?.currency || undefined,
+      interval: req.body?.interval || undefined,
+    })
+  } catch (error) {
+    return res.status(error.status || 400).json({ error: error.message, code: error.code })
+  }
   if (!stripeSubscriptionCheckoutReady()) return res.status(503).json({ error: 'Stripe checkout requires a verified webhook secret.' })
   try {
     let user = await store().findUserById(req.userId)
     if (!user) return res.status(401).json({ error: 'Account not found' })
-    if (['pro', 'max'].includes(effectivePlan(user))) {
+    if (effectivePlan(user) !== 'free') {
       return res.status(409).json({ error: 'Your account already has an active paid plan. Use Manage subscription instead.' })
     }
 
     if (user.stripeCustomerId) {
       const active = (await subscriptionsForCustomer(s, user.stripeCustomerId)).filter(entitled)
       if (active.length) {
-        await setPlan(user, 'pro', { planExpiry: null })
+        const plan = active.map(sub => planForSubscription(sub)).find(Boolean)
+        if (plan) await setPlan(user, plan, { planExpiry: null })
         return res.status(409).json({ error: 'An active subscription already exists. Use Manage subscription instead.' })
       }
     }
     const customer = await ensureCustomer(s, user)
     user = customer.user
     const attribution = await attributionFor(user, req.body)
-    const metadata = { mockmateUserId: String(user.id), ...attribution }
+    const metadata = {
+      mockmateUserId: String(user.id),
+      mockmatePlan: resolved.planId,
+      mockmateCurrency: resolved.currency,
+      mockmateInterval: resolved.interval,
+      ...attribution,
+    }
     const session = await s.checkout.sessions.create({
       mode: 'subscription', customer: customer.customerId, client_reference_id: String(user.id),
-      line_items: [{ price: process.env.STRIPE_PRICE_ID, quantity: 1 }], allow_promotion_codes: true,
+      line_items: [{ price: resolved.priceId, quantity: 1 }], allow_promotion_codes: true,
       metadata, subscription_data: { metadata },
       success_url: successUrl(), cancel_url: cancelUrl(),
     })
-    res.json({ url: session.url })
+    res.json({
+      url: session.url, planId: resolved.planId, currency: resolved.currency,
+      interval: resolved.interval, amountMinor: resolved.amountMinor,
+    })
   } catch (e) {
     if (e?.status || ['REFERRAL_NOT_FOUND', 'SELF_REFERRAL'].includes(e?.code)) {
       return res.status(e.status || (e.code === 'SELF_REFERRAL' ? 409 : 400)).json({ error: e.message, code: e.code })
@@ -228,7 +273,8 @@ async function handleCheckoutCompleted(s, session) {
   const subscriptionId = stripeId(session.subscription)
   if (subscriptionId) {
     const sub = await s.subscriptions.retrieve(subscriptionId)
-    await setPlan(user, entitled(sub) ? 'pro' : 'free', { stripeCustomerId: customerId, planExpiry: null })
+    const plan = entitled(sub) ? planForSubscription(sub) : 'free'
+    if (plan) await setPlan(user, plan, { stripeCustomerId: customerId, planExpiry: null })
   }
 }
 
@@ -241,7 +287,10 @@ async function handleInvoicePaymentSucceeded(s, invoice) {
   if (!user) return
   let subscription = null
   if (typeof s.subscriptions?.retrieve === 'function') subscription = await s.subscriptions.retrieve(subscriptionId)
-  if (subscription && entitled(subscription)) await setPlan(user, 'pro', { planExpiry: null })
+  if (subscription && entitled(subscription)) {
+    const plan = planForSubscription(subscription)
+    if (plan) await setPlan(user, plan, { planExpiry: null })
+  }
   await recordSettlement({
     provider: 'stripe', eventId: invoice.id, userId: user.id, purchaseKind: 'subscription',
     currency: invoice.currency, grossMinor: invoice.amount_paid, feesMinor: null, aiCostMinor: null,

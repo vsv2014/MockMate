@@ -30,7 +30,7 @@ const KEYS = [
   'MOCKMATE_HOSTED', 'MOCKMATE_HOSTED_PROFILE', 'HOST', 'JWT_SECRET', 'MONGO_URI', 'CORS_ORIGIN',
   'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GROQ_API_KEY', 'CEREBRAS_API_KEY', 'LLM_API_KEY',
   'OPENROUTER_API_KEY', 'VISION_API_KEY', 'TAVILY_API_KEY', 'SERPER_API_KEY', 'DEEPGRAM_API_KEY', 'REQUIRE_EMAIL_VERIFICATION', 'RESEND_API_KEY', 'VERIFY_URL_BASE',
-  'PASSWORD_RESET_ENABLED', 'RESET_URL_BASE', 'STRIPE_SECRET_KEY', 'GOOGLE_CLIENT_ID',
+  'PASSWORD_RESET_ENABLED', 'RESET_URL_BASE', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_PRICE_ID', 'STRIPE_PRICE_ID_STUDENT_INR_MONTH', 'BILLING_SUCCESS_URL', 'BILLING_CANCEL_URL', 'GOOGLE_CLIENT_ID',
 ]
 
 function setValidHosted() {
@@ -57,6 +57,17 @@ describe('validateHostedConfig — email verification guard (round-5 P1)', () =>
 
   it('accepts a valid hosted config without email verification', () => {
     expect(validateHostedConfig().errors).toEqual([])
+  })
+
+  it('accepts a complete catalog-based Stripe configuration without a legacy price', () => {
+    Object.assign(process.env, {
+      STRIPE_SECRET_KEY: 'sk_fixture', STRIPE_WEBHOOK_SECRET: 'whsec_fixture',
+      STRIPE_PRICE_ID_STUDENT_INR_MONTH: 'price_student',
+      BILLING_SUCCESS_URL: 'https://app.example.com/upgraded', BILLING_CANCEL_URL: 'https://app.example.com/account',
+    })
+    expect(validateHostedConfig().errors).toEqual([])
+    delete process.env.STRIPE_WEBHOOK_SECRET
+    expect(validateHostedConfig().errors.join(' ')).toContain('STRIPE_WEBHOOK_SECRET')
   })
 
   it('accepts explicit hosted BYOK without managed provider credentials', () => {
