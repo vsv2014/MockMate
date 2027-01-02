@@ -1,8 +1,10 @@
 # ANG re-index request — prepared, NOT submitted
 
-**Status:** prepared locally on 2027-01-01. No ANG account, form, email, or
-other external channel has been used. This draft does not authorize or perform
-external communication.
+**Status:** prepared locally on 2027-01-01; updated 2027-01-02 (IST).
+**NOT SUBMITTED** via the ANG correction form. A separate earlier re-index
+email (2027-01-01 22:11 UTC) is in the existing publisher conversation;
+no subsequent response was found. No new external communication has been
+performed in this follow-up. This draft does not authorize external communication.
 
 ## Target
 
@@ -23,9 +25,10 @@ The publisher registry and Agent Skills Discovery index are now on `main`:
 - https://github.com/vsv2014/MockMate/blob/main/skills/registry.json
 - https://mock-mate-theta-nine.vercel.app/.well-known/agent-skills/index.json
 
-The live discovery index returned nine MockMate skill entries when checked on
-2027-01-01. The registry includes exact ready commands for the nine public
-skills. For example:
+The live discovery index returned nine unique MockMate skill entries when
+checked on 2027-01-02 (IST). All nine live ZIP URLs returned HTTP 200, and the
+SHA-256 digest of each downloaded ZIP matched its index entry. The registry
+includes exact ready commands for the nine public MIT skills. For example:
 
 ```bash
 npx skills add https://github.com/vsv2014/MockMate --skill mockmate-design-rehearsal -a claude-code
@@ -43,10 +46,18 @@ MockMate publisher
 
 ## Submission checklist
 
-- [ ] Confirm the request is authorized by the repository owner.
+- [x] Repository owner authorized this correction request on 2027-01-02 (IST).
 - [ ] Use ANG's authenticated **Request a correction** flow or another verified
       publisher channel; do not invent an endpoint.
 - [ ] Submit the message above without adding unsupported ranking, usage, or
       revenue claims.
 - [ ] Record the actual response and listing URL in
-      `docs/DISTRIBUTION_REGISTRY.md` only after ANG responds.
+      `docs/DISTRIBUTION_REGISTRY.md` when ANG responds.
+
+Manual route: sign in at https://angskills.com/login with the repository-owner
+account, open https://angskills.com/k/mockmate-vsv2014, and select **Request a
+correction** if it is available in the authenticated view. Paste the Message
+section and submit only with owner authorization. The public view on
+2027-01-02 did not expose this control. If absent after sign-in, consult
+https://angskills.com/contact for the official ownership claim or support
+route; do not invent an endpoint or send a duplicate request without approval.
