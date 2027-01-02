@@ -37,9 +37,9 @@ h1{font-size:clamp(30px,4.5vw,46px);letter-spacing:-.03em;line-height:1.08;margi
 footer{border-top:1px solid var(--border);padding:26px 22px;color:var(--faint);font-size:13px;text-align:center}
 footer a{color:var(--accent2)}
 .empty{color:var(--muted);font-size:15px;padding:30px 0}
-</style>
+.skip{position:fixed;left:12px;top:10px;z-index:2000;transform:translateY(-160%);background:var(--paper,#fff);color:var(--ink,#0f766e);border:1px solid var(--border,#ddd);border-radius:10px;padding:9px 13px;text-decoration:none;font-weight:600}.skip:focus{transform:none}</style>
 </head>
-<body>
+<body><a class="skip" href="#main">Skip to content</a>
 <nav>
   <a class="logo" href="/"><img src="/icon.png" width="24" height="24" alt="" /><span>MockMate</span></a>
   <span class="spacer"></span>
@@ -49,7 +49,7 @@ footer a{color:var(--accent2)}
   <a class="nl" href="/investors.html">Investors</a>
   <a class="btn btn-p" href="https://github.com/vsv2014/MockMate" target="_blank" rel="noopener">GitHub</a>
 </nav>
-<main>
+<main id="main">
   <span class="tag">Agent Skills · free · no account</span>
   <h1>Nine skills. One command.<br />Your agent does the rest.</h1>
   <p class="lede">Standalone, MIT-licensed interview-preparation skills that run on your agent's own model — no MockMate Desktop, no account, no network calls from the skill itself. Pick an agent, pick a skill, copy the command.</p>

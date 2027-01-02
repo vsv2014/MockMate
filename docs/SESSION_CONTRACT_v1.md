@@ -12,6 +12,8 @@ The preservation contract is: create a local session at Start, commit captured m
 
 JSON schemaVersion = 1. Reject unsupported fields/versions and oversize writes with machine-readable errors; do not silently truncate. Limits below are proposed launch defaults, not current API limits.
 
+Current compatibility note (January 2, 2027): the existing hosted/mobile implementation uses `SESSION_LIMITS.notes` = 8,000 and retains its existing trim/truncate behavior. The 32 KiB value below is a proposed v1 limit, not a claim about current deployed behavior; changing the current API to it requires a separate versioned contract decision.
+
 | Field | Type and constraint | Ownership |
 |---|---|---|
 | runId | UUID generated once at Start; immutable | originating device |

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { verifyStalledJsonBodyTimeout } from '../../../scripts/test-utils/stalledJsonBody.js'
+import { isOfflineApiError } from '../../../shared/transport/errors.js'
 
 const secure = vi.hoisted(() => {
   const values = new Map<string, string>()
@@ -296,9 +297,23 @@ describe('mobile restore and account deletion', () => {
     secure.values.set('mockmate.auth.owner-id', 'account-a')
     fetchMock.mockRejectedValue(new Error('offline'))
     const { api } = await import('../api')
-    await expect(api.account()).rejects.toMatchObject({ status: 0 })
+    const error = await api.account().catch(cause => cause)
+    expect(error).toMatchObject({ status: 0, code: 'network_unavailable' })
+    expect(isOfflineApiError(error)).toBe(true)
     expect(await api.hasToken()).toBe(true)
     expect(secure.values.get('mockmate.auth.owner-id')).toBe('account-a')
+  })
+
+  it('does not classify an unauthorized credential-cleanup failure as offline', async () => {
+    secure.values.set(TOKEN_KEY, 'token-a')
+    secure.values.set('mockmate.auth.owner-id', 'account-a')
+    secure.deleteItemAsync.mockRejectedValueOnce(new Error('secure deletion failed'))
+    fetchMock.mockResolvedValue(Response.json({ error: 'expired' }, { status: 401 }))
+    const { api } = await import('../api')
+    const error = await api.account().catch(cause => cause)
+    expect(error).toMatchObject({ status: 0 })
+    expect(isOfflineApiError(error)).toBe(false)
+    expect(await api.hasToken()).toBe(true)
   })
 
   it('preserves the credential when hosted account deletion fails', async () => {
@@ -464,5 +479,53 @@ describe('mobile logout credential-restore failures', () => {
     expect(secure.values.get(TOKEN_KEY)).toBe('token-b')
     expect(secure.values.get(companionKey)).toBe(newCompanionId)
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+
+describe('revision-checked hosted session patches', () => {
+  beforeEach(() => {
+    secure.values.set(TOKEN_KEY, 'token-a')
+  })
+
+  it('sends the expected revision with a complete transcript patch', async () => {
+    fetchMock.mockResolvedValue(Response.json({ session: { _id: 'session-1', revision: 5 } }))
+    const { api } = await import('../api')
+    const transcript = [{ role: 'candidate' as const, text: 'My answer', kind: 'answer' as const }]
+    await api.updateSession('session-1', transcript, 4)
+    const [url, options] = fetchMock.mock.calls[0]!
+    expect(String(url)).toBe('https://api.mockmate.test/sessions/session-1')
+    expect(JSON.parse(String(options.body))).toEqual({ transcript, expectedRevision: 4 })
+    expect(new Headers(options.headers).get('Authorization')).toBe('Bearer token-a')
+  })
+
+  it('sends notes, including an explicit empty value, with a valid revision', async () => {
+    fetchMock.mockResolvedValue(Response.json({ session: { _id: 'session-1', revision: 1, notes: '' } }))
+    const { api } = await import('../api')
+    await api.patchSession('session-1', { expectedRevision: 0, notes: '' })
+    const [, options] = fetchMock.mock.calls[0]!
+    expect(JSON.parse(String(options.body))).toEqual({ expectedRevision: 0, notes: '' })
+  })
+
+  it('fails closed before fetch when an optional helper receives no valid revision', async () => {
+    const { api } = await import('../api')
+    await expect(api.saveScore('session-1', null, undefined as unknown as number)).rejects.toMatchObject({
+      status: 400,
+      code: 'revision_required',
+    })
+    await expect(api.patchSession('session-1', { expectedRevision: Number.NaN, notes: 'no write' })).rejects.toMatchObject({
+      status: 400,
+      code: 'revision_required',
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('preserves a deterministic revision conflict for the offline outbox', async () => {
+    fetchMock.mockResolvedValue(Response.json({ error: 'Changed elsewhere', code: 'revision_conflict' }, { status: 409 }))
+    const { api } = await import('../api')
+    await expect(api.patchSession('session-1', { expectedRevision: 4, score: null })).rejects.toMatchObject({
+      status: 409,
+      code: 'revision_conflict',
+    })
   })
 })

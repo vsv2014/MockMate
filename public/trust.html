@@ -29,9 +29,9 @@ ul.clean li{margin:7px 0}ul.clean b{color:var(--ink)}
 .card p{margin:0;font-size:13.5px;color:var(--muted)}
 footer{border-top:1px solid var(--border);padding:26px 22px;color:var(--faint);font-size:13px;text-align:center;margin-top:44px}
 footer a{color:var(--accent2)}
-</style>
+.skip{position:fixed;left:12px;top:10px;z-index:2000;transform:translateY(-160%);background:var(--paper,#fff);color:var(--ink,#0f766e);border:1px solid var(--border,#ddd);border-radius:10px;padding:9px 13px;text-decoration:none;font-weight:600}.skip:focus{transform:none}</style>
 </head>
-<body>
+<body><a class="skip" href="#main">Skip to content</a>
 <nav>
   <a class="logo" href="/"><img src="/icon.png" width="24" height="24" alt="" /><span>MockMate</span></a>
   <span class="spacer"></span>
@@ -41,7 +41,7 @@ footer a{color:var(--accent2)}
   <a class="nl" href="/pricing.html">Pricing</a>
   <a class="btn" href="/investors.html">Investors</a>
 </nav>
-<main>
+<main id="main">
   <span class="tag">Trust &amp; Security</span>
   <h1>What we enforce, what we disclose, what we don't claim.</h1>
   <p class="lede">Trust here is built from verifiable behavior — enforced tooling, dated evidence, and explicit limits — not from badges. This page summarizes the posture; the repository holds the details.</p>

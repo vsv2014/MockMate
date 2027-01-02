@@ -2,10 +2,12 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { COMMON_HR_QUESTIONS } from '../../../shared/commonQuestions.js'
 import { Alert, AppState, ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioPlayer, useAudioPlayerStatus, useAudioRecorder, useAudioRecorderState } from 'expo-audio'
-import { api, type SyncedSession, type TranscriptTurn, type User } from '../api'
+import { ApiError, api, type PracticeReport, type SyncedSession, type TranscriptTurn, type User } from '../api'
+import { sessionSyncStore } from '../domain/sessionSyncAdapter'
 import { LOCAL_RECORDING_LIMITS, type LocalRecording, type LocalRecordingPurpose } from '../domain/localRecordings'
 import { discardTemporaryRecording, localRecordingStore } from '../domain/localRecordingAdapter'
 import { isGuidedPracticeMode, sttLanguage, type SessionDraft } from '../domain/session'
+import { isOfflineApiError } from '../../../shared/transport/errors.js'
 import { buildNextFocus } from '../../../shared/contracts/nextFocus.js'
 import { theme as T } from '../theme'
 
@@ -16,14 +18,14 @@ export function InterviewSession({ session, draft, user, onEnd }: {
   session: SyncedSession
   draft: SessionDraft
   user: User
-  onEnd: (updated: SyncedSession) => void
+  onEnd: (updated: SyncedSession, queued?: boolean) => void
 }) {
   // Solo and Mock both use guided question/answer practice. Live and Coding
   // retain the answer-assist path; merely adding Solo to the mode union would
   // otherwise silently route it to the wrong recorder and composer behavior.
   const mockMode = isGuidedPracticeMode(draft.mode)
-  const [turns, setTurns] = useState<TranscriptTurn[]>([])
-  const turnsRef = useRef<TranscriptTurn[]>([])
+  const [turns, setTurns] = useState<TranscriptTurn[]>(() => session.transcript || [])
+  const turnsRef = useRef<TranscriptTurn[]>(session.transcript || [])
   const [input, setInput] = useState('')
   const [question, setQuestion] = useState('')
   const [answer, setAnswer] = useState('')
@@ -69,6 +71,20 @@ export function InterviewSession({ session, draft, user, onEnd }: {
   }, [player, recorder])
 
   const setTranscript = (next: TranscriptTurn[]) => { turnsRef.current = next; setTurns(next) }
+
+  useEffect(() => {
+    // Transcript turns change only after a committed question/answer, not on
+    // each keystroke. Keep a private, bounded snapshot for process recovery.
+    void sessionSyncStore.cacheDraft(user.id, {
+      session: { ...session, transcript: turns },
+      draft,
+      transcript: turns,
+      updatedAt: new Date().toISOString(),
+    }).catch(() => {
+      if (mounted.current) setError('This device could not save the offline practice draft. Keep this screen open and retry before ending.')
+    })
+  }, [session, draft, turns, user.id])
+
   const profile = {
     name: user.name,
     targetRole: draft.role,
@@ -194,7 +210,14 @@ export function InterviewSession({ session, draft, user, onEnd }: {
   }
 
   useEffect(() => {
-    if (mockMode && !mockQuestionStarted.current) { mockQuestionStarted.current = true; void nextQuestion([]) }
+    if (mockMode && !mockQuestionStarted.current) {
+      mockQuestionStarted.current = true
+      const current = turnsRef.current
+      const last = current[current.length - 1]
+      // A recovered draft already owns its transcript. Continue only when it
+      // needs a question; never replace it with a new first-question response.
+      if (!current.length || last?.role === 'candidate') void nextQuestion(current)
+    }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const submitMockAnswer = async () => {
@@ -336,28 +359,77 @@ export function InterviewSession({ session, draft, user, onEnd }: {
     }
     setBusy(true); setError('')
     try {
-      let saved = (await api.updateSession(session._id, turnsRef.current)).session
-      if (mockMode && turnsRef.current.some(turn => turn.role === 'candidate')) {
-        // The transcript is already saved; a scoring failure must not trap the user here.
+      let saved: SyncedSession
+      let queued = false
+      try {
+        saved = (await api.updateSession(session._id, turnsRef.current, session.revision ?? 0)).session
+      } catch (cause) {
+        const revisionConflict = cause instanceof ApiError
+          && (cause.status === 409 || cause.code === 'revision_conflict')
+        if (!revisionConflict && !isOfflineApiError(cause)) throw cause
+        // A connectivity failure or revision conflict is not a hosted save.
+        // Persist the complete transcript locally first; History owns the
+        // explicit retry/conflict review. A missing legacy revision is safely
+        // treated as revision zero rather than sent as an unconditional write.
+        await sessionSyncStore.enqueue(user.id, {
+          sessionId: session._id,
+          expectedRevision: session.revision ?? 0,
+          transcript: turnsRef.current,
+          session: { ...session, transcript: turnsRef.current },
+        })
+        saved = { ...session, transcript: turnsRef.current }
+        queued = true
+      }
+      if (!queued && mockMode && turnsRef.current.some(turn => turn.role === 'candidate')) {
+        // The transcript is already saved; evaluation failure must not trap the user.
+        let report: PracticeReport | null = null
         try {
-          const { report } = await api.evaluate({
+          const result = await api.evaluate({
             config: { domainLabel: draft.role || 'General practice', roundLabel: 'Mobile practice' },
             transcript: turnsRef.current,
             profile,
           })
-          if (typeof report?.overallScore !== 'number') throw new Error('No score returned.')
-          saved = (await api.saveScore(session._id, {
-            overallScore: report.overallScore,
-            summary: String(report.summary || '').slice(0, 2000),
-            improvements: (Array.isArray(report.improvements) ? report.improvements : []).slice(0, 3).map(item => String(item).slice(0, 500)),
-          })).session
+          if (!Number.isFinite(result.report?.overallScore)) throw new Error('No score returned.')
+          report = result.report
         } catch (cause) {
           Alert.alert('Saved without a score', cause instanceof Error ? cause.message : 'Scoring is unavailable.')
         }
+        if (report) {
+          const score = {
+            overallScore: report.overallScore!,
+            summary: String(report.summary || '').slice(0, 2000),
+            improvements: (Array.isArray(report.improvements) ? report.improvements : []).slice(0, 3).map(item => String(item).slice(0, 500)),
+          }
+          try {
+            saved = (await api.saveScore(session._id, score, saved.revision ?? 0)).session
+          } catch (scoreCause) {
+            const scoreConflict = scoreCause instanceof ApiError
+              && (scoreCause.status === 409 || scoreCause.code === 'revision_conflict')
+            if (!scoreConflict && !isOfflineApiError(scoreCause)) {
+              Alert.alert('Saved without a score', scoreCause instanceof Error ? scoreCause.message : 'Scoring is unavailable.')
+            } else {
+              // Do not catch a local queue/storage failure here: the outer End
+              // handler must keep this screen open rather than lose the score.
+              await sessionSyncStore.enqueue(user.id, {
+                sessionId: session._id,
+                expectedRevision: saved.revision ?? 0,
+                score,
+                session: saved,
+              })
+              saved = { ...saved, score }
+              queued = true
+            }
+          }
+        }
       }
-      onEnd(saved)
+      if (!queued) await sessionSyncStore.clearDraft(user.id, session._id).catch(() => {})
+      onEnd(saved, queued)
     }
-    catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save this session.') }
+    catch (cause) {
+      // A 409 means another device changed this session. Retrying here cannot succeed, so say what to do.
+      const conflict = cause instanceof Error && /changed on another device/i.test(cause.message)
+      setError(conflict ? 'This session changed on another device, so it was not saved. Leave this screen and reopen it from History to continue.' : cause instanceof Error ? cause.message : 'Could not save this session.')
+    }
     finally { setBusy(false) }
   }
 

@@ -34,8 +34,18 @@ skills/dist/
 Thumbs.db
 
 # Interview transcript evidence corpus — owner-local, never in git (contains
-# interviewer names and candidate-persona details; see docs/evidence/lockedin/README.md)
-docs/evidence/
+# interviewer names and candidate-persona details; see docs/evidence/lockedin/README.md).
+# Scoped one level deep on purpose: `docs/evidence/` also has to hold the tracked
+# per-version release records that docs/RELEASE_CHECKLIST.md tells you to create
+# (docs/evidence/vX.Y.Z.md). Ignoring the whole directory made that step silently
+# unaddable, so the exception below keeps only top-level Markdown trackable while
+# every nested folder (lockedin/ transcripts, captured media, pilot artifacts) stays out.
+docs/evidence/**
+!docs/evidence/
+!docs/evidence/*.md
 
 # generated pilot benchmark evidence (regenerate with: node evals/pilot/run.mjs)
 evals/pilot/out/
+
+# Local file-store state (dev only). Never commit: may contain account records.
+.data/

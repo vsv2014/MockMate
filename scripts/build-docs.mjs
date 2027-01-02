@@ -334,8 +334,8 @@ function contentPage(page, rendered) {
     ? `<h4>On this page</h4>` + rendered.toc.map((t) => `<a href="#${t.id}" class="${t.level === 3 ? 'lvl3' : ''}">${esc(t.text)}</a>`).join('')
     : '';
   const pager = `<nav class="pager" aria-label="Page navigation">
-    ${prev ? `<a href="${prev.slug}.html"><span class="p-dir">← Previous</span><span class="p-title">${esc(prev.title)}</span></a>` : '<a class="spacer" aria-hidden="true" tabindex="-1"></a>'}
-    ${next ? `<a class="next" href="${next.slug}.html"><span class="p-dir">Next →</span><span class="p-title">${esc(next.title)}</span></a>` : '<a class="spacer" aria-hidden="true" tabindex="-1"></a>'}
+    ${prev ? `<a href="${prev.slug}.html"><span class="p-dir">← Previous</span><span class="p-title">${esc(prev.title)}</span></a>` : '<span class="spacer" aria-hidden="true"></span>'}
+    ${next ? `<a class="next" href="${next.slug}.html"><span class="p-dir">Next →</span><span class="p-title">${esc(next.title)}</span></a>` : '<span class="spacer" aria-hidden="true"></span>'}
   </nav>`;
   const content = `
     <div class="crumbs"><a href="index.html">Documentation</a><span aria-hidden="true">/</span><span>${esc(page.group)}</span></div>

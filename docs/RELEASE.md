@@ -36,10 +36,66 @@ Desktop CI attaches unsigned validation artifacts to runs. The Windows CI instal
 ## Release sequence
 
 1. For a signed public Windows release, verify the reviewed commit and green Desktop CI. Update the changelog and keep `package.json.version`, the root lockfile version and `packages[""].version` equal to the planned `X.Y.Z`.
-2. Configure the `WIN_CSC_LINK` and `WIN_CSC_KEY_PASSWORD` secrets and the `MOCKMATE_WINDOWS_PUBLISHER` repository variable. The publisher must match the certificate’s exact subject. Signing settings are mandatory for this workflow. The optional `MOCKMATE_API_BASE` configures Managed AI and must be a hosted HTTPS service. Leave it empty to ship BYOK/local mode. [Signing configuration](../SIGNING.md)
+2. Configure the `WIN_CSC_LINK` and `WIN_CSC_KEY_PASSWORD` secrets and the `MOCKMATE_WINDOWS_PUBLISHER` repository variable. Check [what changed in code-signing rules](../SIGNING.md#before-you-buy-what-changed-in-the-rules-checked-2027-01-02) first: since June 2023 the private key must live in hardware, so a downloadable `.pfx` for a standard OV certificate may not exist — pick one of the three integration paths in [SIGNING.md](../SIGNING.md#integration-paths-for-this-repository) before purchasing. The publisher must match the certificate’s exact subject. Signing settings are mandatory for this workflow. The optional `MOCKMATE_API_BASE` configures Managed AI and must be a hosted HTTPS service. Leave it empty to ship BYOK/local mode. [Signing configuration](../SIGNING.md)
 3. Finish the applicable prepublication checks and use one authorized trigger from the table. Use a new immutable tag. A dispatch or release-request run requires current `main`. A tag push requires a commit in `main` history and the same package version.
 4. The workflow checks provenance, dependency contracts, production audits, tests, API smoke, the production build, and the final configured application. It checks for valid Authenticode signatures and the configured publisher on the installer and packaged executable, then runs the packaged Windows smoke. The publish job stages exactly one `MockMate-Setup-X.Y.Z.exe`, one `latest.yml` and one blockmap and marks the release stable and Latest.
 5. Verify the published tag, exact asset versions, Authenticode signer and updater hashes. Record the clean install, upgrade, rollback, local-data retention and relevant physical device results for the downloaded artifact. [Release checklist](RELEASE_CHECKLIST.md)
+
+## Owner runbook: publishing the next Windows release
+
+Everything below is owner-side: the agent session cannot read or write Actions
+secrets/variables, cannot dispatch workflows, and cannot merge pull requests.
+
+1. **Merge the reviewed pull request.** Both publishing workflows require current
+   `main` HEAD, so nothing can be released from an unmerged branch.
+2. **Get an installable candidate for ₹0 while the paid gates are open** — the
+   isolated test preview never creates a release, and with `recording_disabled=true`
+   it excludes `ffmpeg-static`, so it also skips the FFmpeg distribution gate:
+
+   ```bash
+   gh workflow run manual-personal-preview.yml -R vsv2014/MockMate --ref main \
+     -f recording_disabled=true -f allow_known_advisories=false -f endurance_minutes=0
+   gh run watch <run-id>
+   ```
+
+   Download `mockmate-isolated-windows-test-<run>` (14-day retention): unsigned
+   `.exe`, `SHA256SUMS.txt`, `TEST-PREVIEW-NOTICE.txt` with the source ref and commit.
+3. **Produce the two pieces of evidence the public gate demands** on a real Windows
+   machine — the exact-binary FFmpeg licensing review (archive it; the version this
+   branch ships is `ffmpeg-static@5.3.0`, GPL-3.0-or-later) and the clean
+   local-recording acceptance run. Record both in `docs/evidence/<version>.md`.
+4. **Configure the required Actions values** on
+   [Settings → Secrets and variables → Actions](https://github.com/vsv2014/MockMate/settings/secrets/actions)
+   and [`…/variables`](https://github.com/vsv2014/MockMate/settings/variables/actions):
+   `MOCKMATE_FFMPEG_DISTRIBUTION_APPROVED=true`,
+   `MOCKMATE_FFMPEG_LICENSE_REVIEW_REFERENCE`,
+   `MOCKMATE_LOCAL_RECORDING_WINDOWS_ACCEPTED=true`,
+   `MOCKMATE_LOCAL_RECORDING_VALIDATION_REFERENCE`, plus for the signed path
+   `WIN_CSC_LINK`, `WIN_CSC_KEY_PASSWORD` and `MOCKMATE_WINDOWS_PUBLISHER`. Purchase
+   guidance and the three integration paths: [SIGNING.md](../SIGNING.md).
+5. **Publish the signed stable release** once `package.json.version`, both lockfile
+   fields and `.github/release-request.json` agree:
+
+   ```bash
+   gh workflow run release.yml -R vsv2014/MockMate --ref main -f tag=vX.Y.Z
+   ```
+
+   The job re-checks provenance, the dependency contracts, production audits, the
+   test suite, the packaged FFmpeg binary, both Authenticode signatures, then runs the
+   packaged Windows smoke before staging exactly one installer + `latest.yml` +
+   blockmap and marking the release **Latest**. An unsigned public preview instead
+   dispatches [`unsigned-public.yml`](../.github/workflows/unsigned-public.yml) with
+   `approve_public_preview=true`.
+6. **Close the loop on the published artifact:** verify the downloaded installer hash,
+   run install/upgrade/rollback on a device, and write the tag, commit, run URL,
+   SHA-256 and signer into ``docs/evidence/<version>.md`` and
+   [VALIDATION_STATUS.md](evidence/VALIDATION_STATUS.md).
+   [Release checklist](RELEASE_CHECKLIST.md)
+
+A merge that changes `.github/release-request.json` or
+`.github/unsigned-release-request.json` **starts** the matching workflow; both stop
+at `Require reviewed FFmpeg license` until step 4 lands, so an early merge fails
+closed rather than publishing anything.
 
 ## Personal testing through Actions
 
@@ -50,6 +106,9 @@ Desktop CI attaches unsigned validation artifacts to runs. The Windows CI instal
 The manual test workflow also accepts `recording_disabled=true` (or uses the dedicated `release/test-v1.7.1-no-recording` branch). This opt-in test profile removes the external FFmpeg dependency, disables new local capture/MP4 export in the main process and renderer, verifies the unpacked app/ASAR for excluded files, and preserves existing test recordings for cleanup. Its artifact is labeled `-no-recording`. This does not alter or satisfy the public distribution workflows' recording and licensing gates. Any future public recording-disabled channel requires a separate reviewed release workflow and exact-candidate acceptance.
 
 ## Public unsigned preview controls
+
+A recorded `source_commit` names the reviewed candidate, not the commit the workflow builds. Both publishing workflows require current `main` HEAD, so the sha actually built is the merge commit; record it in `docs/evidence/<version>.md` together with the installer SHA-256 and the run URL.
+
 
 For an explicitly authorized unsigned version release, set the manifest and lockfile versions in the reviewed pull request and update `.github/unsigned-release-request.json` with the matching `tag` and `"mode": "unsigned-public"`. The workflow reads `tag` and `mode`, while `source_commit` records provenance for readers. Reserve `.github/release-request.json` for signed releases. [Unsigned request workflow](../.github/workflows/unsigned-public.yml)
 

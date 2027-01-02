@@ -5,6 +5,7 @@ import { partnerStore, partnerStoreReady } from '../partnerStore.js'
 import { revokePartnerOwner } from '../partners/partnerOwners.js'
 import { requireAuth } from '../middleware/auth.js'
 import { cancelUserSubscriptions } from './billing.js'
+import { cancelRazorpaySubscriptionsForUser } from './razorpay.js'
 import {
   HOSTED_PREFERENCE_LIMITS,
   PreferenceError,
@@ -65,7 +66,13 @@ router.delete('/', requireAuth, async (req, res) => {
   try {
     const user = await store().findUserById(req.userId)
     if (!user) return res.status(404).json({ error: 'Account not found' })
+    // Revoke tokens first. If a later step fails, the client must not keep a working
+    // token for a half-deleted account. The user can sign in again and retry deletion.
+    await store().revokeUserTokens(req.userId)
+    // Stop all billing before any data is removed. Each step fails closed: an error
+    // aborts deletion, so the account is never removed while a gateway can still charge it.
     await cancelUserSubscriptions(user)
+    await cancelRazorpaySubscriptionsForUser(req.userId)
     // Fence partner pilots first (synchronous), then purge durable partner
     // rows (entitlements, spend reservations, AgentCall practices, practice
     // records, connector credentials, institutional enrollments). A purge

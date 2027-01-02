@@ -23,10 +23,27 @@ export function currentPeriod() {
 const FINANCIAL_COMMERCIAL_KINDS = new Set(['revenue', 'commission', 'refund', 'credit_purchase', 'subscription'])
 const commercialRecordInvolves = (record, id) => String(record.userId ?? '') === String(id)
   || String(record.referrerUserId ?? '') === String(id)
+
+// Account-deletion carve-out for the commercial ledger, defined once so the
+// file and Mongo backends cannot drift. Growth and referral rows are personal
+// data and go with the account. Financial reconciliation rows are retained
+// pseudonymised until the founder approves the retention/legal policy, and
+// never contain email or content.
+export function commercialSurvivesDeletion(record, id) {
+  return FINANCIAL_COMMERCIAL_KINDS.has(record?.kind) || !commercialRecordInvolves(record, id)
+}
+
+export function commercialDeletionFilter(id) {
+  return {
+    kind: { $nin: [...FINANCIAL_COMMERCIAL_KINDS] },
+    $or: [{ userId: String(id) }, { referrerUserId: String(id) }],
+  }
+}
 const COMMERCIAL_DATA_FILTERS = new Set(['paymentIntentId', 'checkoutSessionId', 'providerEventId', 'originalEventId'])
 function commercialFileMatches(item, filter = {}) {
   return Object.entries(filter).every(([key, value]) => {
-    if (key === 'limit') return true
+    // Pagination keys are query options, never match fields.
+    if (key === 'limit' || key === 'skip') return true
     if (key === 'code') return item.data?.code === value
     if (COMMERCIAL_DATA_FILTERS.has(key)) return item.data?.[key] === value
     return String(item[key] ?? '') === String(value ?? '')
@@ -181,6 +198,14 @@ function makeFileBackend() {
       })
       try { await persist(); return u } catch (error) { Object.assign(u, before); throw error }
     },
+    async revokeUserTokens(id) {
+      // Invalidates every outstanding token for this user (tokenVersion is checked on each request).
+      const user = db.users.find(u => String(u.id) === String(id))
+      if (!user) return false
+      const previous = user.tokenVersion
+      user.tokenVersion = (user.tokenVersion || 0) + 1
+      try { await persist(); return true } catch (error) { user.tokenVersion = previous; throw error }
+    },
     async deleteUser(id) {
       const usersBefore = db.users; const usageBefore = db.usage; const ticketsBefore = db.sttTickets
       const streamSlotsBefore = db.sttStreamSlots; const commercialBefore = db.commercial
@@ -190,7 +215,7 @@ function makeFileBackend() {
       db.usage = db.usage.filter(r => String(r.userId) !== String(id))
       db.sttTickets = db.sttTickets.filter(r => String(r.userId) !== String(id))
       db.sttStreamSlots = db.sttStreamSlots.filter(r => String(r.userId) !== String(id))
-      db.commercial = db.commercial.filter(item => FINANCIAL_COMMERCIAL_KINDS.has(item.kind) || !commercialRecordInvolves(item, id))
+      db.commercial = db.commercial.filter(item => commercialSurvivesDeletion(item, id))
       try { await persist(); return true } catch (error) {
         db.users = usersBefore; db.usage = usageBefore; db.sttTickets = ticketsBefore; db.sttStreamSlots = streamSlotsBefore; db.commercial = commercialBefore
         throw error
@@ -224,8 +249,9 @@ function makeFileBackend() {
     },
     async listCommercialRecords(filter = {}) {
       const limit = Math.max(1, Math.min(1000, Number(filter.limit) || 100))
+      const skip = Math.max(0, Number(filter.skip) || 0)
       return db.commercial.filter(item => commercialFileMatches(item, filter))
-        .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))).slice(0, limit)
+        .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))).slice(skip, skip + limit)
     },
     async countCommercialRecords(filter = {}) { return db.commercial.filter(item => commercialFileMatches(item, filter)).length },
     async deleteCommercialRecordsForUser(id) {
@@ -233,7 +259,7 @@ function makeFileBackend() {
       // reconciliation rows are retained pseudonymised until the founder's
       // retention/legal policy is approved; they never contain email/content.
       const before = db.commercial
-      db.commercial = before.filter(item => FINANCIAL_COMMERCIAL_KINDS.has(item.kind) || !commercialRecordInvolves(item, id))
+      db.commercial = before.filter(item => commercialSurvivesDeletion(item, id))
       try { await persist(); return true } catch (error) { db.commercial = before; throw error }
     },
     async applyCreditPurchase(userId, purchase) {
@@ -612,7 +638,7 @@ function makeFileBackend() {
   }
 
   for (const method of [
-    'createUser', 'updateUser', 'consumeVerifyToken', 'resetPassword', 'deleteUser',
+    'createUser', 'updateUser', 'consumeVerifyToken', 'resetPassword', 'deleteUser', 'revokeUserTokens',
     'addUsage', 'reserveLlmUsage', 'releaseLlmUsage', 'reserveSttUsage', 'releaseSttUsage',
     'reserveUsageLease', 'markUsageLeaseDispatched', 'heartbeatUsageLease',
     'requestUsageLeaseSettlement', 'settleUsageLease',
@@ -739,7 +765,8 @@ async function makeMongoBackend() {
   const commercialMatch = filter => {
     const query = {}
     for (const [key, value] of Object.entries(filter || {})) {
-      if (key === 'limit') continue
+      // Pagination keys are query options, never match fields.
+      if (key === 'limit' || key === 'skip') continue
       if (key === 'code') query['data.code'] = value
       else if (['paymentIntentId', 'checkoutSessionId', 'providerEventId', 'originalEventId'].includes(key)) query[`data.${key}`] = value
       else query[key] = value
@@ -833,12 +860,20 @@ async function makeMongoBackend() {
       }, { returnDocument: 'after', runValidators: true })
       return lean(updated)
     },
+    async revokeUserTokens(id) {
+      const result = await User.updateOne({ _id: id }, { $inc: { tokenVersion: 1 } })
+      return result.matchedCount === 1
+    },
     async deleteUser(id, { session } = {}) {
       // The caller may be inside a multi-document transaction. Parallel
       // operations on the same ClientSession are unsupported by MongoDB.
       const result = await User.deleteOne({ _id: id }, { session })
       await Usage.deleteMany({ userId: id }, { session })
       await SttTicket.deleteMany({ userId: id }, { session })
+      // Parity with the file backend: growth and referral rows go with the
+      // account. Financial kinds stay (retention/legal policy is the founder's
+      // decision) and never carry email or content.
+      await CommercialRecord.deleteMany(commercialDeletionFilter(id), { session })
       await SttStreamRegistry.updateOne(
         { _id: streamRegistryId },
         { $pull: { claims: { userId: String(id) } } },
@@ -873,15 +908,13 @@ async function makeMongoBackend() {
     async findCommercialRecord(filter = {}) { return commercialLean(await CommercialRecord.findOne(commercialMatch(filter)).lean()) },
     async listCommercialRecords(filter = {}) {
       const limit = Math.max(1, Math.min(1000, Number(filter.limit) || 100))
-      const records = await CommercialRecord.find(commercialMatch(filter)).sort({ createdAt: -1 }).limit(limit).lean()
+      const skip = Math.max(0, Number(filter.skip) || 0)
+      const records = await CommercialRecord.find(commercialMatch(filter)).sort({ createdAt: -1 }).skip(skip).limit(limit).lean()
       return records.map(commercialLean)
     },
     async countCommercialRecords(filter = {}) { return CommercialRecord.countDocuments(commercialMatch(filter)) },
-    async deleteCommercialRecordsForUser(id) {
-      await CommercialRecord.deleteMany({
-        kind: { $nin: [...FINANCIAL_COMMERCIAL_KINDS] },
-        $or: [{ userId: String(id) }, { referrerUserId: String(id) }],
-      })
+    async deleteCommercialRecordsForUser(id, { session } = {}) {
+      await CommercialRecord.deleteMany(commercialDeletionFilter(id), { session })
       return true
     },
     async applyCreditPurchase(userId, purchase) {

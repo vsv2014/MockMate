@@ -49,6 +49,7 @@ async function activateOrder(order, payment) {
   }
   const user = notes.mockmateUserId ? await store().findUserById(notes.mockmateUserId).catch(() => null) : null
   if (user) await activateCreditPurchase({ provider: 'razorpay', eventId: order.id, userId: user.id, pack })
+  else console.error(`[razorpay] UNATTRIBUTED paid order ${order.id}: money captured, no account linked, no credits granted. Manual review required (docs/PAYMENT_RECONCILIATION.md).`)
   await recordSettlement({
     provider: 'razorpay', eventId: order.id, userId: user?.id || null,
     purchaseKind: 'credit', currency: pack.currency, grossMinor: pack.amountMinor,
@@ -85,9 +86,15 @@ async function syncSubscription(eventType, entity, paymentEntity, request) {
     ? { record: await store().updateCommercialRecord(recordId, { data }), created: false }
     : await store().putCommercialRecord({ id: recordId, kind: 'subscription', userId, referrerUserId: null, data })
   const record = saved.record
-  if (!userId) return { activated: false, reason: 'subscription_owner_missing', record }
+  if (!userId) {
+    console.error(`[razorpay] UNATTRIBUTED subscription ${entity.id}: no owner in notes, no plan granted. Manual review required (docs/PAYMENT_RECONCILIATION.md).`)
+    return { activated: false, reason: 'subscription_owner_missing', record }
+  }
   const user = await store().findUserById(userId).catch(() => null)
-  if (!user) return { activated: false, reason: 'subscription_owner_missing', record }
+  if (!user) {
+    console.error(`[razorpay] UNATTRIBUTED subscription ${entity.id}: no account linked, no plan granted. Manual review required (docs/PAYMENT_RECONCILIATION.md).`)
+    return { activated: false, reason: 'subscription_owner_missing', record }
+  }
 
   if (eventType === 'subscription.charged') {
     if (!paymentEntity?.id) return { activated: false, reason: 'missing_payment', record }
@@ -299,6 +306,44 @@ router.post('/subscription/cancel', requireAuth, async (req, res) => {
     res.status(502).json({ error: 'Could not cancel the Razorpay subscription.' })
   }
 })
+
+// Statuses in which Razorpay can still bill the customer or retry a charge.
+const OPEN_SUBSCRIPTION_STATUSES = ['created', 'authenticated', 'active', 'pending', 'halted', 'paused']
+const CLOSED_SUBSCRIPTION_STATUSES = ['cancelled', 'completed', 'expired']
+
+/**
+ * Cancel every open Razorpay subscription owned by a user. Account deletion
+ * calls this so a deleted account cannot keep being charged.
+ *
+ * Fails closed: if an open subscription cannot be cancelled and Razorpay does
+ * not report it as already closed, this throws and the caller must not delete
+ * the account. Re-running is safe: closed subscriptions are skipped.
+ */
+export async function cancelRazorpaySubscriptionsForUser(userId) {
+  const records = await store().listCommercialRecords({ kind: 'subscription', userId: String(userId), limit: 500 })
+  const open = records.filter(row => OPEN_SUBSCRIPTION_STATUSES.includes(row.data?.status) && row.data?.providerEventId)
+  if (!open.length) return { cancelled: 0 }
+  if (!configured()) {
+    throw Object.assign(new Error('Razorpay is not configured; open subscriptions cannot be cancelled'), { status: 503 })
+  }
+  let cancelled = 0
+  for (const record of open) {
+    const path = `/subscriptions/${encodeURIComponent(record.data.providerEventId)}`
+    let status
+    try {
+      const result = await razorpayRequest(`${path}/cancel`, { method: 'POST', body: {} })
+      status = result.status || 'cancelled'
+    } catch (error) {
+      // The cancel call can fail because the subscription already closed. Check before giving up.
+      const current = await razorpayRequest(path).catch(() => null)
+      if (!current || !CLOSED_SUBSCRIPTION_STATUSES.includes(current.status)) throw error
+      status = current.status
+    }
+    await store().updateCommercialRecord(record.id, { data: { ...record.data, status } })
+    cancelled += 1
+  }
+  return { cancelled }
+}
 
 export async function razorpayWebhook(req, res) {
   if (!process.env.RAZORPAY_WEBHOOK_SECRET) return res.status(503).send('Razorpay webhook secret is not configured')

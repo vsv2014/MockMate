@@ -13,6 +13,7 @@ export class ApiError extends Error {
   errors?: Record<string, unknown>
   cause?: unknown
 }
+export function isOfflineApiError(error: unknown): error is ApiError
 export function httpError(status: number, data: any, headers: Headers): ApiError
 export function responseError(response: Response, options?: { releaseResponse?: (response: Response) => void }): Promise<ApiError>
 export function formatLiveError(error: unknown): string
