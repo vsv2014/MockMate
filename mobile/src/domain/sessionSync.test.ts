@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   SESSION_SYNC_LIMITS,
   SessionSyncStore,
+  createSerialOperationLane,
   overlayPendingSessionWrites,
   patchPendingSession,
   sessionSyncRetryDelay,
@@ -386,5 +387,33 @@ describe('offline mobile session cache and outbox', () => {
     expect(await sync.markSynced(owner, '1', { ...session('1', 1), transcript: turns }, pending.updatedAt)).toBe(false)
     expect(await sync.pending(owner)).toEqual([])
     expect(await sync.cachedHistory(owner)).toEqual([])
+  })
+
+  it('serializes reconnect refresh and retry work and recovers after failure', async () => {
+    const lane = createSerialOperationLane()
+    const events: string[] = []
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    let markStarted!: () => void
+    const started = new Promise<void>(resolve => { markStarted = resolve })
+    const refresh = lane(async () => {
+      events.push('refresh:start')
+      markStarted()
+      await gate
+      events.push('refresh:end')
+      throw new Error('refresh failed')
+    })
+    const retry = lane(async () => {
+      events.push('retry:start')
+      events.push('retry:end')
+      return 'synced'
+    })
+    await started
+    expect(events).toEqual(['refresh:start'])
+    const refreshResult = expect(refresh).rejects.toThrow('refresh failed')
+    release()
+    await refreshResult
+    await expect(retry).resolves.toBe('synced')
+    expect(events).toEqual(['refresh:start', 'refresh:end', 'retry:start', 'retry:end'])
   })
 })

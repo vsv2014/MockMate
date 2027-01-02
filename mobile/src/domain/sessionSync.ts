@@ -267,6 +267,20 @@ export function sessionSyncStatus(sessionId: string, pending: PendingSessionWrit
 
 export type SessionSyncPatch = (entry: PendingSessionWrite) => Promise<SyncedSession>
 
+/**
+ * Serialize recovery network operations for one account. The caller owns one
+ * lane per account so a history refresh cannot overlap a retry/preflight/patch.
+ * A failed operation rejects only its caller and never blocks the next attempt.
+ */
+export function createSerialOperationLane() {
+  let tail: Promise<void> = Promise.resolve()
+  return <T>(operation: () => Promise<T>): Promise<T> => {
+    const result = tail.then(operation, operation)
+    tail = result.then(() => undefined, () => undefined)
+    return result
+  }
+}
+
 function revisionConflict(message = 'Changed elsewhere') {
   return Object.assign(new Error(message), { status: 409, code: 'revision_conflict' })
 }

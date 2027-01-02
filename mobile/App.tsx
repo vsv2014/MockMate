@@ -24,7 +24,7 @@ import { InterviewSession } from './src/components/InterviewSession'
 import { LocalRecordingLibrary } from './src/components/LocalRecordingLibrary'
 import { localRecordingStore } from './src/domain/localRecordingAdapter'
 import { sessionSyncStore } from './src/domain/sessionSyncAdapter'
-import { overlayPendingSessionWrites, patchPendingSession, sessionSyncStatus, synchronizePendingSessions, type PendingSessionWrite, type SessionDraftRecord } from './src/domain/sessionSync'
+import { createSerialOperationLane, overlayPendingSessionWrites, patchPendingSession, sessionSyncStatus, synchronizePendingSessions, type PendingSessionWrite, type SessionDraftRecord } from './src/domain/sessionSync'
 import {
   PLAYBOOK_LIMIT,
   RESPONSE_STYLES,
@@ -249,6 +249,15 @@ function MainApp({ account, onAccount, onSignedOut, connectionNotice = '' }: { a
   const [syncing, setSyncing] = useState(false)
   const [syncMessage, setSyncMessage] = useState('')
   const syncingRef = useRef(false)
+  const recoveryLanesRef = useRef(new Map<string, ReturnType<typeof createSerialOperationLane>>())
+  const runRecovery = useCallback(<T,>(ownerId: string, operation: () => Promise<T>): Promise<T> => {
+    let lane = recoveryLanesRef.current.get(ownerId)
+    if (!lane) {
+      lane = createSerialOperationLane()
+      recoveryLanesRef.current.set(ownerId, lane)
+    }
+    return lane(operation)
+  }, [])
 
   useEffect(() => {
     let active = true
@@ -335,92 +344,98 @@ function MainApp({ account, onAccount, onSignedOut, connectionNotice = '' }: { a
     setRecoverableDrafts(await sessionSyncStore.drafts(ownerId))
   }, [ownerId])
 
+  // History refreshes and pending retries share a per-account recovery lane.
+  // A hosted list response must never race a retry preflight/PATCH sequence.
   const loadHistory = useCallback(async () => {
     if (!ownerId) return
-    setLoadingHistory(true); setHistoryError(''); setHistoryOffline(false)
-    try {
-      let result: { sessions: SyncedSession[] }
+    await runRecovery(ownerId, async () => {
+      setLoadingHistory(true); setHistoryError(''); setHistoryOffline(false)
       try {
-        result = await api.sessions()
-      } catch (error) {
-        if (!isOfflineApiError(error)) {
-          setHistoryError(error instanceof Error ? error.message : 'Could not load history.')
+        let result: { sessions: SyncedSession[] }
+        try {
+          result = await api.sessions()
+        } catch (error) {
+          if (!isOfflineApiError(error)) {
+            setHistoryError(error instanceof Error ? error.message : 'Could not load history.')
+            return
+          }
+          let cached: SyncedSession[] = []
+          let pending: PendingSessionWrite[] = []
+          try {
+            ;[cached, pending] = await Promise.all([
+              sessionSyncStore.cachedHistory(ownerId),
+              sessionSyncStore.pending(ownerId),
+            ])
+          } catch { /* surface storage failure below */ }
+          if (cached.length || pending.length) {
+            setSessions(cached)
+            setPendingWrites(pending)
+            setHistoryOffline(true)
+            setHistoryError('Offline — showing the last saved history. Reconnect to synchronize.')
+          } else {
+            setHistoryError(error instanceof Error ? error.message : 'Could not load history.')
+          }
           return
         }
-        let cached: SyncedSession[] = []
-        let pending: PendingSessionWrite[] = []
         try {
-          ;[cached, pending] = await Promise.all([
+          await sessionSyncStore.cacheHistory(ownerId, result.sessions)
+          // List rows are summaries. Read the cache back so pending transcript and
+          // score overlays are visible immediately, not only after another refresh.
+          const [cached, pending] = await Promise.all([
             sessionSyncStore.cachedHistory(ownerId),
             sessionSyncStore.pending(ownerId),
           ])
-        } catch { /* surface storage failure below */ }
-        if (cached.length || pending.length) {
           setSessions(cached)
           setPendingWrites(pending)
-          setHistoryOffline(true)
-          setHistoryError('Offline — showing the last saved history. Reconnect to synchronize.')
-        } else {
-          setHistoryError(error instanceof Error ? error.message : 'Could not load history.')
+        } catch {
+          // A failed cache commit must not hide the pending transcript/score
+          // overlays behind a summary-only hosted response. Read the outbox
+          // independently and merge it into the fresh hosted rows for display.
+          let pending: PendingSessionWrite[] | null = null
+          try { pending = await sessionSyncStore.pending(ownerId) } catch { /* retain the existing pending list */ }
+          setSessions(overlayPendingSessionWrites(result.sessions, pending ?? []))
+          if (pending) setPendingWrites(pending)
+          setHistoryError('Hosted history loaded, but the offline cache could not be updated. Your hosted data and saved local changes are unchanged.')
         }
-        return
+      } finally {
+        setLoadingHistory(false)
+        try { await refreshPending() } catch { setSyncMessage('The offline sync state could not be read. Recover device storage before retrying.') }
       }
-      try {
-        await sessionSyncStore.cacheHistory(ownerId, result.sessions)
-        // List rows are summaries. Read the cache back so pending transcript and
-        // score overlays are visible immediately, not only after another refresh.
-        const [cached, pending] = await Promise.all([
-          sessionSyncStore.cachedHistory(ownerId),
-          sessionSyncStore.pending(ownerId),
-        ])
-        setSessions(cached)
-        setPendingWrites(pending)
-      } catch {
-        // A failed cache commit must not hide the pending transcript/score
-        // overlays behind a summary-only hosted response. Read the outbox
-        // independently and merge it into the fresh hosted rows for display.
-        let pending: PendingSessionWrite[] | null = null
-        try { pending = await sessionSyncStore.pending(ownerId) } catch { /* retain the existing pending list */ }
-        setSessions(overlayPendingSessionWrites(result.sessions, pending ?? []))
-        if (pending) setPendingWrites(pending)
-        setHistoryError('Hosted history loaded, but the offline cache could not be updated. Your hosted data and saved local changes are unchanged.')
-      }
-    } finally {
-      setLoadingHistory(false)
-      try { await refreshPending() } catch { setSyncMessage('The offline sync state could not be read. Recover device storage before retrying.') }
-    }
-  }, [ownerId, refreshPending])
+    })
+  }, [ownerId, refreshPending, runRecovery])
 
   // The caller owns the synchronization lane. Keeping the network operation
   // separate lets conflict review resolve and retry without releasing/reacquiring
   // a ref between two operations.
   const runPendingSync = useCallback(async (dueOnly: boolean) => {
     if (!ownerId) return
-    try {
-      const result = await synchronizePendingSessions(sessionSyncStore, ownerId, entry => patchPendingSession(
-        entry,
-        async id => (await api.session(id)).session,
-        async () => {
-          const patch: { transcript?: SyncedSession['transcript']; score?: SyncedSession['score']; expectedRevision: number | null } = {
-            expectedRevision: entry.expectedRevision,
-          }
-          if (entry.transcript) patch.transcript = entry.transcript
-          if (Object.prototype.hasOwnProperty.call(entry, 'score')) patch.score = entry.score ?? null
-          return (await api.patchSession(entry.sessionId, patch)).session
-        },
-      ), { dueOnly })
-      await refreshPending()
-      setSessions(await sessionSyncStore.cachedHistory(ownerId))
-      const remaining = result.pending?.length || 0
-      if (remaining) {
-        const confirmed = result.synced.length ? ` Synchronized ${result.synced.length} change(s).` : ''
-        setSyncMessage(`${confirmed} ${remaining} local change(s) still need attention. Your local changes are saved; review conflicts or retry.`)
-      } else if (result.synced.length) setSyncMessage(`Synchronized ${result.synced.length} session change(s).`)
-      else setSyncMessage(dueOnly ? 'No synchronization retries are due.' : 'Everything is synchronized.')
-    } catch {
-      setSyncMessage('Synchronization could not finish. Your local changes are still saved; retry when connected.')
-    }
-  }, [ownerId, refreshPending])
+    await runRecovery(ownerId, async () => {
+      try {
+        const result = await synchronizePendingSessions(sessionSyncStore, ownerId, entry => patchPendingSession(
+          entry,
+          async id => (await api.session(id)).session,
+          async () => {
+            const patch: { transcript?: SyncedSession['transcript']; score?: SyncedSession['score']; expectedRevision: number | null } = {
+              expectedRevision: entry.expectedRevision,
+            }
+            if (entry.transcript) patch.transcript = entry.transcript
+            if (Object.prototype.hasOwnProperty.call(entry, 'score')) patch.score = entry.score ?? null
+            return (await api.patchSession(entry.sessionId, patch)).session
+          },
+        ), { dueOnly })
+        await refreshPending()
+        setSessions(await sessionSyncStore.cachedHistory(ownerId))
+        const remaining = result.pending?.length || 0
+        if (remaining) {
+          const confirmed = result.synced.length ? ` Synchronized ${result.synced.length} change(s).` : ''
+          setSyncMessage(`${confirmed} ${remaining} local change(s) still need attention. Your local changes are saved; review conflicts or retry.`)
+        } else if (result.synced.length) setSyncMessage(`Synchronized ${result.synced.length} session change(s).`)
+        else setSyncMessage(dueOnly ? 'No synchronization retries are due.' : 'Everything is synchronized.')
+      } catch {
+        setSyncMessage('Synchronization could not finish. Your local changes are still saved; retry when connected.')
+      }
+    })
+  }, [ownerId, refreshPending, runRecovery])
 
   const syncPending = useCallback(async (dueOnly = false) => {
     if (!ownerId || syncingRef.current) return
@@ -473,7 +488,7 @@ function MainApp({ account, onAccount, onSignedOut, connectionNotice = '' }: { a
     void (async () => {
       let hosted: SyncedSession
       try {
-        hosted = (await api.session(entry.sessionId)).session
+        hosted = await runRecovery(ownerId, async () => (await api.session(entry.sessionId)).session)
         if (typeof hosted.revision !== 'number') throw new Error('The hosted session has no usable revision.')
       } catch (cause) {
         setSyncMessage(`Could not review the hosted session. Your local changes are still saved. ${cause instanceof Error ? cause.message : 'Try again.'}`)
@@ -519,7 +534,7 @@ function MainApp({ account, onAccount, onSignedOut, connectionNotice = '' }: { a
         releaseReview()
       }
     })()
-  }, [ownerId, refreshPending, runPendingSync])
+  }, [ownerId, refreshPending, runPendingSync, runRecovery])
 
   useEffect(() => {
     if (tab === 'history') { void loadHistory(); void syncPending(true) }
