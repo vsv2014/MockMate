@@ -37,7 +37,8 @@ describe('desktop plan labels', () => {
     // subscriber with no route to a larger allowance.
     expect(account).toMatch(/\{isPaid && \(/)
     expect(account).toMatch(/\{planId !== 'pro' && \(/)
-    expect(account).toMatch(/Upgrade to Pro/)
+    expect(account).toMatch(/Upgrade to \$\{UPGRADE_LABEL\}/)
+    expect(account).toMatch(/UPGRADE_PRICE\.amountMinor/)
   })
 
   it('does not tell a paying subscriber that Pro is the only active plan', () => {
