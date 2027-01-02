@@ -120,6 +120,26 @@ describe('long Live technical interview benchmark — short turns', () => {
     expect(isLogisticalCheck(utterance)).toBe(true)
   })
 
+  // Meeting mechanics arrive wrapped in hesitation and politeness, and an anchored-only pattern
+  // let those through to a paid model call (2 misses in evals/pilot: "Can you hear me okay?",
+  // "Sorry, my mic was muted, one second."). Coverage without abandoning the anchors: the lead is
+  // a bounded literal filler sequence and the tail a bounded literal acknowledgement, so a real
+  // request still cannot hide behind them (asserted in the block below).
+  it.each([
+    'Can you hear me okay?',
+    'Sorry, my mic was muted, one second.',
+    'Sorry, can you hear me?',
+    'Um, are you able to hear me now?',
+    'Hey — is my screen visible, alright?',
+    "I'm on mute.",
+    "Sorry, you're on mute",
+    'Oops, give me a sec.',
+    'Okay, sounds good.',
+    'Right, got it, thanks!',
+  ])('suppresses wrapped meeting mechanics: %s', utterance => {
+    expect(isLogisticalCheck(utterance)).toBe(true)
+  })
+
   it.each([
     'Okay, can you write the code?',
     'Can you print the result?',
@@ -130,6 +150,11 @@ describe('long Live technical interview benchmark — short turns', () => {
     'Sorry, can you write the code?',
     'Um, what is binary search?',
     'Sorry, my mic was muted, can you write the code?',
+    'Can you hear me explain your caching design?',
+    'Sorry to interrupt — walk me through your test strategy.',
+    'One of the services kept dropping connections, how would you debug it?',
+    'Okay, so what would you change about the schema and why?',
+    'Sorry, one second — actually, explain the tradeoff first.',
   ])('does not discard actionable speech because of a greeting/short length: %s', utterance => {
     expect(isLogisticalCheck(utterance)).toBe(false)
   })

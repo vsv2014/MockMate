@@ -68,7 +68,7 @@
       "question": "What's wrong with this code? for i in range(len(a)): if a[i] > target: return i — it should return the first index greater than target.",
       "lastClassification": {
         "questionType": "dsa",
-        "classifierVersion": "classify_v3_live_followups",
+        "classifierVersion": "classify_v5_wrapped_logistics",
         "parentTopic": null
       },
       "screen": null,
@@ -129,7 +129,7 @@
       "question": "Why PostgreSQL instead of MongoDB for the job queue?",
       "lastClassification": {
         "questionType": "system_design",
-        "classifierVersion": "classify_v3_live_followups",
+        "classifierVersion": "classify_v5_wrapped_logistics",
         "parentTopic": "Design a dispatch service that assigns 50,000 daily delivery jobs to drivers"
       },
       "screen": null,
@@ -160,7 +160,7 @@
       "question": "Draw the architecture for the driver location cache.",
       "lastClassification": {
         "questionType": "system_design",
-        "classifierVersion": "classify_v3_live_followups",
+        "classifierVersion": "classify_v5_wrapped_logistics",
         "parentTopic": "Design a dispatch service"
       },
       "screen": null,
@@ -391,7 +391,7 @@
       "question": "Aapka Redis cache kitna time hit karta hai, aur cache miss pe kya hota hai?",
       "lastClassification": {
         "questionType": "system_design",
-        "classifierVersion": "classify_v3_live_followups",
+        "classifierVersion": "classify_v5_wrapped_logistics",
         "parentTopic": "Design a dispatch service"
       },
       "screen": null,
@@ -443,7 +443,7 @@
       "question": "So what's the complexity of that?",
       "lastClassification": {
         "questionType": "screen_code",
-        "classifierVersion": "classify_v3_live_followups",
+        "classifierVersion": "classify_v5_wrapped_logistics",
         "parentTopic": "What does this code do?"
       },
       "screen": {
@@ -709,7 +709,7 @@
       "question": "Optimize that.",
       "lastClassification": {
         "questionType": "dsa",
-        "classifierVersion": "classify_v3_live_followups",
+        "classifierVersion": "classify_v5_wrapped_logistics",
         "parentTopic": "Given an array, return the maximum product of any contiguous subarray"
       },
       "screen": null,
@@ -758,7 +758,7 @@
       "longHistoryTurns": 40,
       "lastClassification": {
         "questionType": "system_design",
-        "classifierVersion": "classify_v3_live_followups",
+        "classifierVersion": "classify_v5_wrapped_logistics",
         "parentTopic": "Design a dispatch service"
       },
       "screen": null,
@@ -3823,8 +3823,8 @@
   "coverageGaps": [
     {
       "id": "hinglish-code-switching",
-      "state": "not on main",
-      "evidence": "src/lib/languages.js offers Hindi but no Roman-script code-switching STT mapping; open PR #211 adds Deepgram language=multi + en-IN TTS + Hinglish prompt contract",
+      "state": "shipped on main, live-audio acceptance open",
+      "evidence": "PR #211 merged 2027-01-01: src/lib/languages.js now maps Hinglish (Deepgram language=multi, TTS en-IN) and ships src/lib/hinglish.test.js. The PR body itself records that Metro/native/API-smoke runs were NOT executed, so the audio path is source-verified only.",
       "cases": [
         "multi-01",
         "multi-02"

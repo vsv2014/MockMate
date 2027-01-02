@@ -215,8 +215,12 @@ export function packCandidateContext(profile = {}, extraContext = '', opts = {})
   const jdMode = needs.jd || 'none'
 
   // Soft: always allow RAG/extra when present — never hard-veto selected materials.
-  // Keep identity/resume/JD before volatile retrieval so unchanged profile material
-  // remains a stable prefix across turns (prefix caching), without dropping content.
+  // Ordering is a caching property: identity + resume + JD are byte-stable for the whole
+  // session, retrieved documents are not. Prefix caches (OpenAI-compatible transports,
+  // Anthropic cache breakpoints) and Groq's rate-limit exemption for cached tokens stop at
+  // the first changed byte, so the per-turn block goes LAST and the stable head goes first.
+  // Which source wins is stated by CONTEXT_PRECEDENCE above, not by position, so reordering
+  // changes no instruction the model reads (docs/AI_COMPETITIVE_ASSESSMENT_2027-01-01.md §7 P1-1).
   if (hasRag && extra) {
     if (resume && resumeMode !== 'none') {
       const cap = resumeMode === 'short' ? 500 : 800
@@ -226,10 +230,6 @@ export function packCandidateContext(profile = {}, extraContext = '', opts = {})
       const cap = jdMode === 'short' ? 400 : 500
       parts.push('JD CONTEXT (use only if relevant):\n' + jd.slice(0, cap))
     }
-    // Retrieved docs come AFTER the stable identity/resume/JD prefix:
-    // retrieval changes per turn, so leading with it invalidated the
-    // prefix-identical cache key (and Groq's cached-token TPM exemption)
-    // on every retrieval change. Same content, cache-stable order.
     parts.push(extra)
   } else {
     if (resume && resumeMode === 'full') {
