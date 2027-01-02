@@ -51,6 +51,9 @@ The manual test workflow also accepts `recording_disabled=true` (or uses the ded
 
 ## Public unsigned preview controls
 
+A recorded `source_commit` names the reviewed candidate, not the commit the workflow builds. Both publishing workflows require current `main` HEAD, so the sha actually built is the merge commit; record it in `docs/evidence/<version>.md` together with the installer SHA-256 and the run URL.
+
+
 For an explicitly authorized unsigned version release, set the manifest and lockfile versions in the reviewed pull request and update `.github/unsigned-release-request.json` with the matching `tag` and `"mode": "unsigned-public"`. The workflow reads `tag` and `mode`, while `source_commit` records provenance for readers. Reserve `.github/release-request.json` for signed releases. [Unsigned request workflow](../.github/workflows/unsigned-public.yml)
 
 Dispatch the numbered preview with an unused `preview_number` for another preview of the same version. The explicit unsigned-version workflow is the only automatic publication path for an approved release request. Both isolated public workflows require production audits and packaged smoke, require a null publish configuration and reject updater sidecars in staging. Embedded `app-update.yml` inspection is advisory in those two workflows. Check the packaged metadata before distribution. The test-only audit override belongs to the Actions artifact flow. [Numbered preview workflow](../.github/workflows/personal-preview.yml) · [Public unsigned workflow](../.github/workflows/unsigned-public.yml)
