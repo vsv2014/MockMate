@@ -50,6 +50,8 @@ export type SyncedSession = {
   createdAt: string
   updatedAt?: string
   transcript?: TranscriptTurn[]
+  /** Editable session notes returned by hosted list/create/get/PATCH responses. */
+  notes?: string
   score?: PracticeReport | null
 }
 
@@ -282,6 +284,12 @@ function normalizeCompanionState<T extends { snapshot: LiveCompanionSnapshot | n
   }
 }
 
+function assertSessionRevision(value: number): void {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new ApiError('A valid session revision is required before saving.', 400, { code: 'revision_required' })
+  }
+}
+
 export const api = {
   hasToken: async () => Boolean(await SecureStore.getItemAsync(TOKEN_KEY)),
   storedOwnerId: async () => {
@@ -346,19 +354,23 @@ export const api = {
     auth: true, signal, timeoutMs: 10_000,
   })),
   endCompanion: (id: string) => request<{ ok: boolean }>(`/companion/${encodeURIComponent(id)}`, { method: 'DELETE', auth: true }),
-  createSession: (draft: { mode: string; company: string; role: string; objective: string; title: string; customInstructions: string; responseStyle: string; selectedDocumentIds: string[] }) =>
+  createSession: (draft: { mode: string; company: string; role: string; objective: string; title: string; customInstructions: string; responseStyle: string; selectedDocumentIds: string[]; notes?: string }) =>
     request<{ session: SyncedSession }>('/sessions', { method: 'POST', auth: true, body: JSON.stringify({ ...draft, source: 'mobile' }) }),
   evaluate: (body: Record<string, unknown>) => request<{ report: PracticeReport }>('/api/evaluate', {
     method: 'POST', auth: true, body: JSON.stringify(body), timeoutMs: 90_000,
   }),
-  patchSession: (id: string, patch: { transcript?: TranscriptTurn[]; score?: PracticeReport | null; expectedRevision?: number | null }) =>
-    request<{ session: SyncedSession }>(`/sessions/${encodeURIComponent(id)}`, {
+  patchSession: async (id: string, patch: { transcript?: TranscriptTurn[]; notes?: string; score?: PracticeReport | null; expectedRevision: number }) => {
+    // Keep the client fail-closed as well as the server: JavaScript callers
+    // cannot accidentally turn a missing revision into an unconditional write.
+    assertSessionRevision(patch.expectedRevision)
+    return request<{ session: SyncedSession }>(`/sessions/${encodeURIComponent(id)}`, {
       method: 'PATCH', auth: true, body: JSON.stringify(patch),
-    }),
-  saveScore: (id: string, score: PracticeReport | null, expectedRevision?: number | null) =>
-    api.patchSession(id, { score, ...(expectedRevision !== undefined ? { expectedRevision } : {}) }),
-  updateSession: (id: string, transcript: TranscriptTurn[], expectedRevision?: number | null) =>
-    api.patchSession(id, { transcript, ...(expectedRevision !== undefined ? { expectedRevision } : {}) }),
+    })
+  },
+  saveScore: (id: string, score: PracticeReport | null, expectedRevision: number) =>
+    api.patchSession(id, { score, expectedRevision }),
+  updateSession: (id: string, transcript: TranscriptTurn[], expectedRevision: number) =>
+    api.patchSession(id, { transcript, expectedRevision }),
   updatePreferences: (preferences: NonNullable<User['preferences']>) =>
     request<{ user: User }>('/me', { method: 'PATCH', auth: true, body: JSON.stringify({ preferences }) }),
   documents: () => request<{ documents: HostedDocument[] }>('/documents', { auth: true }),

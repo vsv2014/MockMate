@@ -499,6 +499,27 @@ describe('revision-checked hosted session patches', () => {
     expect(new Headers(options.headers).get('Authorization')).toBe('Bearer token-a')
   })
 
+  it('sends notes, including an explicit empty value, with a valid revision', async () => {
+    fetchMock.mockResolvedValue(Response.json({ session: { _id: 'session-1', revision: 1, notes: '' } }))
+    const { api } = await import('../api')
+    await api.patchSession('session-1', { expectedRevision: 0, notes: '' })
+    const [, options] = fetchMock.mock.calls[0]!
+    expect(JSON.parse(String(options.body))).toEqual({ expectedRevision: 0, notes: '' })
+  })
+
+  it('fails closed before fetch when an optional helper receives no valid revision', async () => {
+    const { api } = await import('../api')
+    await expect(api.saveScore('session-1', null, undefined as unknown as number)).rejects.toMatchObject({
+      status: 400,
+      code: 'revision_required',
+    })
+    await expect(api.patchSession('session-1', { expectedRevision: Number.NaN, notes: 'no write' })).rejects.toMatchObject({
+      status: 400,
+      code: 'revision_required',
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it('preserves a deterministic revision conflict for the offline outbox', async () => {
     fetchMock.mockResolvedValue(Response.json({ error: 'Changed elsewhere', code: 'revision_conflict' }, { status: 409 }))
     const { api } = await import('../api')

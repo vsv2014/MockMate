@@ -1,5 +1,14 @@
 # Validation status
 
+## January 2, 2027 — hosted revision and mobile notes compatibility follow-up
+
+Branch `arena/ee74b292-mockmate`, following PR #235 head `c3e8769b97c46bfe515ab06c95e566cd2303f581`. This is a local source follow-up, not exact-commit CI, deployment, or physical acceptance evidence.
+
+- Hosted `PATCH /sessions/:id` now requires a safe non-negative integer `expectedRevision`: missing/invalid values return 400 `revision_required`, stale owned rows return 409 `revision_conflict`, and legacy rows without a revision are handled atomically as revision zero. The new `backend/src/routes/sessions.test.js` file passes **7 tests**, including owned list projection, notes limits, and stale-write behavior.
+- Mobile session PATCH helpers now fail closed before fetch when a revision is missing or invalid. `notes` is preserved through `SyncedSession`, hosted list/create/get/PATCH responses, cache normalization, pending overlays, outbox retries, and conflict replacement, including explicit empty-note patches. No notes editor or new notes-write UI was added. The current shared/hosted limit remains **8,000 characters**; the proposed v1 contract's 32 KiB value was not silently adopted.
+- Local Node `24.22.3` verification passed: root `npm test` (**307 test files passed, 2 skipped; 2,890 tests passed, 25 skipped**), mobile TypeScript and both Metro graphs with **7 test files / 88 tests**, production Vite build, Vite output verification (**249 assets**), architecture boundaries (**359 modules, 9 contracts, 8 exceptions**), duplication verification (**0 unapproved pairs**), and generated-docs verification. Root Vitest excludes `mobile/**`; mobile was verified separately with `npm run mobile:verify`.
+- The previously documented full `npm run verify` Electron-bootstrap limitation remains an environment limitation, not a source-test or packaged-app result. Exact-commit CI, hosted Mongo/auth/provider and two-client conflict/retry round trips, physical Android/iOS/Windows behavior, native storage integration, signed builds/installers, actual Docker images, and release approval remain open. This work does not close issue #24 or audit finding F-13; no issue-status or deployment action was performed.
+
 ## January 2, 2027 — local dependency and mobile offline/history candidate
 
 This entry covers `arena/ee74b292-mockmate`, rebased onto `origin/main` `9c65709377e84e84ea263f93735ccc6fb6687e7a`. It records local source evidence from Node `24.22.3` and npm `10.9.8`; it is not a clean-checkout, commit-specific CI result, release approval, or hosted/device acceptance record.

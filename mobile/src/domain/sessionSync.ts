@@ -8,8 +8,8 @@ import type { SessionDraft } from './session'
  *
  * This module deliberately has no Expo or network dependency. The adapter owns
  * file storage and the UI owns retries; both can be tested with deterministic
- * fixtures. A pending write is a complete transcript/score patch, not a list of
- * turns to append, so retrying it cannot duplicate turns.
+ * fixtures. A pending write is a complete transcript/score/notes patch, not a
+ * list of turns to append, so retrying it cannot duplicate turns.
  */
 export const SESSION_SYNC_LIMITS = Object.freeze({
   history: 50,
@@ -25,6 +25,7 @@ export type PendingSessionWrite = {
   sessionId: string
   expectedRevision: number | null
   transcript?: TranscriptTurn[]
+  notes?: string
   score?: PracticeReport | null
   /** Metadata for an offline-only session; not a confirmed history row. */
   sessionSnapshot?: SyncedSession
@@ -55,6 +56,7 @@ export type SessionSyncInput = {
   sessionId: string
   expectedRevision?: number | null
   transcript?: TranscriptTurn[]
+  notes?: string
   score?: PracticeReport | null
   /** Optional local metadata is committed atomically with the outbox entry. */
   session?: SyncedSession
@@ -111,6 +113,11 @@ function normalizeScore(value: unknown): PracticeReport | null {
   return value as PracticeReport
 }
 
+function normalizeNotes(value: unknown): string {
+  if (typeof value !== 'string') throw new Error('Session notes must be text.')
+  return value.trim().slice(0, SESSION_LIMITS.notes!)
+}
+
 function normalizePending(value: unknown, ownerId: string): PendingSessionWrite | null {
   if (!value || typeof value !== 'object') return null
   const item = value as Partial<PendingSessionWrite>
@@ -128,6 +135,10 @@ function normalizePending(value: unknown, ownerId: string): PendingSessionWrite 
   if (hasOwn(item, 'score')) {
     try { score = normalizeScore(item.score) } catch { return null }
   }
+  let notes: string | undefined
+  if (hasOwn(item, 'notes')) {
+    try { notes = normalizeNotes(item.notes) } catch { return null }
+  }
   const sessionSnapshot = item.sessionSnapshot === undefined
     ? undefined : normalizeHistory([item.sessionSnapshot])[0]
   if (item.sessionSnapshot !== undefined && (!sessionSnapshot || sessionSnapshot._id !== item.sessionId)) return null
@@ -135,6 +146,7 @@ function normalizePending(value: unknown, ownerId: string): PendingSessionWrite 
     sessionId: item.sessionId!,
     expectedRevision: item.expectedRevision === undefined ? null : item.expectedRevision,
     ...(transcript ? { transcript } : {}),
+    ...(notes !== undefined ? { notes } : {}),
     ...(score !== undefined ? { score } : {}),
     ...(sessionSnapshot ? { sessionSnapshot } : {}),
     updatedAt: item.updatedAt,
@@ -175,6 +187,9 @@ function normalizeSyncedSession(value: unknown): SyncedSession | null {
       .filter((id): id is string => typeof id === 'string')
       .map(id => id.trim()).filter(Boolean))].slice(0, SESSION_LIMITS.selectedDocumentIds!)
   }
+  if (item.notes !== undefined) {
+    try { session.notes = normalizeNotes(item.notes) } catch { return null }
+  }
   if (typeof item.revision === 'number' && validRevision(item.revision)) session.revision = item.revision
   if (typeof item.updatedAt === 'string' && Number.isFinite(Date.parse(item.updatedAt))) session.updatedAt = item.updatedAt
   if (hasOwn(item, 'score')) {
@@ -213,6 +228,7 @@ export function overlayPendingSessionWrites(
       _id: base._id, mode: base.mode, createdAt: base.createdAt,
     }
     if (entry.transcript !== undefined) optimistic.transcript = entry.transcript
+    if (hasOwn(entry, 'notes')) optimistic.notes = entry.notes ?? ''
     if (hasOwn(entry, 'score')) optimistic.score = entry.score ?? null
     byId.set(entry.sessionId, optimistic)
   }
@@ -480,7 +496,7 @@ export class SessionSyncStore {
   async enqueue(ownerId: string, input: SessionSyncInput): Promise<PendingSessionWrite> {
     if (!validId(input.sessionId)) throw new Error('This session cannot be queued for synchronization.')
     if (input.expectedRevision !== undefined && !validRevision(input.expectedRevision)) throw new Error('This session revision is invalid.')
-    if (input.transcript === undefined && !hasOwn(input, 'score')) throw new Error('Choose transcript or score changes to synchronize.')
+    if (input.transcript === undefined && input.notes === undefined && !hasOwn(input, 'score')) throw new Error('Choose transcript, notes, or score changes to synchronize.')
     return this.update(ownerId, async state => {
       const previous = state.pending.find(item => item.sessionId === input.sessionId)
       if (previous?.state === 'conflict') throw new Error('This session has a sync conflict. Review it before making another local change.')
@@ -489,6 +505,7 @@ export class SessionSyncStore {
         if (!Array.isArray(input.transcript)) throw new Error('Transcript must be a list of turns.')
         transcript = normalizeTranscript(input.transcript) as TranscriptTurn[]
       }
+      const notes = input.notes !== undefined ? normalizeNotes(input.notes) : undefined
       const score = hasOwn(input, 'score') ? normalizeScore(input.score) : undefined
       const existingSnapshot = state.history.find(item => item._id === input.sessionId)
       const sessionSnapshot = input.session === undefined
@@ -505,6 +522,7 @@ export class SessionSyncStore {
         sessionId: input.sessionId,
         expectedRevision: input.expectedRevision !== undefined ? input.expectedRevision : previous?.expectedRevision ?? null,
         ...(transcript !== undefined ? { transcript } : previous?.transcript !== undefined ? { transcript: previous.transcript } : {}),
+        ...(notes !== undefined ? { notes } : hasOwn(previous || {}, 'notes') ? { notes: previous!.notes } : {}),
         ...(score !== undefined ? { score } : hasOwn(previous || {}, 'score') ? { score: previous!.score } : {}),
         ...(sessionSnapshot ? { sessionSnapshot } : {}),
         updatedAt: new Date(timestamp).toISOString(),

@@ -89,6 +89,23 @@ describe('offline mobile session cache and outbox', () => {
     expect(sessionSyncStatus('1', pending)).toBe('pending')
   })
 
+  it('preserves notes through cached overlays and explicit empty-note patches', async () => {
+    const { store: sync } = store()
+    await sync.cacheHistory(owner, [{ ...session('1', 2), notes: 'Hosted notes' }])
+    await sync.cacheHistory(owner, [{ ...session('1', 2), notes: '' }])
+    expect((await sync.cachedHistory(owner))[0]?.notes).toBe('')
+    await sync.cacheHistory(owner, [{ ...session('1', 2), notes: 'Hosted notes' }])
+    await sync.enqueue(owner, { sessionId: '1', expectedRevision: 2, notes: 'Offline notes' })
+    expect((await sync.pending(owner))[0]).toMatchObject({ notes: 'Offline notes', expectedRevision: 2 })
+    expect((await sync.cachedHistory(owner))[0]?.notes).toBe('Offline notes')
+
+    await sync.enqueue(owner, { sessionId: '1', expectedRevision: 2, notes: '' })
+    expect((await sync.pending(owner))[0]?.notes).toBe('')
+    expect((await sync.cachedHistory(owner))[0]?.notes).toBe('')
+    await sync.markFailed(owner, '1', { kind: 'conflict' })
+    expect((await sync.pending(owner))[0]?.notes).toBe('')
+  })
+
   it('clears a pending patch only after the confirmed server session arrives', async () => {
     const { store: sync } = store()
     await sync.enqueue(owner, { sessionId: '1', expectedRevision: 0, transcript: turns })
@@ -238,36 +255,36 @@ describe('offline mobile session cache and outbox', () => {
 
   it('keeps full local metadata when a hosted history row is only a summary', async () => {
     const { store: sync } = store()
-    const full = { ...session('1'), transcript: turns, objective: 'Keep this context', score: { overallScore: 7 } }
+    const full = { ...session('1'), transcript: turns, objective: 'Keep this context', notes: 'Keep these notes', score: { overallScore: 7 } }
     await sync.cacheHistory(owner, [full])
-    const { transcript: _transcript, score: _score, ...summary } = full
+    const { transcript: _transcript, notes: _notes, score: _score, ...summary } = full
     // A summary-only refresh must not erase confirmed full data even when there
     // is no pending patch to provide the overlay.
     await sync.cacheHistory(owner, [summary])
     expect((await sync.cachedHistory(owner))[0]).toMatchObject({
-      objective: 'Keep this context', transcript: turns, score: { overallScore: 7 },
+      objective: 'Keep this context', transcript: turns, notes: 'Keep these notes', score: { overallScore: 7 },
     })
     await sync.enqueue(owner, { sessionId: '1', expectedRevision: 0, score: { overallScore: 8 } })
     await sync.cacheHistory(owner, [summary])
     expect((await sync.cachedHistory(owner))[0]).toMatchObject({
-      objective: 'Keep this context', transcript: turns, score: { overallScore: 8 },
+      objective: 'Keep this context', transcript: turns, notes: 'Keep these notes', score: { overallScore: 8 },
     })
   })
 
   it('overlays pending patches on fresh hosted rows without rewriting the cache', async () => {
     const { storage, store: sync } = store()
-    const full = { ...session('1'), transcript: turns, objective: 'Keep this context' }
+    const full = { ...session('1'), transcript: turns, objective: 'Keep this context', notes: 'Hosted notes' }
     await sync.cacheHistory(owner, [full])
     const localTurns = [...turns, { role: 'candidate' as const, text: 'Local answer', kind: 'answer' as const }]
     await sync.enqueue(owner, {
-      sessionId: '1', expectedRevision: 0, transcript: localTurns,
-      session: { ...full, transcript: localTurns },
+      sessionId: '1', expectedRevision: 0, transcript: localTurns, notes: 'Local notes',
+      session: { ...full, transcript: localTurns, notes: 'Local notes' },
     })
     const before = storage.values.get('file:///sync/account-a.json')
     const freshHosted = { ...session('1', 2), title: 'Fresh hosted title' }
     const merged = overlayPendingSessionWrites([freshHosted], await sync.pending(owner))
     expect(merged[0]).toMatchObject({
-      title: 'Fresh hosted title', revision: 2, objective: 'Keep this context', transcript: localTurns,
+      title: 'Fresh hosted title', revision: 2, objective: 'Keep this context', transcript: localTurns, notes: 'Local notes',
     })
     expect(storage.values.get('file:///sync/account-a.json')).toBe(before)
   })

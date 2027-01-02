@@ -415,10 +415,10 @@ function MainApp({ account, onAccount, onSignedOut, connectionNotice = '' }: { a
           entry,
           async id => (await api.session(id)).session,
           async () => {
-            const patch: { transcript?: SyncedSession['transcript']; score?: SyncedSession['score']; expectedRevision: number | null } = {
-              expectedRevision: entry.expectedRevision,
-            }
+            if (entry.expectedRevision === null) throw new Error('A session revision is required before retrying.')
+            const patch: Parameters<typeof api.patchSession>[1] = { expectedRevision: entry.expectedRevision }
             if (entry.transcript) patch.transcript = entry.transcript
+            if (Object.prototype.hasOwnProperty.call(entry, 'notes')) patch.notes = entry.notes ?? ''
             if (Object.prototype.hasOwnProperty.call(entry, 'score')) patch.score = entry.score ?? null
             return (await api.patchSession(entry.sessionId, patch)).session
           },
@@ -496,12 +496,16 @@ function MainApp({ account, onAccount, onSignedOut, connectionNotice = '' }: { a
         return
       }
       const hostedTurns = hosted.transcript?.length
-      const localTurns = entry.transcript?.length
       const hostedScore = typeof hosted.score?.overallScore === 'number' ? ` Hosted score: ${hosted.score.overallScore}.` : ''
+      const pendingFields = [
+        entry.transcript !== undefined ? 'transcript' : '',
+        Object.prototype.hasOwnProperty.call(entry, 'notes') ? 'notes' : '',
+        Object.prototype.hasOwnProperty.call(entry, 'score') ? 'score' : '',
+      ].filter(Boolean).join('/')
       try {
         Alert.alert(
           'Review hosted changes?',
-          `Hosted revision ${hosted.revision} has ${hostedTurns ?? 'unknown'} transcript turn(s).${hostedScore} This device has ${localTurns ?? 'a pending score'} patch. Replacing hosted changes will overwrite the hosted transcript and/or score with the pending local patch. Cancel keeps the conflict queued.`,
+          `Hosted revision ${hosted.revision} has ${hostedTurns ?? 'unknown'} transcript turn(s).${hostedScore} This device has a pending ${pendingFields || 'session'} patch. Replacing hosted changes overwrites only those pending fields; Cancel keeps the conflict queued.`,
           [
             { text: 'Keep local changes', style: 'cancel', onPress: releaseReview },
             { text: 'Replace hosted changes', style: 'destructive', onPress: () => {
@@ -723,6 +727,7 @@ function HistoryScreen({ sessions, loading, error, offline, pending, syncMessage
         <View style={styles.rowBetween}><Text style={styles.cardTitle}>{session.title || sessionTitle(session)}</Text><Pill label={status === 'synced' ? session.mode.toUpperCase() : status.toUpperCase()} /></View>
         <Text style={styles.muted}>{[session.company, session.role].filter(Boolean).join(' · ') || 'Interview practice'}</Text>
         <Text style={styles.sessionDate}>{new Date(session.createdAt).toLocaleString()}</Text>
+        {session.notes !== undefined && <Text style={styles.muted} numberOfLines={6}>Notes: {session.notes || 'No notes'}</Text>}
         {typeof session.score?.overallScore === 'number' && <>
           <Text style={styles.cardTitle}>{(session.score.overallScore / 10).toFixed(1)} / 10</Text>
           {!!session.score.summary && <Text style={styles.muted}>{session.score.summary}</Text>}
