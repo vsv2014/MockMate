@@ -579,7 +579,7 @@ export async function createPartnerStoreMongo() {
       return current?.state === 'uncertain'
     },
     async getPartnerSpend(reservationId) {
-      const row = lean(await Reservation.findById(str(reservationId, { max: 100 })).lean().catch(() => null))
+      const row = lean(await Reservation.findById(str(reservationId, { max: 100 })).lean())
       return row ? { ...row, id: String(row._id) } : null
     },
 

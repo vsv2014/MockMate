@@ -48,11 +48,16 @@ RUN npm ci --ignore-scripts --no-audit --no-fund \
 # ── Stage 2: runtime ──────────────────────────────────────────────────────────
 FROM node:24.21.0-bookworm-slim AS runtime
 
+# NODE_OPTIONS=--no-warnings pairs with the 'warning' listener in
+# backend/server.js: process warnings are re-emitted as structured stdout
+# warn events instead of raw stderr lines (Railway tags stderr as error).
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=4000 \
     MOCKMATE_HOSTED=1 \
     TRUST_PROXY_HOPS=1 \
+    DOTENV_QUIET=true \
+    NODE_OPTIONS=--no-warnings \
     MOCKMATE_DATA_DIR=/data
 
 WORKDIR /app

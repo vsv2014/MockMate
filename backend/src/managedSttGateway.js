@@ -10,6 +10,7 @@
 // including masking, fragmentation, ping/close, frame caps and backpressure.
 import crypto from 'node:crypto'
 import { store, currentPeriod } from './store.js'
+import { logEvent } from '../../api/_lib/traceContext.js'
 import { SPEECH_MODEL_IDS } from '../../shared/modelRegistry.js'
 import { effectivePlan, limitFor } from './plans.js'
 import { reserveMeteredUsage, settleMeteredUsage } from './usageLeaseExecutor.js'
@@ -449,8 +450,8 @@ export function makeManagedSttGateway({
         const result = await revalidateStream(claim)
         if (result === 'account') close(4001, 'Account expired')
         else if (result === 'claim') close(1013, 'STT stream lease expired')
-      })().catch(() => {
-        console.error('[stt-gateway] stream heartbeat failed')
+      })().catch(error => {
+        logEvent('warn', 'stt-gateway', 'stream_heartbeat_failed', { message: String(error?.message || error).slice(0, 200) })
         if (!closed) close(1013, 'STT stream registry unavailable')
       }).finally(() => { streamHeartbeatPending = false })
       trackTicketOperation(operation)
@@ -699,7 +700,7 @@ export function makeManagedSttGateway({
             close(1013, 'STT client is too slow')
           }
         })
-        upstream.addEventListener('error', () => close(1011, 'STT provider error'))
+        upstream.addEventListener('error', event => { logEvent('warn', 'stt-gateway', 'upstream_error', { message: String(event?.message || event?.error?.message || 'provider socket error').slice(0, 200) }); close(1011, 'STT provider error') })
         upstream.addEventListener('close', ev => {
           if (closed) return
           // Provider auth/policy denials are fatal: retrying them repeatedly

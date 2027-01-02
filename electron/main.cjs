@@ -305,7 +305,7 @@ function loadEnv() {
     path.join(path.dirname(app.getPath('exe')), '.env'),
     path.join(app.getAppPath(), '.env'),
   ]) {
-    if (fs.existsSync(envPath)) require('dotenv').config({ path: envPath })
+    if (fs.existsSync(envPath)) require('dotenv').config({ path: envPath, quiet: true })
   }
 }
 

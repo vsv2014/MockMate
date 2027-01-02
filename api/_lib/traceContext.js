@@ -19,16 +19,57 @@ export function currentRequestTrace() { return context.getStore() || null }
 
 // Local service events reach the Electron diagnostic store. Hosted services
 // retain their structured logs separately from desktop Operations.
-export function emitRequestDiagnostic(component, event, fields = {}, level = 'info') {
-  const requestId = currentRequestTrace()?.requestId
-  const row = { ts: new Date().toISOString(), component, event, level, ...fields, ...(requestId ? { requestId } : {}) }
+//
+// Stream-by-level routing: hosted collectors (Railway) derive the log level
+// from the stream — stdout reads as info, stderr as error. Warning/info rows
+// therefore go to stdout and only `error` rows to stderr, with the true
+// severity kept in the structured `level` field. Reserve stderr for
+// unrecovered failures; an informational line written there reads as a
+// false incident (this is how the dotenv banner became a boot "error").
+function emitRow(row, { hostedOnly }) {
   try {
     if (typeof process.send === 'function') process.send({ type: 'diagnostic', row })
     else if (process.parentPort) process.parentPort.postMessage({ type: 'diagnostic', row })
-    else if (isEnabledEnvValue(process.env.MOCKMATE_HOSTED)) {
-      console.log(JSON.stringify(row))
+    else if (!hostedOnly || isEnabledEnvValue(process.env.MOCKMATE_HOSTED)) {
+      if (row.level === 'error') console.error(JSON.stringify(row))
+      else console.log(JSON.stringify(row))
     }
   } catch {}
+}
+
+export function emitRequestDiagnostic(component, event, fields = {}, level = 'info') {
+  const requestId = currentRequestTrace()?.requestId
+  emitRow({ ts: new Date().toISOString(), component, event, level, ...fields, ...(requestId ? { requestId } : {}) }, { hostedOnly: true })
+}
+
+// General-purpose structured log line for warnings and notices that must be
+// visible in every runtime (hosted streams, desktop IPC diagnostics, or a
+// local terminal). Unlike emitRequestDiagnostic it is never silently dropped
+// outside hosted mode.
+export function logEvent(level, component, event, fields = {}) {
+  const requestId = currentRequestTrace()?.requestId
+  emitRow({ ts: new Date().toISOString(), component, event, level, ...fields, ...(requestId ? { requestId } : {}) }, { hostedOnly: false })
+}
+
+let consoleWarnRerouted = false
+const formatConsoleArg = arg => {
+  if (arg instanceof Error) return `${arg.name}: ${arg.message}`
+  if (typeof arg === 'string') return arg
+  try { return JSON.stringify(arg) } catch { return String(arg) }
+}
+
+// Node sends the warn-level console method to stderr, so hosted collectors
+// file every warning as an error. Third-party libraries (rate limiting, SDKs)
+// warn through it at import time and at runtime; reroute those calls to
+// structured stdout warn events so only genuine errors land on stderr.
+// Idempotent. Our own code must call logEvent instead of the warn method —
+// that is enforced by scripts/verify-backend-packaging.mjs.
+export function rerouteConsoleWarn() {
+  if (consoleWarnRerouted) return
+  consoleWarnRerouted = true
+  console.warn = (...args) => {
+    logEvent('warn', 'console', 'library_warning', { message: args.map(formatConsoleArg).join(' ').slice(0, 1000) })
+  }
 }
 
 // Only authenticated server middleware can install this policy.

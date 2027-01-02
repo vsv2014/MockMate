@@ -1,3 +1,5 @@
+import { logEvent } from '../../api/_lib/traceContext.js'
+
 // Minimal email delivery — no SDK, just fetch.
 // Returns { delivered: 'email' | 'console' | 'unavailable' }.
 function escapeHtml(value) {
@@ -31,7 +33,7 @@ async function deliverEmail({ to, subject, html, tag, link }) {
   }
 
   const domain = String(to || '').split('@')[1] || '?'
-  console.error(`[${tag}] delivery unavailable (email domain=${domain}; link redacted)`)
+  logEvent('warn', 'mailer', 'delivery_unavailable', { tag, domain })
   return { delivered: 'unavailable' }
 }
 

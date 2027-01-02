@@ -3,6 +3,7 @@
 // atomic durable owner/operation store with approved vendor budget reservations,
 // independent cost reconciliation and account-deletion fencing.
 import { practiceMeetingPlatform, requireAgentCallConsent, validAgentCallId } from './agentCallTransport.js'
+import { logEvent } from '../../../api/_lib/traceContext.js'
 
 const LEDGER_METHODS = ['reserveStart', 'markDispatched', 'releaseUndispatched', 'recordProviderCall', 'markReconciliation', 'getOwned', 'claimEnd', 'recordProviderEnd']
 const STATUSES = new Set(['created', 'bot_joining', 'bot_joining_meeting', 'bot_waiting_room', 'bot_ready', 'ended', 'error'])
@@ -45,7 +46,7 @@ export function createAgentCallPilot({ enabled = false, ledger, transport, isCur
   async function reconcile(key, callId) {
     // A failed reconciliation write must leave the earlier durable dispatch or
     // termination claim intact for operator recovery; never release it here.
-    try { await ledger.markReconciliation({ ...key, ...(validAgentCallId(callId) ? { callId } : {}) }) } catch {}
+    try { await ledger.markReconciliation({ ...key, ...(validAgentCallId(callId) ? { callId } : {}) }) } catch (error) { logEvent('warn', 'agent-call-pilot', 'reconciliation_mark_failed', { message: String(error?.message || error).slice(0, 200) }) }
   }
 
   async function start(ownerId, practiceId, input) {

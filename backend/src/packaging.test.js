@@ -89,4 +89,50 @@ describe('backend container packaging', () => {
     expect(ignore).toMatch(/^node_modules$/m)
     expect(ignore).toMatch(/^\.git$/m)
   })
+
+  it('keeps dotenv startup banners off stderr so clean boots do not log false errors', () => {
+    const server = fs.readFileSync(path.join(ROOT, 'backend/server.js'), 'utf8')
+    expect(server).toMatch(/dotenv\.config\(\{[^}]*\bquiet:\s*true\b/s)
+    const railway = fs.readFileSync(path.join(ROOT, 'railway.toml'), 'utf8')
+    expect(railway).toMatch(/DOTENV_QUIET\s*=\s*"true"/)
+    const dockerfile = fs.readFileSync(path.join(ROOT, 'backend/Dockerfile'), 'utf8')
+    expect(dockerfile).toMatch(/DOTENV_QUIET=true/)
+  })
+
+  it('keeps warnings off stderr in hosted code (Railway logs stderr as error)', () => {
+    const walk = dir => fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true }).flatMap(entry => {
+      const rel = path.join(dir, entry.name)
+      if (entry.isDirectory()) return walk(rel)
+      return /\.(js|cjs|mjs)$/.test(entry.name) && !entry.name.includes('.test.') ? [rel] : []
+    })
+    const files = [...walk('backend/src'), ...walk('api'), ...walk('shared'), 'backend/server.js', 'backend/server-entry.cjs']
+    const offenders = files.filter(f => /console\.warn\s*\(/.test(fs.readFileSync(path.join(ROOT, f), 'utf8')))
+    expect(offenders).toEqual([])
+  })
+
+  it('installs fatal/warning handlers and the hosted warn reroute before route modules', () => {
+    const server = fs.readFileSync(path.join(ROOT, 'backend/server.js'), 'utf8')
+    expect(server).toMatch(/process\.on\('unhandledRejection'/)
+    expect(server).toMatch(/process\.on\('uncaughtException'/)
+    expect(server).toMatch(/process\.on\('warning'/)
+    const routingAt = server.indexOf('./src/consoleRouting.js')
+    expect(routingAt).toBeGreaterThan(-1)
+    expect(routingAt).toBeLessThan(server.search(/from '\.\/src\/routes\//))
+    const dockerfile = fs.readFileSync(path.join(ROOT, 'backend/Dockerfile'), 'utf8')
+    expect(dockerfile).toMatch(/NODE_OPTIONS=--no-warnings/)
+    expect(server).toMatch(/createErrorHandler\(\)/)
+    const railway = fs.readFileSync(path.join(ROOT, 'railway.toml'), 'utf8')
+    expect(railway).toMatch(/NODE_OPTIONS\s*=\s*"--no-warnings"/)
+  })
+
+  it('keeps previously-silent failure paths loud', () => {
+    const readRel = rel => fs.readFileSync(path.join(ROOT, rel), 'utf8')
+    expect(readRel('backend/src/routes/auth.js')).not.toMatch(/catch\s*\{\s*res\.json\(\{\s*ok:\s*true/)
+    expect(readRel('backend/src/commercialService.js')).not.toMatch(/\.catch\(\(\) => \{\}\)/)
+    expect(readRel('api/_lib/jobs.js')).not.toMatch(/\.catch\(\(\) => \[\]\)/)
+    expect(readRel('backend/src/partnerStore.js')).not.toMatch(/\.lean\(\)\.catch\(/)
+    for (const rel of ['backend/src/routes/agentCall.js', 'backend/src/routes/institutional.js', 'backend/src/routes/reactiveResume.js', 'backend/src/routes/commercial.js', 'backend/src/routes/sproutsJobs.js']) {
+      expect(readRel(rel)).toMatch(/logEvent\(/)
+    }
+  })
 })

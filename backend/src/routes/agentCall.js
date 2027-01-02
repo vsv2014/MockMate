@@ -6,6 +6,7 @@
 // transcripts stay in memory until the user explicitly reviews them and
 // requests a feedback draft for the existing metered evaluation path.
 import crypto from 'crypto'
+import { logEvent } from '../../../api/_lib/traceContext.js'
 import { requireAgentCallConsent, practiceMeetingPlatform } from '../partners/agentCallTransport.js'
 import { isPartnerOwnerCurrent } from '../partners/partnerOwners.js'
 
@@ -14,17 +15,20 @@ const PRACTICE_RE = /^[a-zA-Z0-9_-]{12,100}$/
 
 function fail(res, error) {
   const message = String(error?.message || '')
-  if (/ownership/i.test(message)) return res.status(403).json({ error: 'Call ownership not confirmed.' })
-  if (/consent|disclosure|meeting|Invalid practice|purpose/i.test(message)) {
-    return res.status(400).json({ error: 'Practice purpose, participant consent, provider disclosure and a supported meeting link are required.' })
+  let status = 503
+  let body = { error: 'AgentCall practice is unavailable for this account.' }
+  if (/ownership/i.test(message)) { status = 403; body = { error: 'Call ownership not confirmed.' } }
+  else if (/consent|disclosure|meeting|Invalid practice|purpose/i.test(message)) {
+    status = 400
+    body = { error: 'Practice purpose, participant consent, provider disclosure and a supported meeting link are required.' }
+  } else if (/reconciliation/i.test(message)) {
+    body = { error: 'Provider state needs manual reconciliation. Do not automatically retry.' }
+  } else if (/budget|active call|slot|already|not ready|in progress/i.test(message)) {
+    status = 409
+    body = { error: 'An active practice call or pending speech already exists for this account.' }
   }
-  if (/reconciliation/i.test(message)) {
-    return res.status(503).json({ error: 'Provider state needs manual reconciliation. Do not automatically retry.' })
-  }
-  if (/budget|active call|slot|already|not ready|in progress/i.test(message)) {
-    return res.status(409).json({ error: 'An active practice call or pending speech already exists for this account.' })
-  }
-  return res.status(503).json({ error: 'AgentCall practice is unavailable for this account.' })
+  logEvent(status >= 500 ? 'error' : 'warn', 'agent-call', 'request_failed', { status, message: message.slice(0, 300) })
+  return res.status(status).json(body)
 }
 
 export function registerAgentCallRoutes(app, { requireAuth, pilot = null, ledger = null, createVoiceSession = null } = {}) {

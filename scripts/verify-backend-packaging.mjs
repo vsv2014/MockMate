@@ -106,6 +106,85 @@ check(/HOST\s*=\s*"0\.0\.0\.0"/.test(railway), 'railway.toml must set HOST=0.0.0
 check(/MOCKMATE_HOSTED\s*=\s*"1"/.test(railway), 'railway.toml must set MOCKMATE_HOSTED=1')
 check(/TRUST_PROXY_HOPS\s*=\s*"1"/.test(railway), 'railway.toml must set TRUST_PROXY_HOPS=1')
 
+/* ── Startup logging hygiene ────────────────────────────────────────────────── */
+
+// dotenv 18 writes "◇ injected env (0) from ..." to stderr even when no .env
+// exists. Railway classifies stderr as error-level logs, so an unquieted call
+// produces a false "error" entry on every clean deployment boot.
+check(/dotenv\.config\(\{[^}]*\bquiet:\s*true\b/s.test(serverJs),
+  'backend/server.js must pass quiet: true to dotenv.config so startup banners do not land on stderr')
+check(/DOTENV_QUIET\s*=\s*"true"/.test(railway),
+  'railway.toml must set DOTENV_QUIET=true as defense-in-depth against stderr startup banners')
+check(/DOTENV_QUIET=true/.test(dockerfile),
+  'Dockerfile must set DOTENV_QUIET=true so non-Railway container runs also stay quiet')
+
+/* ── Hosted logging hygiene ─────────────────────────────────────────────────── */
+
+// Hosted collectors (Railway) tag stderr lines as errors, and Node sends the
+// warn-level console method to stderr. Hosted code must therefore never call
+// it: warnings/notices go through logEvent (structured JSON on stdout, see
+// api/_lib/traceContext.js), third-party library warnings are rerouted by
+// backend/src/consoleRouting.js, and stderr is reserved for unrecovered
+// failures via console.error. Boot-time and failover warnings were previously
+// logged as false Railway "errors" through exactly this path.
+function walkCodeFiles(dir) {
+  const out = []
+  for (const entry of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
+    const rel = path.join(dir, entry.name)
+    if (entry.isDirectory()) out.push(...walkCodeFiles(rel))
+    else if (/\.(js|cjs|mjs)$/.test(entry.name) && !entry.name.includes('.test.')) out.push(rel)
+  }
+  return out
+}
+const warnCallSites = []
+const censusFiles = [
+  ...walkCodeFiles('backend/src'),
+  ...walkCodeFiles('api'),
+  ...walkCodeFiles('shared'),
+  'backend/server.js',
+  'backend/server-entry.cjs',
+]
+for (const file of censusFiles) {
+  read(file).split('\n').forEach((line, i) => {
+    if (/console\.warn\s*\(/.test(line)) warnCallSites.push(`${file}:${i + 1}`)
+  })
+}
+check(warnCallSites.length === 0,
+  `hosted code must not call console.warn (stderr reads as error on Railway); use logEvent. Found: ${warnCallSites.slice(0, 10).join(', ')}`)
+
+// The reroute must be installed before any module that instantiates rate
+// limiters or SDKs can emit import-time warnings.
+const routingImportAt = serverJs.indexOf('./src/consoleRouting.js')
+const firstRouteImportAt = serverJs.search(/from '\.\/src\/routes\//)
+check(routingImportAt !== -1 && (firstRouteImportAt === -1 || routingImportAt < firstRouteImportAt),
+  'backend/server.js must import ./src/consoleRouting.js before any route module so import-time library warnings are rerouted')
+
+// Fatal/warning safety net: structured log + exit(1) instead of raw stderr dumps.
+check(/process\.on\('unhandledRejection'/.test(serverJs), 'backend/server.js must handle unhandledRejection with a structured fatal log')
+check(/process\.on\('uncaughtException'/.test(serverJs), 'backend/server.js must handle uncaughtException with a structured fatal log')
+check(/process\.on\('warning'/.test(serverJs), 'backend/server.js must reroute Node process warnings when --no-warnings is set')
+check(/NODE_OPTIONS=--no-warnings/.test(dockerfile), 'Dockerfile must set NODE_OPTIONS=--no-warnings (paired with the server.js warning listener)')
+check(/NODE_OPTIONS\s*=\s*"--no-warnings"/.test(railway), 'railway.toml must set NODE_OPTIONS=--no-warnings for the Nixpacks fallback path (paired with the server.js warning listener)')
+check(/createErrorHandler\(\)/.test(serverJs), 'backend/server.js must register the JSON error handler (createErrorHandler) after all routes')
+
+/* ── Silent-failure guards ──────────────────────────────────────────────────── */
+
+// Failure paths that must stay loud: enumeration-proof auth recovery answers
+// ok:true either way, but the catch must log server-side; growth-event and
+// jobs-source promises must not swallow into empty catches/defaults; a Mongo
+// read must not masquerade as not-found via catch-to-null.
+check(!/catch\s*\{\s*res\.json\(\{\s*ok:\s*true/.test(read('backend/src/routes/auth.js')),
+  'auth recovery catches must log failures server-side (uniform ok:true response is intentional, silence is not)')
+check(!/\.catch\(\(\) => \{\}\)/.test(read('backend/src/commercialService.js')),
+  'commercialService growth-event promises must not use empty catches')
+check(!/\.catch\(\(\) => \[\]\)/.test(read('api/_lib/jobs.js')),
+  'jobs source fetches must log failures instead of catch-to-empty')
+check(!/\.lean\(\)\.catch\(/.test(read('backend/src/partnerStore.js')),
+  'partnerStore Mongo reads must not catch-to-null (DB failure is not not-found)')
+for (const helperFile of ['backend/src/routes/agentCall.js', 'backend/src/routes/institutional.js', 'backend/src/routes/reactiveResume.js', 'backend/src/routes/commercial.js', 'backend/src/routes/sproutsJobs.js']) {
+  check(/logEvent\(/.test(read(helperFile)), `${helperFile} fail() helper must log failures via logEvent`)
+}
+
 // No duplicate keys inside a table.
 const seen = new Map()
 let table = 'root'

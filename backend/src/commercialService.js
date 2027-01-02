@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import { store } from './store.js'
+import { logEvent } from '../../api/_lib/traceContext.js'
 import {
   commissionConfig, commissionFor, commissionRefundAdjustment, getCreditPack,
   hashGrowthSession, normalizeAttribution, normalizeCode, normalizeGrowthEvent,
@@ -81,7 +82,7 @@ export async function claimReferral(userIdOrInput, input = {}) {
   await recordGrowthEvent({
     userId: id, event: 'referral', internal: true, sessionId: `referral:${id}`,
     eventId: `referral:${id}`, attribution,
-  }).catch(error => console.error('[commercial] referral growth event failed:', error?.message || error))
+  }).catch(error => logEvent('warn', 'commercial', 'referral_growth_event_failed', { message: String(error?.message || error).slice(0, 300) }))
   return { claim: result.record, alreadyClaimed: false }
 }
 
@@ -224,12 +225,12 @@ export async function recordSettlement(input = {}) {
   }
 
   const sessionId = `revenue:${provider}:${eventId}`
-  await recordGrowthEvent({ userId, event: 'payment_verified', internal: true, sessionId, eventId: `payment:${provider}:${eventId}`, attribution: { utm_source: record.data.attributionSource } }).catch(() => {})
+  await recordGrowthEvent({ userId, event: 'payment_verified', internal: true, sessionId, eventId: `payment:${provider}:${eventId}`, attribution: { utm_source: record.data.attributionSource } }).catch(error => logEvent('warn', 'commercial', 'growth_event_failed', { event: 'payment_verified', message: String(error?.message || error).slice(0, 300) }))
   if (record.data.purchaseKind === 'subscription') {
-    await recordGrowthEvent({ userId, event: 'upgrade', internal: true, sessionId, eventId: `upgrade:${provider}:${eventId}` }).catch(() => {})
+    await recordGrowthEvent({ userId, event: 'upgrade', internal: true, sessionId, eventId: `upgrade:${provider}:${eventId}` }).catch(error => logEvent('warn', 'commercial', 'growth_event_failed', { event: 'upgrade', message: String(error?.message || error).slice(0, 300) }))
   }
   if (priorPurchases > 0) {
-    await recordGrowthEvent({ userId, event: 'repeat_purchase', internal: true, sessionId, eventId: `repeat:${provider}:${eventId}` }).catch(() => {})
+    await recordGrowthEvent({ userId, event: 'repeat_purchase', internal: true, sessionId, eventId: `repeat:${provider}:${eventId}` }).catch(error => logEvent('warn', 'commercial', 'growth_event_failed', { event: 'repeat_purchase', message: String(error?.message || error).slice(0, 300) }))
   }
   return { record: saved.record, duplicate: false, promoAccepted }
 }
@@ -281,7 +282,7 @@ export async function recordRefund(input = {}) {
   await recordGrowthEvent({
     userId: record.userId, event: 'refund', internal: true, sessionId: `refund:${provider}:${eventId}`,
     eventId: `refund:${provider}:${eventId}`,
-  }).catch(() => {})
+  }).catch(error => logEvent('warn', 'commercial', 'growth_event_failed', { event: 'refund', message: String(error?.message || error).slice(0, 300) }))
   return { record: saved.record, duplicate: false, commissionAdjustmentMinor: adjustment, creditsFrozen }
 }
 
