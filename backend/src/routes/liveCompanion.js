@@ -4,6 +4,7 @@ import { rateLimit } from 'express-rate-limit'
 import mongoose from 'mongoose'
 import { LiveCompanion } from '../models/LiveCompanion.js'
 import { requireAuth } from '../middleware/auth.js'
+import { requireEntitlement } from '../middleware/entitlement.js'
 import {
   COMPANION_CODE_ALPHABET,
   formatCompanionCode as formatSharedCompanionCode,
@@ -69,7 +70,11 @@ export function sanitizeCompanionSnapshot(body = {}, now = new Date()) {
   return sanitizeSharedCompanionSnapshot(body, now)
 }
 
-router.post('/pairings', requireAuth, async (req, res) => {
+// Phone companion is a paid-tier feature in the commercial catalog
+// (`phoneCompanion`). The gate is flag-gated and off by default: with
+// MOCKMATE_ENFORCE_ENTITLEMENTS unset it is a pass-through, so today's access is
+// unchanged and docs/ENTITLEMENTS.md keeps calling this row `client`.
+router.post('/pairings', requireAuth, requireEntitlement('phoneCompanion'), async (req, res) => {
   try {
     const code = makeCompanionCode()
     const now = Date.now()

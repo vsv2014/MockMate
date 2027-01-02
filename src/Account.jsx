@@ -2,7 +2,9 @@ import { workspaceTextSize } from './lib/typography.js'
 import React, { useState, useEffect } from 'react'
 import { startCheckout, openBillingPortal, deleteAccount, getReferralDashboard } from './auth/api'
 import { buildAccountExport } from './lib/accountExport.js'
-import { PLANS, isPaidPlan, normalizePlanId, planLabelFor } from '../shared/commercial/catalog.js'
+import {
+  PLANS, formatAmountMinor, formatCount, isPaidPlan, normalizePlanId, planLabelFor, priceFor,
+} from '../shared/commercial/catalog.js'
 import { downloadTextFile } from './lib/clipboard.js'
 import { T } from './auth/tokens'
 import InstitutionalPilotPanel from './InstitutionalPilotPanel'
@@ -14,6 +16,13 @@ import InstitutionalPilotPanel from './InstitutionalPilotPanel'
 const FALLBACK = Object.freeze(Object.fromEntries(Object.entries(PLANS).map(([id, plan]) => [
   id, Object.freeze({ llmCalls: plan.allowances.llmCalls, sttSeconds: plan.allowances.sttSeconds }),
 ])))
+// The offer the upgrade button makes, derived from the catalog so the app can
+// never advertise a price or allowance the server does not hold.
+const UPGRADE_TARGET = 'pro'
+const UPGRADE_PRICE = priceFor({ planId: UPGRADE_TARGET, interval: 'month' })
+const UPGRADE_LABEL = PLANS[UPGRADE_TARGET].label
+const UPGRADE_SUMMARY = `${formatCount(PLANS[UPGRADE_TARGET].allowances.llmCalls)} AI units and ${formatCount(Math.round(PLANS[UPGRADE_TARGET].allowances.sttSeconds / 60))} minutes a month`
+const UPGRADE_BUTTON = `⚡ Upgrade to ${UPGRADE_LABEL} — ${formatAmountMinor(UPGRADE_PRICE.amountMinor, UPGRADE_PRICE.currency)}/month`
 const PRICING_URL = 'https://mock-mate-theta-nine.vercel.app/pricing.html'
 function openPricing() {
   if (typeof window === 'undefined') return
@@ -149,8 +158,8 @@ export default function Account({ auth, onManageKeys }) {
         {planId !== 'pro' && (
           auth?.billing?.stripeCheckout ? (
             <>
-              <button onClick={upgrade} disabled={billingBusy} style={{ ...upgradeBtn, opacity: billingBusy ? 0.6 : 1, cursor: billingBusy ? 'default' : 'pointer' }}>{billingBusy ? 'Opening checkout…' : '⚡ Upgrade to Pro'}</button>
-              <div style={{ fontSize: workspaceTextSize(10), color: T.text3, textAlign: 'center', marginTop: 6 }}>Configured plan quota; cancel anytime through the billing portal.</div>
+              <button onClick={upgrade} disabled={billingBusy} style={{ ...upgradeBtn, opacity: billingBusy ? 0.6 : 1, cursor: billingBusy ? 'default' : 'pointer' }}>{billingBusy ? 'Opening checkout…' : UPGRADE_BUTTON}</button>
+              <div style={{ fontSize: workspaceTextSize(10), color: T.text3, textAlign: 'center', marginTop: 6 }}>{UPGRADE_SUMMARY} · cancel anytime through the billing portal.</div>
             </>
           ) : (
             <>

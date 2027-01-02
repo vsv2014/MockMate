@@ -27,9 +27,20 @@ call, and BYOK plans carry zero managed units.
 **Known gap (stated, not hidden):** the hosted-collaboration rows marked
 `client` — connectors, Duo/Room, phone companion — are visible only in the UI and
 require an authenticated hosted account, but they are *not* yet plan-gated on the
-server. Adding `requireEntitlement(feature)` middleware and its red/green tests is
-the next action before any of those features is advertised as a paid benefit.
-Do not sell the gap as a server-enforced entitlement.
+server. Do not sell the gap as a server-enforced entitlement.
+
+The server half of that gate now exists and is **off by default**:
+`backend/src/middleware/entitlement.js` (`requireEntitlement(feature)`) resolves
+the account's effective plan and refuses a plan that does not include the
+feature, with deterministic behaviour — 401 when there is no usable account, 503
+(never 401/403) when the plan cannot be read, 403 `ENTITLEMENT_REQUIRED` when the
+plan genuinely lacks the feature, and a construction-time throw for an unknown
+feature so a typo fails a deploy instead of denying everyone. It is wired to the
+phone-companion pairing route and stays a pass-through unless the owner sets
+`MOCKMATE_ENFORCE_ENTITLEMENTS=1`. Turning it on for a visible feature is a
+product decision with customer impact (a free-tier account that can pair a phone
+today would stop being able to), and the `client`/`server` column above is only
+updated once that decision is made and verified in a deployment.
 
 ## Matrix
 
