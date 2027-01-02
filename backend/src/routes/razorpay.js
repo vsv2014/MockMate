@@ -49,6 +49,7 @@ async function activateOrder(order, payment) {
   }
   const user = notes.mockmateUserId ? await store().findUserById(notes.mockmateUserId).catch(() => null) : null
   if (user) await activateCreditPurchase({ provider: 'razorpay', eventId: order.id, userId: user.id, pack })
+  else console.error(`[razorpay] UNATTRIBUTED paid order ${order.id}: money captured, no account linked, no credits granted. Manual review required (docs/PAYMENT_RECONCILIATION.md).`)
   await recordSettlement({
     provider: 'razorpay', eventId: order.id, userId: user?.id || null,
     purchaseKind: 'credit', currency: pack.currency, grossMinor: pack.amountMinor,
@@ -85,9 +86,15 @@ async function syncSubscription(eventType, entity, paymentEntity, request) {
     ? { record: await store().updateCommercialRecord(recordId, { data }), created: false }
     : await store().putCommercialRecord({ id: recordId, kind: 'subscription', userId, referrerUserId: null, data })
   const record = saved.record
-  if (!userId) return { activated: false, reason: 'subscription_owner_missing', record }
+  if (!userId) {
+    console.error(`[razorpay] UNATTRIBUTED subscription ${entity.id}: no owner in notes, no plan granted. Manual review required (docs/PAYMENT_RECONCILIATION.md).`)
+    return { activated: false, reason: 'subscription_owner_missing', record }
+  }
   const user = await store().findUserById(userId).catch(() => null)
-  if (!user) return { activated: false, reason: 'subscription_owner_missing', record }
+  if (!user) {
+    console.error(`[razorpay] UNATTRIBUTED subscription ${entity.id}: no account linked, no plan granted. Manual review required (docs/PAYMENT_RECONCILIATION.md).`)
+    return { activated: false, reason: 'subscription_owner_missing', record }
+  }
 
   if (eventType === 'subscription.charged') {
     if (!paymentEntity?.id) return { activated: false, reason: 'missing_payment', record }
