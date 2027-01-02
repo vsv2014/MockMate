@@ -18,7 +18,7 @@ MockMate is a desktop-first AI workspace for interview preparation, practice, se
 Published 2026-12-03 from `e411dcf`. This is an unsigned, isolated Windows x64 prerelease, BYOK-only and manually updated. Windows SmartScreen may warn or block it. Verify the checksum before installing. There is no current public macOS or Linux installer. The source manifest version is 1.8.0; changes merged after this preview are not included in its installer.
 <!-- product-release:end -->
 
-**v1.8.0 source — not publicly released.** No 1.8.0 Windows, Android or iOS builds have been made yet. The earlier v1.7.1 test builds do not include the newest changes. A physical iPhone requires Apple signing/provisioning. [v1.7.1 tester guide](docs/TEST_RELEASE_v1.7.1.md) · [Builds](https://github.com/vsv2014/MockMate/actions)
+**v1.8.0 source — not publicly released.** No 1.8.0 Windows, Android or iOS builds have been made yet. A physical iPhone requires Apple signing/provisioning. [Builds](https://github.com/vsv2014/MockMate/actions)
 
 GitHub Releases lists published builds. The validation record tracks which functions have been checked on each exact build, including outstanding Windows and macOS installer, audio, capture, and update tests. [All releases](https://github.com/vsv2014/MockMate/releases) · [Validation record](docs/evidence/VALIDATION_STATUS.md)
 

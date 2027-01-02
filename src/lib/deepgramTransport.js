@@ -204,7 +204,8 @@ export async function requestDeepgramToken({
 } = {}) {
   const cached = cacheRef?.current
   if (
-    cached?.tokenRes?.access_token
+    isCurrent()
+    && cached?.tokenRes?.access_token
     && Number.isFinite(cached.expiresAt)
     && cached.expiresAt > Date.now() + TOKEN_REFRESH_SAFETY_MS
   ) {

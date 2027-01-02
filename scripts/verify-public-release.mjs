@@ -38,6 +38,11 @@ for (const id of ['nav-download', 'hero-download', 'cta-download', 'mobile-downl
 if (candidate) {
   const marker = 'v' + candidate.version + ' native test candidate — not publicly released'
   for (const file of [landing, dashboard, readme, read('public/download.html'), read('public/changelog.html')]) verify(file.includes(marker), 'missing coordinated candidate disclosure')
+} else {
+  const staleCandidate = /v1\.7\.1(?: native)?(?: is a | )?test candidate|Web v1\.7\.1 deployed|Earlier v1\.7\.1 test builds|v1\.7\.1 tester guide/
+  for (const [name, content] of [['landing', landing], ['download', read('public/download.html')], ['changelog', read('public/changelog.html')], ['README', readme]]) {
+    verify(!staleCandidate.test(content), name + ' has a stale test-candidate claim without testCandidate metadata')
+  }
 }
 verify(dashboard.includes(r.checksum) && readme.includes(r.installer) && readme.includes(r.checksum), 'checksum or installer link missing')
 verify(landing.includes('NEW IN SOURCE · NOT IN THE PUBLISHED INSTALLER') && p.sourceFeatures.designRehearsal.availability === 'source-only' && readme.includes('not included in the December 3 installer'), 'source-only feature disclosure missing')

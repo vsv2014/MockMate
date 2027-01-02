@@ -1,4 +1,6 @@
-import { envFlag } from '../hostedConfig.js'
+import { envFlag, isPublicBind } from '../hostedConfig.js'
+import { appendQueryParameter, makeAuthEmailLink } from '../authLinks.js'
+import { billingCapabilities } from '../billingConfig.js'
 import { Router } from 'express'
 import bcrypt from 'bcryptjs'
 import crypto from 'crypto'
@@ -23,6 +25,23 @@ const passwordError = password => {
   return null
 }
 
+function authLink(kind, token) {
+  const verify = kind === 'verify'
+  const configured = verify
+    ? process.env.VERIFY_URL_BASE || process.env.RESET_URL_BASE
+    : process.env.RESET_URL_BASE
+  const hosted = envFlag('MOCKMATE_HOSTED') || isPublicBind()
+  const production = hosted || process.env.NODE_ENV === 'production'
+  if (!configured && production) {
+    throw Object.assign(new Error(`${kind} email link base is not configured`), { code: 'AUTH_LINK_NOT_CONFIGURED' })
+  }
+  const fallback = verify ? 'http://localhost:5174/verify.html' : 'http://localhost:5174/reset.html'
+  return makeAuthEmailLink(configured || fallback, verify ? 'verify_token' : 'token', token, {
+    requireHttps: production,
+    allowLoopbackHttp: !production,
+  })
+}
+
 function limiter(limit, message) {
   return rateLimit({ windowMs: 15 * 60 * 1000, limit, standardHeaders: true, legacyHeaders: false, message: { error: message } })
 }
@@ -41,6 +60,9 @@ router.post('/signup', signupLimiter, async (req, res) => {
     const passwordHash = await bcrypt.hash(password, 12)
     const verifyRequired = requireEmailVerification()
     const rawVerify = crypto.randomBytes(32).toString('hex')
+    // Resolve the link before creating the account. A missing production base
+    // must not leave a new user unable to verify because of a localhost fallback.
+    const verifyLink = verifyRequired ? authLink('verify', rawVerify) : null
     const user = await store().createUser({
       email,
       passwordHash,
@@ -56,10 +78,9 @@ router.post('/signup', signupLimiter, async (req, res) => {
       console.warn('[signup] referral attribution not claimed:', error.code || error.message)
     })
     if (verifyRequired) {
-      const base = process.env.VERIFY_URL_BASE || process.env.RESET_URL_BASE || 'http://localhost:5174/verify.html'
       // Never swallow delivery failures: with REQUIRE_EMAIL_VERIFICATION on, an undelivered
       // email means this user is locked out until they resend — make that loud in the logs.
-      const delivery = await sendVerificationEmail(user.email, `${base}?verify_token=${rawVerify}`)
+      const delivery = await sendVerificationEmail(user.email, verifyLink)
         .catch((e) => { console.error('[signup] verification email send threw:', e?.message); return { delivered: 'failed' } })
       if (delivery?.delivered !== 'email' && delivery?.delivered !== 'console') {
         console.error(`[signup] verification email NOT delivered (${delivery?.delivered || 'unknown'}) for user ${user.id}; account cannot verify until delivery is restored`)
@@ -72,6 +93,9 @@ router.post('/signup', signupLimiter, async (req, res) => {
     res.status(201).json({ token: signToken(user.id, user.tokenVersion || 0), user: toSafeUser(user) })
   } catch (error) {
     if (error?.status === 409 || error?.code === 11000 || error?.code === 'USER_EXISTS') return res.status(409).json({ error: 'An account with this email already exists' })
+    if (error?.code === 'AUTH_LINK_NOT_CONFIGURED' || error?.code === 'AUTH_LINK_INVALID') {
+      return res.status(503).json({ error: 'Email verification is not configured on this server. Please contact the deployment owner.' })
+    }
     res.status(500).json({ error: 'Could not create your account. Please try again.' })
   }
 })
@@ -107,12 +131,26 @@ router.post('/resend-verification', recoveryLimiter, async (req, res) => {
     const user = email ? await store().findUserByEmail(email) : null
     if (user && !user.emailVerified) {
       const rawVerify = crypto.randomBytes(32).toString('hex')
+      const link = authLink('verify', rawVerify)
+      const previous = { verifyTokenHash: user.verifyTokenHash || null, verifyTokenExp: user.verifyTokenExp || null }
       await store().updateUser(user.id, { verifyTokenHash: sha256(rawVerify), verifyTokenExp: Date.now() + VERIFY_TTL_MS })
-      const base = process.env.VERIFY_URL_BASE || process.env.RESET_URL_BASE || 'http://localhost:5174/verify.html'
-      const delivery = await sendVerificationEmail(user.email, `${base}?verify_token=${rawVerify}`)
-        .catch((e) => { console.error('[resend-verification] send threw:', e?.message); return { delivered: 'failed' } })
+      let delivery
+      try { delivery = await sendVerificationEmail(user.email, link) }
+      catch (e) {
+        console.error('[resend-verification] send threw:', e?.message)
+        delivery = { delivered: 'failed' }
+      }
       if (delivery?.delivered !== 'email' && delivery?.delivered !== 'console') {
         console.error(`[resend-verification] verification email NOT delivered (${delivery?.delivered || 'unknown'}) for user ${user.id}`)
+        // Do not invalidate a usable link when the replacement could not be
+        // delivered. If even the old token cannot be restored, clear the new
+        // credential rather than leaving an unannounced valid link.
+        try { await store().updateUser(user.id, previous) } catch (restoreError) {
+          console.error('[resend-verification] could not restore previous token:', restoreError?.message)
+          try { await store().updateUser(user.id, { verifyTokenHash: null, verifyTokenExp: null }) } catch (clearError) {
+            console.error('[resend-verification] could not invalidate undelivered token:', clearError?.message)
+          }
+        }
       }
     }
     res.json({ ok: true })
@@ -133,11 +171,7 @@ router.get('/me', requireAuth, async (req, res) => {
       }
       : { llmCalls: 0, sttSeconds: 0, frozen: false }
     const safeUser = { ...toSafeUser(user), plan }
-    const billing = {
-      stripeCheckout: Boolean(process.env.STRIPE_SECRET_KEY && process.env.STRIPE_PRICE_ID),
-      stripePortal: Boolean(process.env.STRIPE_SECRET_KEY),
-      razorpayCheckout: Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET),
-    }
+    const billing = billingCapabilities()
     res.json({ user: safeUser, plan, usage: { period: usage.period, llmCalls: usage.llmCalls || 0, sttSeconds: usage.sttSeconds || 0 }, limits: { llmCalls: limit.llmCalls, sttSeconds: limit.sttSeconds }, credits, billing })
   } catch { res.status(500).json({ error: 'Could not load your account.' }) }
 })
@@ -160,12 +194,23 @@ router.post('/forgot-password', recoveryLimiter, async (req, res) => {
     const user = email ? await store().findUserByEmail(email) : null
     if (user && user.passwordHash) {
       const raw = crypto.randomBytes(32).toString('hex')
+      const link = authLink('reset', raw)
       const previous = { resetTokenHash: user.resetTokenHash || null, resetTokenExp: user.resetTokenExp || null }
       await store().updateUser(user.id, { resetTokenHash: sha256(raw), resetTokenExp: Date.now() + RESET_TTL_MS })
-      const base = process.env.RESET_URL_BASE || 'http://localhost:5174/reset.html'
-      const link = `${base}?token=${raw}`
-      const delivery = await sendResetEmail(user.email, link)
-      if (delivery?.delivered === 'unavailable') await store().updateUser(user.id, previous)
+      let delivery
+      try { delivery = await sendResetEmail(user.email, link) }
+      catch (e) {
+        console.error('[forgot-password] send threw:', e?.message)
+        delivery = { delivered: 'failed' }
+      }
+      if (delivery?.delivered !== 'email' && delivery?.delivered !== 'console') {
+        try { await store().updateUser(user.id, previous) } catch (restoreError) {
+          console.error('[forgot-password] could not restore previous token:', restoreError?.message)
+          try { await store().updateUser(user.id, { resetTokenHash: null, resetTokenExp: null }) } catch (clearError) {
+            console.error('[forgot-password] could not invalidate undelivered token:', clearError?.message)
+          }
+        }
+      }
     }
     res.json({ ok: true })
   } catch { res.json({ ok: true }) }
@@ -245,7 +290,7 @@ router.get('/google/callback', async (req, res) => {
     }
     if (!user) user = await store().createUser({ email: profile.email, googleId: profile.sub, name: profile.name || '', lastLogin: new Date().toISOString() })
     else user = await store().updateUser(user.id, { googleId: profile.sub, lastLogin: new Date().toISOString() })
-    res.redirect(`${process.env.DESKTOP_REDIRECT}?token=${encodeURIComponent(signToken(user.id, user.tokenVersion || 0))}`)
+    res.redirect(appendQueryParameter(process.env.DESKTOP_REDIRECT, 'token', signToken(user.id, user.tokenVersion || 0)))
   } catch (e) {
     console.error('[auth/google] callback failed:', e?.message || e)
     res.status(500).send('Google sign-in error')

@@ -166,6 +166,7 @@ export async function handleRazorpayEvent(event, { request = razorpayRequest } =
 
 router.post('/checkout', requireAuth, async (req, res) => {
   if (!configured()) return res.status(501).json({ error: 'Razorpay checkout is not configured on this server.' })
+  if (!process.env.RAZORPAY_WEBHOOK_SECRET) return res.status(503).json({ error: 'Razorpay checkout requires a verified webhook secret.' })
   try {
     const pack = getCreditPack(parseCreditPacks(process.env, 'razorpay'), req.body?.pack || req.body?.packId)
     if (!pack) return res.status(404).json({ error: 'That credit pack is not configured.', code: 'CREDIT_PACK_NOT_FOUND' })
@@ -199,6 +200,7 @@ router.post('/checkout', requireAuth, async (req, res) => {
 
 router.post('/subscription/checkout', requireAuth, async (req, res) => {
   if (!configured()) return res.status(501).json({ error: 'Razorpay checkout is not configured on this server.' })
+  if (!process.env.RAZORPAY_WEBHOOK_SECRET) return res.status(503).json({ error: 'Razorpay subscription checkout requires a verified webhook secret.' })
   const planId = String(process.env.RAZORPAY_SUBSCRIPTION_PLAN_ID || '').trim()
   if (!planId) return res.status(503).json({ error: 'Razorpay subscription plan is not configured.' })
   const totalCount = Number(process.env.RAZORPAY_SUBSCRIPTION_TOTAL_COUNT || 12)
