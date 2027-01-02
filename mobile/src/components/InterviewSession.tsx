@@ -358,7 +358,11 @@ export function InterviewSession({ session, draft, user, onEnd }: {
       }
       onEnd(saved)
     }
-    catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save this session.') }
+    catch (cause) {
+      // A 409 means another device changed this session. Retrying here cannot succeed, so say what to do.
+      const conflict = cause instanceof Error && /changed on another device/i.test(cause.message)
+      setError(conflict ? 'This session changed on another device, so it was not saved. Leave this screen and reopen it from History to continue.' : cause instanceof Error ? cause.message : 'Could not save this session.')
+    }
     finally { setBusy(false) }
   }
 
