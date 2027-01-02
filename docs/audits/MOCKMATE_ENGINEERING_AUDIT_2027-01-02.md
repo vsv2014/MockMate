@@ -174,11 +174,11 @@ Severity: **P0** = data loss, security or payment-integrity blocker; **P1** = fi
 - External access: Razorpay **test-mode** keys and a test subscription are needed to prove the real behavior. Mocked tests alone are not acceptance.
 
 **F-02 — P1 — Pro entitlement is effectively unlimited against a ₹1,000 price.** [V][E]
-- Evidence: `backend/src/plans.js:7` — `pro: { llmCalls: 100000, sttSeconds: 500 * 60 * 60 }`. Settlement recording passes `aiCostMinor: null` (`razorpay.js:54,107`; `billing.js:220,247`), so AI cost is not metered into revenue.
-- Arithmetic (assumption: ₹1,000/month Pro):
-  - LLM: ₹1,000 ÷ 100,000 calls = **₹0.01 per call** break-even at the quota ceiling.
-  - STT: ₹1,000 ÷ 30,000 min (500 h) = **₹0.033 per minute** break-even.
-- Interpretation: any realistic per-call model cost above ₹0.01 means a customer who uses the quota ceiling is loss-making. The repo has no measured per-call cost, so this cannot be resolved from the repo. Owner must supply real provider prices and measured tokens per call.
+- Evidence (corrected 2027-01-02): the enforced values live in `shared/commercial/catalog.js`, which `backend/src/plans.js` imports. Pro is `llmCalls: 2000`, `sttSeconds: 54000` (900 min per month), priced at ₹2,000/month. The original text cited an older `plans.js:7` value of 100000 calls and 500 h; that value is no longer in the code. Settlement recording passes `aiCostMinor: null` (`razorpay.js:54,107`; `billing.js:220,247`), so AI cost is not metered into revenue.
+- Arithmetic (catalog: ₹2,000/month Pro, corrected 2027-01-02):
+  - LLM: ₹2,000 ÷ 2,000 calls = **₹1.00 per call** break-even at the quota ceiling.
+  - STT: ₹2,000 ÷ 900 min = **₹2.22 per minute** break-even.
+- Interpretation: any realistic per-call model cost above ₹1.00 per call means a customer who uses the quota ceiling is loss-making. The repo has no measured per-call cost, so this cannot be resolved from the repo. Owner must supply real provider prices and measured tokens per call.
 - Proposed fix: before any paid managed plan, set a cost-derived cap (or use credits/passes with a hard ceiling), and make the entitlement reference a measured unit cost.
 - Acceptance: an entitlement table in the docs that states the cap, the measured cost per unit, and the margin at the cap; a test that a Pro user cannot exceed the cap.
 
@@ -555,7 +555,7 @@ The smallest product that is reliable, secure and commercially compliant enough 
 
 **Assumptions**
 - ₹1,000/month Pro (brief's hypothesis) for the break-even arithmetic.
-- 100,000 LLM calls and 500 hours of STT per month as the Pro ceiling, as coded.
+- 2,000 LLM calls and 54,000 STT seconds (900 min) per month as the Pro ceiling, per `shared/commercial/catalog.js` (corrected 2027-01-02; earlier text said 100,000 calls and 500 h).
 - Atlas free-cluster backup cost cap of $3/month, per Atlas documentation (applies only if the cluster is M0; tier unverified).
 - Railway pricing as shown on its pricing page on the audit date (third-party summaries disagree on the Free credit: $1 vs $5; the official page says $5).
 
@@ -818,7 +818,7 @@ This section records what was implemented after the roadmap. Commits are on this
 
 ### Q.3 Partial or not done, and why
 - **P1-2 refresh rotation (not done):** rotating refresh tokens need a server-side refresh store and a change in every client. That is a design change, so it was not rushed. Current bound: 30-day absolute lifetime plus logout revocation.
-- **P1-13 CSP enforcement (not done):** enforcing needs the 33 inline event handlers and inline scripts in `public/` moved out first.
+- **P1-13 CSP enforcement (not done):** enforcing needs the 31 inline `<script>` blocks on 29 pages in `public/` moved out first. Inline event attributes: 0 (verified 2027-01-02; earlier count of 33 was wrong).
 - **P1-4 full resumability (partial):** deletion is retry-safe, but there is no persisted deletion job.
 - **P1-10 alerting (partial):** logs only. No alerting channel exists in the repo (no Sentry in the hosted backend).
 
@@ -872,7 +872,7 @@ This section records what was implemented after the roadmap. Commits are on this
 - **Done since section Q:** the Mongo test fix (the test now passes, and the full suite is green at 2,881 passed). The mobile conflict message, which previously trapped users in a retry loop.
 - **Not done, and why:**
   - *Refresh-token rotation (P1-2):* changes the sign-in contract for desktop, web and mobile. It needs your authorization and device testing.
-  - *CSP enforcement (P1-13):* needs the inline scripts and 33 inline handlers moved out of `public/`, and browser testing of every page.
+  - *CSP enforcement (P1-13):* needs the 31 inline script blocks (29 pages) moved out of `public/`, and browser testing of every page.
   - *Vercel API removal (P1-6) and website migration:* gated on verification. No migration has happened.
   - *Backup and restore drill (P0-2), Razorpay and Stripe test-mode runs (P1-12), prices (P1-9), managed allowance (P1-8, needs measured cost), Vercel answer (P1-11), web sign-up decision (P1-14), Railway confirmation (P1-15), legal (P1-17):* owner or external. They need your accounts, money or decisions, and cannot be done from the repo.
   - *Resumable deletion (P1-4):* each step is idempotent, so a retry after sign-in completes the deletion. A persisted job is not needed yet.
@@ -964,7 +964,7 @@ Exceptions that need an explicit owner decision, not a silent default:
 | Public pricing page disagrees with the catalog | Open: owner decision on the price. |
 | Free-tier database without backups | Open: owner decision (runbook added). |
 | Website on a non-commercial host | Open: owner decision. |
-| CSP not enforced; inline handlers on public pages | Open: needs browser verification. |
+| CSP not enforced; inline scripts on 29 public pages | Open: needs browser verification. |
 | Last-write-wins sync on mobile | Partly fixed: revision check; no merge UI. |
 | Local-only user data (T.2) | Open: direction set in T.1; design needed. |
 
