@@ -39,3 +39,6 @@ docs/evidence/
 
 # generated pilot benchmark evidence (regenerate with: node evals/pilot/run.mjs)
 evals/pilot/out/
+
+# Local file-store state (dev only). Never commit: may contain account records.
+.data/

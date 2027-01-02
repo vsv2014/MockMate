@@ -300,6 +300,44 @@ router.post('/subscription/cancel', requireAuth, async (req, res) => {
   }
 })
 
+// Statuses in which Razorpay can still bill the customer or retry a charge.
+const OPEN_SUBSCRIPTION_STATUSES = ['created', 'authenticated', 'active', 'pending', 'halted', 'paused']
+const CLOSED_SUBSCRIPTION_STATUSES = ['cancelled', 'completed', 'expired']
+
+/**
+ * Cancel every open Razorpay subscription owned by a user. Account deletion
+ * calls this so a deleted account cannot keep being charged.
+ *
+ * Fails closed: if an open subscription cannot be cancelled and Razorpay does
+ * not report it as already closed, this throws and the caller must not delete
+ * the account. Re-running is safe: closed subscriptions are skipped.
+ */
+export async function cancelRazorpaySubscriptionsForUser(userId) {
+  const records = await store().listCommercialRecords({ kind: 'subscription', userId: String(userId), limit: 500 })
+  const open = records.filter(row => OPEN_SUBSCRIPTION_STATUSES.includes(row.data?.status) && row.data?.providerEventId)
+  if (!open.length) return { cancelled: 0 }
+  if (!configured()) {
+    throw Object.assign(new Error('Razorpay is not configured; open subscriptions cannot be cancelled'), { status: 503 })
+  }
+  let cancelled = 0
+  for (const record of open) {
+    const path = `/subscriptions/${encodeURIComponent(record.data.providerEventId)}`
+    let status
+    try {
+      const result = await razorpayRequest(`${path}/cancel`, { method: 'POST', body: {} })
+      status = result.status || 'cancelled'
+    } catch (error) {
+      // The cancel call can fail because the subscription already closed. Check before giving up.
+      const current = await razorpayRequest(path).catch(() => null)
+      if (!current || !CLOSED_SUBSCRIPTION_STATUSES.includes(current.status)) throw error
+      status = current.status
+    }
+    await store().updateCommercialRecord(record.id, { data: { ...record.data, status } })
+    cancelled += 1
+  }
+  return { cancelled }
+}
+
 export async function razorpayWebhook(req, res) {
   if (!process.env.RAZORPAY_WEBHOOK_SECRET) return res.status(503).send('Razorpay webhook secret is not configured')
   if (!verifyRazorpaySignature(req.body, req.headers['x-razorpay-signature'], process.env.RAZORPAY_WEBHOOK_SECRET)) return res.status(400).send('Razorpay webhook signature invalid')

@@ -24,7 +24,8 @@
     "mammoth": "^1.13.1",
     "mongoose": "9.13.6",
     "multer": "^2.5.0",
-    "pdf-parse": "^2.4.5"
+    "pdf-parse": "^2.4.5",
+    "stripe": "^23.3.0"
   },
   "overrides": {
     "proxy-addr": "2.0.8",

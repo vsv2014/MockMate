@@ -181,6 +181,14 @@ function makeFileBackend() {
       })
       try { await persist(); return u } catch (error) { Object.assign(u, before); throw error }
     },
+    async revokeUserTokens(id) {
+      // Invalidates every outstanding token for this user (tokenVersion is checked on each request).
+      const user = db.users.find(u => String(u.id) === String(id))
+      if (!user) return false
+      const previous = user.tokenVersion
+      user.tokenVersion = (user.tokenVersion || 0) + 1
+      try { await persist(); return true } catch (error) { user.tokenVersion = previous; throw error }
+    },
     async deleteUser(id) {
       const usersBefore = db.users; const usageBefore = db.usage; const ticketsBefore = db.sttTickets
       const streamSlotsBefore = db.sttStreamSlots; const commercialBefore = db.commercial
@@ -612,7 +620,7 @@ function makeFileBackend() {
   }
 
   for (const method of [
-    'createUser', 'updateUser', 'consumeVerifyToken', 'resetPassword', 'deleteUser',
+    'createUser', 'updateUser', 'consumeVerifyToken', 'resetPassword', 'deleteUser', 'revokeUserTokens',
     'addUsage', 'reserveLlmUsage', 'releaseLlmUsage', 'reserveSttUsage', 'releaseSttUsage',
     'reserveUsageLease', 'markUsageLeaseDispatched', 'heartbeatUsageLease',
     'requestUsageLeaseSettlement', 'settleUsageLease',
@@ -832,6 +840,10 @@ async function makeMongoBackend() {
         $inc: { tokenVersion: 1 },
       }, { returnDocument: 'after', runValidators: true })
       return lean(updated)
+    },
+    async revokeUserTokens(id) {
+      const result = await User.updateOne({ _id: id }, { $inc: { tokenVersion: 1 } })
+      return result.matchedCount === 1
     },
     async deleteUser(id, { session } = {}) {
       // The caller may be inside a multi-document transaction. Parallel
