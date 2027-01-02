@@ -74,28 +74,28 @@ describe('buildAccountExport', () => {
 
   const stubFetch = () => {
     let sessionCalls = 0
-    let commercialSkip = null
+    let commercialCalls = 0
     const fetchPage = vi.fn(async path => {
       if (path === '/me/export') return { version: 1, hosted: true, profile: { id: 'u1' }, localOnly: ['savedJobs'] }
       if (path.startsWith('/me/export/sessions')) {
         sessionCalls += 1
-        return sessionCalls === 1 ? sessionsPage(100, '2026-11-01T00:00:00.000Z') : sessionsPage(4, null)
+        return sessionCalls === 1 ? sessionsPage(100, 'session-cursor-1') : sessionsPage(4, null)
       }
       if (path.startsWith('/me/export/documents')) return { documents: [{ id: 'd1', text: 'resume text' }], nextBefore: null }
       if (path.startsWith('/me/export/companion')) return { companion: [{ id: 'c1', status: 'paired' }] }
       if (path.startsWith('/me/export/commercial')) {
-        commercialSkip = Number(new URLSearchParams(path.split('?')[1] || '').get('skip') ?? 0)
-        return commercialSkip === 0
-          ? { commercial: Array.from({ length: 100 }, (_, i) => ({ id: `r${i}`, kind: 'signup' })), nextSkip: 100 }
-          : { commercial: [{ id: 'r100', kind: 'referral' }], nextSkip: null }
+        commercialCalls += 1
+        return commercialCalls === 1
+          ? { commercial: Array.from({ length: 100 }, (_, i) => ({ id: `r${i}`, kind: 'signup' })), nextBefore: 'commercial-cursor-1' }
+          : { commercial: [{ id: 'r100', kind: 'referral' }], nextBefore: null }
       }
       if (path.startsWith('/me/export/usage')) return { usage: [{ period: '2026-12', llmCalls: 5, sttSeconds: 60 }] }
       throw new Error(`unexpected path ${path}`)
     })
-    return { fetchPage, seen: () => ({ sessionCalls, commercialSkip }) }
+    return { fetchPage, seen: () => ({ sessionCalls, commercialCalls }) }
   }
 
-  it('follows both cursor styles and merges the local stores', async () => {
+  it('follows compound cursors and merges the local stores', async () => {
     const { fetchPage, seen } = stubFetch()
     const local = { savedJobs: [{ id: 'job-1' }], sessionHistory: { desktopWeb: [{ id: 'solo_1' }] } }
     const result = await buildAccountExport({
@@ -114,15 +114,17 @@ describe('buildAccountExport', () => {
     expect(result.local.savedJobs).toEqual([{ id: 'job-1' }])
     // Cursor paging: the second sessions request carries the first page's cursor.
     const sessionPaths = fetchPage.mock.calls.map(call => call[0]).filter(p => p.startsWith('/me/export/sessions'))
-    expect(sessionPaths[1]).toContain('before=2026-11-01T00%3A00%3A00.000Z')
-    expect(seen().commercialSkip).toBe(100)
+    expect(sessionPaths[1]).toContain('before=session-cursor-1')
+    expect(seen().commercialCalls).toBe(2)
+    const commercialPaths = fetchPage.mock.calls.map(call => call[0]).filter(p => p.startsWith('/me/export/commercial'))
+    expect(commercialPaths[1]).toContain('before=commercial-cursor-1')
   })
 
   it('exports only profile content when the deployment holds no hosted data', async () => {
     const fetchPage = vi.fn(async path => {
       if (path === '/me/export') return { version: 1, hosted: false, profile: { id: 'u1' } }
       if (path === '/me/export/usage') return { usage: [] }
-      if (path === '/me/export/commercial?skip=0') return { commercial: [], nextSkip: null }
+      if (path === '/me/export/commercial') return { commercial: [], nextBefore: null }
       throw new Error(`unexpected path ${path}`)
     })
     const result = await buildAccountExport({
@@ -130,7 +132,7 @@ describe('buildAccountExport', () => {
     })
     expect(result.hosted.sessions).toEqual([])
     expect(fetchPage.mock.calls.map(call => call[0])).toEqual([
-      '/me/export', '/me/export/commercial?skip=0', '/me/export/usage',
+      '/me/export', '/me/export/commercial', '/me/export/usage',
     ])
   })
 
@@ -149,12 +151,13 @@ describe('buildAccountExport', () => {
   it('reports a page-budget stop as a partial export instead of a quiet short file', async () => {
     // Every page is full and the cursor never runs out: the loop must stop at the
     // budget and say so.
+    let sessionPage = 0
     const fetchPage = vi.fn(async path => {
       if (path === '/me/export') return { version: 1, hosted: true }
-      if (path.startsWith('/me/export/sessions')) return { sessions: Array.from({ length: 100 }, (_, i) => ({ id: `s${i}` })), nextBefore: '2026-01-01T00:00:00.000Z' }
+      if (path.startsWith('/me/export/sessions')) return { sessions: Array.from({ length: 100 }, (_, i) => ({ id: `s${i}` })), nextBefore: `session-cursor-${++sessionPage}` }
       if (path.startsWith('/me/export/documents')) return { documents: [], nextBefore: null }
       if (path.startsWith('/me/export/companion')) return { companion: [] }
-      if (path.startsWith('/me/export/commercial')) return { commercial: [], nextSkip: null }
+      if (path.startsWith('/me/export/commercial')) return { commercial: [], nextBefore: null }
       if (path === '/me/export/usage') return { usage: [] }
       throw new Error(`unexpected path ${path}`)
     })
@@ -181,7 +184,7 @@ describe('buildAccountExport', () => {
 
     const fetchPage = vi.fn(async path => (path === '/me/export'
       ? { version: 1, hosted: false, profile: {} }
-      : path === '/me/export/usage' ? { usage: [] } : { commercial: [], nextSkip: null }))
+      : path === '/me/export/usage' ? { usage: [] } : { commercial: [], nextBefore: null }))
     const result = await buildAccountExport({ fetchPage, readHistoryPage: null })
     expect(result.counts.localDocuments).toBe(2)
   })

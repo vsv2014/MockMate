@@ -1,4 +1,4 @@
-import { cancelResponse } from './transport/httpCore.js'
+import { cancelResponse, readBoundedJSON } from './transport/httpCore.js'
 
 // ── YC startup jobs via the public HN "Who is hiring" pipeline ──────────────
 // Y Combinator publishes NO public jobs JSON API (their board would require
@@ -27,7 +27,7 @@ export async function findHiringStoryId(fetchImpl, when = new Date()) {
       const r = await fetchImpl(`https://hn.algolia.com/api/v1/search?query=${q}&tags=story&hitsPerPage=1`)
       try {
         if (!r.ok) continue
-        const d = await r.json()
+        const d = await readBoundedJSON(r, 64 * 1024)
         const id = d?.hits?.[0]?.objectID
         if (id) return id
       } finally { await cancelResponse(r) }
@@ -84,7 +84,7 @@ export async function fetchYcJobs(fetchImpl = fetch, when = new Date()) {
   const r = await fetchImpl(`https://hn.algolia.com/api/v1/items/${storyId}`)
   try {
     if (!r.ok) { const e = new Error(`HN hiring thread returned ${r.status}`); e.status = 502; throw e }
-    const d = await r.json()
+    const d = await readBoundedJSON(r, 8 * 1024 * 1024)
     const comments = Array.isArray(d?.children) ? d.children : []
     const jobs = []
     for (const c of comments.slice(0, 500)) {

@@ -19,6 +19,7 @@ export const usesDeviceLocalAccounts = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)
 
 let memToken = null
 let credentialRevision = 0
+let logoutFence = null
 const authenticationGeneration = createAuthenticationGeneration()
 let managedVerification = null
 export async function getToken() {
@@ -28,7 +29,9 @@ export async function getToken() {
 export async function getRequestCredential() {
   const revision = credentialRevision
   const token = await getToken()
-  if (revision !== credentialRevision) throw new ApiError('This request belongs to a previous session.', 401)
+  if (revision !== credentialRevision || (logoutFence && token === logoutFence.token)) {
+    throw new ApiError('This request belongs to a previous session.', 401)
+  }
   return { token, revision }
 }
 
@@ -115,14 +118,14 @@ export async function verifyManagedAuthorization(credential, signal) {
   }
 }
 
-async function request(path, { method = 'GET', body, auth = false, timeoutMs = 15000, credential, invalidateCredential = true } = {}) {
+async function request(path, { method = 'GET', body, auth = false, timeoutMs = 15000, credential, invalidateCredential = true, allowStaleCredential = false } = {}) {
   const requestId = createDiagnosticRequestId('auth')
   const startedAt = performance.now()
   const headers = { 'X-MockMate-Request-Id': requestId }
   if (body !== undefined) headers['Content-Type'] = 'application/json'
   if (auth) {
     credential ||= await getRequestCredential()
-    if (credential.revision !== credentialRevision) throw new ApiError('This request belongs to a previous session.', 401)
+    if (!allowStaleCredential && credential.revision !== credentialRevision) throw new ApiError('This request belongs to a previous session.', 401)
     if (credential.token) headers.Authorization = `Bearer ${credential.token}`
   }
 
@@ -249,12 +252,52 @@ export async function updateProfile(patch) {
 }
 export async function logout() {
   authenticationGeneration.invalidate()
-  const credential = await getRequestCredential().catch(() => null)
-  if (!credential) return false
-  // The server revokes every token for this account, so sign-out here also signs out other
-  // devices. Native removal determines local success. The notification keeps the original bearer.
-  void request('/auth/logout', { method: 'POST', auth: true, credential }).catch(() => {})
-  return clearRequestCredential(credential.revision, { requireRemoval: true })
+  const captured = await getRequestCredential().catch(error => {
+    if (error?.status === 401) return null
+    throw error
+  })
+  if (!captured?.token) return false
+
+  // Fence the old credential immediately, but do not delete it. A refresh or
+  // login that captured the old revision can no longer publish after this
+  // point. If the server cannot be reached, the stored token remains retryable
+  // under the new revision.
+  const fencedRevision = ++credentialRevision
+  const credential = { ...captured, revision: fencedRevision }
+  const fence = { token: captured.token }
+  logoutFence = fence
+
+  try {
+    try {
+      // Do not fire-and-forget this request. A complete logout means the server
+      // revoked the account tokens as well as removing the local credential.
+      // Disable the generic 401 handler here so this operation can make its own
+      // compare-and-set decision without clearing a replacement login.
+      await request('/auth/logout', {
+        method: 'POST', auth: true, credential, invalidateCredential: false, allowStaleCredential: true,
+      })
+    } catch (error) {
+      // A replacement login owns the device now; never clear or report its session
+      // as the old account's failed logout.
+      if (!await matchesRequestCredential(credential)) return false
+      if (error?.status === 401) {
+        // The captured token is already invalid. It is safe to dispose of that
+        // exact local credential, but a newer credential must remain untouched.
+        return clearRequestCredential(credential.revision, { requireRemoval: true })
+      }
+      throw new ApiError(
+        'MockMate could not confirm server sign-out. Your session is still active on this device; check your connection and retry.',
+        error?.status || 0,
+        { code: 'server_revocation_incomplete', cause: error },
+      )
+    }
+
+    // A login that won while the request was in flight owns the device now.
+    if (!await matchesRequestCredential(credential)) return false
+    return clearRequestCredential(credential.revision, { requireRemoval: true })
+  } finally {
+    if (logoutFence === fence) logoutFence = null
+  }
 }
 export async function deleteAccount() {
   const scope = activeAccountScope()
@@ -332,21 +375,31 @@ export async function authedGet(path, { timeoutMs = 15000 } = {}) {
   return request(path, { auth: true, timeoutMs })
 }
 export function startGoogleAuth() { openUrl(`${API_BASE}/auth/google`) }
-export async function consumeOAuthRedirectToken() {
+export async function consumeOAuthRedirectToken({ canCommit = () => true } = {}) {
   if (typeof window === 'undefined' || !window.location?.search) return null
   try {
     const params = new URLSearchParams(window.location.search)
     const code = params.get('code')
     if (!code) return null
-    // One-time code from the Google callback. Remove it from the address bar first, then trade it
-    // for a session. The session token never appears in a URL.
+    // Remove the one-time code before any network request. The session token
+    // never appears in a URL; a failed scrub must not exchange it either.
     params.delete('code')
     const query = params.toString()
     const cleanUrl = `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash || ''}`
-    window.history?.replaceState?.({}, '', cleanUrl)
+    if (!window.history?.replaceState) return null
+    window.history.replaceState({}, '', cleanUrl)
+
+    // Google uses the same candidate-verification and stale-attempt rules as
+    // password login. In particular, do not publish its token before /auth/me
+    // accepts it or after a newer sign-in has taken ownership.
+    const isCurrent = startAuthentication(canCommit)
     const data = await request('/auth/google/exchange', { method: 'POST', body: { code } })
-    if (!data?.token) return null
-    await setToken(data.token)
+    assertAuthenticationCurrent(isCurrent)
+    if (!data?.token) throw new ApiError('Sign-in did not return a session. Please try again.', 0)
+    await finishAuthentication(data, isCurrent, true)
     return data.token
-  } catch { return null }
+  } catch (error) {
+    diagnostic('auth', 'oauth_redirect_exchange_failed', { errorName: error?.name || 'Error' }, 'warn')
+    return null
+  }
 }

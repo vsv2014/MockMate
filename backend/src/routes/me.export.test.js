@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createTestServer } from '../test-utils/createTestServer.js'
+import { encodeCursor } from '../../../shared/pagination.js'
 
 const { storeMock, sessionModel, documentModel, companionModel, mode } = vi.hoisted(() => ({
   storeMock: { findUserById: vi.fn(), listCommercialRecords: vi.fn(), getUsage: vi.fn() },
@@ -122,7 +123,7 @@ describe('GET /me/export sections', () => {
       expect(body.sessions).toHaveLength(100)
       expect(body.sessions[0].id).toBe(rows[0]._id)
       expect(body.sessions[0]._id).toBeUndefined()
-      expect(body.nextBefore).toBe(rows[99].createdAt)
+      expect(body.nextBefore).toBe(encodeCursor(rows[99]))
     })
     sessionModel.find.mockReturnValue(queryChain(stamped(3)))
     await withServer(async base => {
@@ -131,13 +132,24 @@ describe('GET /me/export sections', () => {
     })
   })
 
-  it('applies the before cursor and rejects a malformed one', async () => {
+  it('applies the compound before cursor and rejects a malformed one', async () => {
     sessionModel.find.mockReturnValue(queryChain([]))
+    const row = { _id: '64f000000000000000000010', createdAt: '2026-06-01T00:00:00.000Z' }
+    const cursor = encodeCursor(row)
     await withServer(async base => {
-      await fetch(`${base}/me/export/sessions?before=${encodeURIComponent('2026-06-01T00:00:00.000Z')}`)
-      expect(sessionModel.find.mock.calls[0][0]).toEqual({ user: userId, createdAt: { $lt: new Date('2026-06-01T00:00:00.000Z') } })
-      await fetch(`${base}/me/export/sessions?before=not-a-date`)
-      expect(sessionModel.find.mock.calls[1][0]).toEqual({ user: userId })
+      const response = await fetch(`${base}/me/export/sessions?before=${encodeURIComponent(cursor)}`)
+      expect(response.status).toBe(200)
+      expect(sessionModel.find.mock.calls[0][0]).toEqual({
+        user: userId,
+        $or: [
+          { createdAt: { $lt: new Date(row.createdAt) } },
+          { createdAt: new Date(row.createdAt), _id: { $lt: row._id } },
+        ],
+      })
+      const malformed = await fetch(`${base}/me/export/sessions?before=not-a-cursor`)
+      expect(malformed.status).toBe(400)
+      expect(await malformed.json()).toMatchObject({ code: 'invalid_export_cursor' })
+      expect(sessionModel.find).toHaveBeenCalledOnce()
     })
   })
 
@@ -177,9 +189,9 @@ describe('GET /me/export sections', () => {
     })))
     await withServer(async base => {
       const body = await (await fetch(`${base}/me/export/commercial`)).json()
-      expect(storeMock.listCommercialRecords).toHaveBeenCalledWith({ userId, limit: 100, skip: 0 })
+      expect(storeMock.listCommercialRecords).toHaveBeenCalledWith({ userId, limit: 100 })
       expect(body.commercial).toHaveLength(100)
-      expect(body.nextSkip).toBe(100)
+      expect(body.nextBefore).toBe(encodeCursor({ id: body.commercial[99].id, createdAt: body.commercial[99].createdAt }, 'id'))
     })
   })
 

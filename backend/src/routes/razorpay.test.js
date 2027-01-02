@@ -66,13 +66,15 @@ describe('Razorpay readiness', () => {
       id: 'subscription:razorpay:sub_1', kind: 'subscription', userId: user.id,
       data: { providerEventId: 'sub_1', planId: 'plan_test', status: 'authenticated' },
     })
+    const current = {
+      id: 'sub_1', plan_id: 'plan_test', status: 'active', paid_count: 1, total_count: 12,
+      current_end: 1_800_000_000, notes: { mockmateUserId: user.id },
+    }
     const request = async path => {
-      if (path === '/subscriptions/sub_1') return {
-        id: 'sub_1', plan_id: 'plan_test', status: 'active', paid_count: 1, total_count: 12,
-        current_end: 1_800_000_000, notes: { mockmateUserId: user.id },
-      }
+      if (path === '/subscriptions/sub_1') return current
+      if (path === '/subscriptions?count=100&skip=0') return { items: [current] }
       if (path === '/payments/pay_1') return {
-        id: 'pay_1', status: 'captured', subscription_id: 'sub_1', amount: 1200, currency: 'INR',
+        id: 'pay_1', status: 'captured', subscription_id: 'sub_1', amount: 200000, currency: 'INR',
       }
       throw new Error(`Unexpected request: ${path}`)
     }
@@ -92,9 +94,13 @@ describe('Razorpay readiness', () => {
     await store().putCommercialRecord({ id: 'subscription:razorpay:sub_student', kind: 'subscription', userId: user.id,
       data: { planId: 'plan_student', mockmatePlan: 'student', amountMinor: 100000, currency: 'INR', status: 'authenticated' } })
     let amount = 100
-    const request = async path => path.startsWith('/subscriptions/')
-      ? { id: 'sub_student', plan_id: 'plan_student', status: 'active', notes: { mockmateUserId: user.id, mockmatePlan: 'pro' } }
-      : { id: 'pay_student', status: 'captured', subscription_id: 'sub_student', amount, currency: 'INR' }
+    const current = { id: 'sub_student', plan_id: 'plan_student', status: 'active', notes: { mockmateUserId: user.id, mockmatePlan: 'pro' } }
+    const request = async path => {
+      if (path === '/subscriptions/sub_student') return current
+      if (path === '/subscriptions?count=100&skip=0') return { items: [current] }
+      if (path === '/payments/pay_student') return { id: 'pay_student', status: 'captured', subscription_id: 'sub_student', amount, currency: 'INR' }
+      throw new Error(`Unexpected request: ${path}`)
+    }
     const event = { event: 'subscription.charged', payload: { subscription: { entity: { id: 'sub_student' } }, payment: { entity: { id: 'pay_student' } } } }
     expect(await handleRazorpayEvent(event, { request })).toMatchObject({ activated: false, reason: 'subscription_amount_or_currency_mismatch' })
     expect((await store().findUserById(user.id)).plan).toBe('free')

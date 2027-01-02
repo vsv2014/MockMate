@@ -1,7 +1,6 @@
 import React, { useState } from 'react'
 import { T } from '../auth/tokens'
 import { copyText } from '../lib/clipboard'
-import { canRunLanguage, runJavaScriptIsolated } from '../lib/codeRunner'
 
 // Lightweight, dependency-free syntax highlighter — generic across Python/JS/
 // Java/C++/Go/TS. Tokenizes comments, strings, numbers, and common keywords;
@@ -34,35 +33,25 @@ function highlightCode(code) {
 export function CodeBlock({ code, runnableCode, language, fontScale = 2 }) {
   const [copied, setCopied] = useState(false)
   const [copiedRunnable, setCopiedRunnable] = useState(false)
-  const [runState, setRunState] = useState(null)
   async function copy() {
     const ok = await copyText(code || '')
     if (ok) { setCopied(true); setTimeout(() => setCopied(false), 1500) }
-  }
-  async function run() {
-    setRunState({ running: true })
-    setRunState(await runJavaScriptIsolated(runnableCode || code))
   }
   async function copyRunnable() {
     const ok = await copyText(runnableCode || '')
     if (ok) { setCopiedRunnable(true); setTimeout(() => setCopiedRunnable(false), 1500) }
   }
-  const runnable = canRunLanguage(language)
+  const isJavaScript = /^(javascript|js|node|nodejs)$/i.test(String(language || '').trim())
   const hasSeparateRunnable = Boolean(runnableCode && String(runnableCode).trim() !== String(code || '').trim())
   return (
     <div style={{ background: '#0d1117', border: '1px solid #1f2733', borderRadius: 8, marginBottom: 8, overflow: 'hidden' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '5px 9px', borderBottom: '1px solid #1f2733', background: 'rgba(255,255,255,0.02)' }}>
         <span style={{ fontSize: 10 * fontScale, color: '#7d8590', fontFamily: 'monospace' }}>{language || 'code'}</span>
-        {runnable && <button onClick={run} disabled={runState?.running}
-          title="Runs JavaScript in a disposable worker with network/DOM access disabled and a 1.5s timeout"
-          style={{ marginLeft: 'auto', background: 'rgba(94,234,212,0.1)', color: '#5eead4', border: '1px solid rgba(94,234,212,0.25)', borderRadius: 5, padding: '2px 9px', fontSize: 10 * fontScale, fontWeight: 600, cursor: runState?.running ? 'default' : 'pointer' }}>
-          {runState?.running ? 'Running…' : '▶ Run JS'}
-        </button>}
-        {!runnable && <span title="Execution is currently available for JavaScript only; this solution can still be copied"
+        <span title="Untrusted JavaScript is not executed in MockMate; copy it to an external compiler if you choose"
           style={{ marginLeft: 'auto', color: '#7d8590', fontSize: Math.max(20, 9 * fontScale) }}>
-          Preview · Run supports JS only
-        </span>}
-        <button onClick={copy} title="Copy the clean interview-platform solution" style={{ marginLeft: runnable ? 0 : 6, background: copied ? 'rgba(34,197,94,0.15)' : 'rgba(255,255,255,0.06)', color: copied ? '#4ade80' : T.text2, border: 'none', borderRadius: 5, padding: '2px 7px', fontSize: 10 * fontScale, fontWeight: 600, cursor: 'pointer' }}>
+          {isJavaScript ? 'Run disabled for security' : 'Preview · copy to run externally'}
+        </span>
+        <button onClick={copy} title="Copy the clean interview-platform solution" style={{ marginLeft: 6, background: copied ? 'rgba(34,197,94,0.15)' : 'rgba(255,255,255,0.06)', color: copied ? '#4ade80' : T.text2, border: 'none', borderRadius: 5, padding: '2px 7px', fontSize: 10 * fontScale, fontWeight: 600, cursor: 'pointer' }}>
           {copied ? '✓ Copied' : '⧉ Solution'}
         </button>
         {hasSeparateRunnable && <button onClick={copyRunnable} title="Copy standalone code for Programiz or another online compiler"
@@ -79,11 +68,6 @@ export function CodeBlock({ code, runnableCode, language, fontScale = 2 }) {
           <code style={{ fontFamily: T.fontMono, fontSize: 12 * fontScale, lineHeight: 1.6, color: '#e6edf3', whiteSpace: 'pre' }}>{highlightCode(runnableCode)}</code>
         </pre>
       </details>}
-      {runState && !runState.running && <div role="status" style={{ padding: '6px 10px', borderTop: '1px solid #1f2733', fontFamily: T.fontMono, whiteSpace: 'pre-wrap', fontSize: 10 * fontScale, color: runState.ok ? '#86efac' : '#fca5a5', maxHeight: 100, overflow: 'auto' }}>
-        {runState.ok
-          ? ([...(runState.logs || []), runState.result].filter(x => x != null && x !== '').join('\n') || '✓ JavaScript loaded successfully. Add a function call or console.log to see output.')
-          : `✗ ${runState.error || 'Execution failed'}`}
-      </div>}
     </div>
   )
 }

@@ -6,10 +6,12 @@ const { sessionMock } = vi.hoisted(() => ({
     find: vi.fn(),
     findOneAndUpdate: vi.fn(),
     exists: vi.fn(),
+    countDocuments: vi.fn(),
+    create: vi.fn(),
   },
 }))
 
-vi.mock('../models/Session.js', () => ({ Session: sessionMock }))
+vi.mock('../models/Session.js', () => ({ Session: sessionMock, MAX_HOSTED_SESSIONS: 500 }))
 // The route tests use one verified owner, as the existing account-route
 // fixtures do; authentication middleware itself is covered separately.
 vi.mock('../middleware/auth.js', () => ({
@@ -35,6 +37,8 @@ beforeEach(() => {
   sessionMock.find.mockReset()
   sessionMock.findOneAndUpdate.mockReset()
   sessionMock.exists.mockReset()
+  sessionMock.countDocuments.mockReset()
+  sessionMock.create.mockReset()
 })
 
 describe('hosted session revision checks', () => {
@@ -131,6 +135,45 @@ describe('hosted session revision checks', () => {
       expect(response.status).toBe(200)
       const update = sessionMock.findOneAndUpdate.mock.calls[0][1]
       expect(update.$set.notes).toHaveLength(SESSION_LIMITS.notes)
+    })
+  })
+})
+
+describe('hosted session creation cap', () => {
+  const create = base => fetch(`${base}/sessions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'solo' }),
+  })
+  const slotQuery = rows => ({
+    select: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue(rows) }),
+  })
+
+  it('rejects creation at the cap before inserting another row', async () => {
+    sessionMock.countDocuments.mockResolvedValue(500)
+    await withServer(async base => {
+      const response = await create(base)
+      expect(response.status).toBe(409)
+      expect(await response.json()).toMatchObject({ code: 'session_limit' })
+      expect(sessionMock.create).not.toHaveBeenCalled()
+      expect(sessionMock.countDocuments).toHaveBeenCalledWith({
+        user: owner, $or: [{ slot: { $exists: false } }, { slot: null }],
+      })
+    })
+  })
+
+  it('retries a duplicate slot without exceeding the unique per-user allocation', async () => {
+    sessionMock.countDocuments.mockResolvedValue(0)
+    sessionMock.find
+      .mockReturnValueOnce(slotQuery([{ slot: 0 }]))
+      .mockReturnValueOnce(slotQuery([{ slot: 0 }, { slot: 1 }]))
+    sessionMock.create
+      .mockRejectedValueOnce({ code: 11000 })
+      .mockResolvedValueOnce({ _id: sessionId, slot: 2 })
+    await withServer(async base => {
+      const response = await create(base)
+      expect(response.status).toBe(201)
+      expect(sessionMock.create.mock.calls.map(call => call[0].slot)).toEqual([1, 2])
     })
   })
 })

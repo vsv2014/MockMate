@@ -54,8 +54,10 @@ export default function AuthGate({ children }) {
       setSession(null); setView('login'); setStatus('auth')
     })
     let alive = true
+    const revision = authRevision.current
     ;(async () => {
-      await consumeOAuthRedirectToken()
+      await consumeOAuthRedirectToken({ canCommit: () => alive && revision === authRevision.current })
+      if (!alive || revision !== authRevision.current) return
       const token = await getToken()
       if (!token) { if (alive) { clearActiveAccountScope(); setView(seenWelcome() ? 'login' : 'welcome'); setStatus('auth') } return }
       try {

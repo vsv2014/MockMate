@@ -1,5 +1,5 @@
 import * as SecureStore from 'expo-secure-store'
-import { CompanionSessionStore, stopAndClearCompanion, type CompanionCleanupResult } from './domain/companionSession'
+import { CompanionSessionStore, stopCompanionRelay, type CompanionCleanupResult } from './domain/companionSession'
 import { ApiError } from '../../shared/transport/errors.js'
 import { fetchWithDeadline, releaseResponse } from '../../shared/transport/httpCore.js'
 import { createAuthenticationGeneration, createCredentialGeneration } from '../../shared/auth/sessionGeneration.js'
@@ -92,6 +92,7 @@ export type LiveCompanionState = {
 
 const credentialGeneration = createCredentialGeneration()
 const authenticationGeneration = createAuthenticationGeneration()
+let logoutFence: { token: string | null; revision: number } | null = null
 
 type RequestCredential = { token: string | null; revision: number }
 type RequestOptions = RequestInit & {
@@ -101,6 +102,8 @@ type RequestOptions = RequestInit & {
   allowStaleSuccess?: boolean
   /** Internal cleanup only: use the captured bearer without touching newer local state. */
   allowStaleCredential?: boolean
+  /** Logout performs its own compare-and-set cleanup after the response. */
+  invalidateCredential?: boolean
 }
 
 const staleSession = () => new ApiError('This request belongs to a previous session.', 401)
@@ -112,7 +115,10 @@ function assertCredentialCurrent(credential: RequestCredential) {
 async function readRequestCredential(): Promise<RequestCredential> {
   const revision = credentialGeneration.snapshot()
   const token = await SecureStore.getItemAsync(TOKEN_KEY)
-  if (!credentialGeneration.isCurrent(revision)) throw staleSession()
+  if (!credentialGeneration.isCurrent(revision)
+    || (logoutFence && token === logoutFence.token && credentialGeneration.isCurrent(logoutFence.revision))) {
+    throw staleSession()
+  }
   return { token, revision }
 }
 
@@ -189,7 +195,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   const {
     auth, timeoutMs = 15_000, signal: outerSignal,
     credential: providedCredential, allowStaleSuccess = false, allowStaleCredential = false,
-    ...fetchOptions
+    invalidateCredential = true, ...fetchOptions
   } = options
   const headers = new Headers(fetchOptions.headers)
   if (!(fetchOptions.body instanceof FormData)) headers.set('Content-Type', 'application/json')
@@ -213,7 +219,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
       // Empty and non-JSON success responses retain the existing null result.
     }
     if (!response.ok) {
-      if (response.status === 401 && auth && credential) {
+      if (response.status === 401 && auth && credential && invalidateCredential) {
         const clearance = await clearRequestCredential(credential, { requireRemoval: true })
         if (!clearance.credentialCleared) throw staleSession()
         try { onUnauthorized?.() } catch {}
@@ -422,7 +428,7 @@ export const api = {
   },
   logout: async (ownerId?: string, activeCompanionId?: string): Promise<CompanionCleanupResult> => {
     authenticationGeneration.invalidate()
-    const credential = await readLogoutCredential()
+    const captured = await readLogoutCredential()
     let resolvedOwnerId = ownerId || ''
     if (!resolvedOwnerId) {
       try { resolvedOwnerId = (await SecureStore.getItemAsync(OWNER_ID_KEY)) || '' } catch {}
@@ -435,54 +441,95 @@ export const api = {
       try { companionId = await companionSessionStore.load(resolvedOwnerId) }
       catch { companionLookupSucceeded = false }
     }
-
-    // Revoke locally before awaiting any network cleanup. The compare-and-set
-    // inside clearRequestCredential makes a newer login win without being erased.
-    const clearance = credential
-      ? await clearRequestCredential(credential, {
-        clearOwner: true,
-        requireRemoval: Boolean(credential.token),
-      })
-      : { credentialCleared: false, ownerCleared: true, stale: false }
-    if (credential && clearance.stale) throw staleSession()
-    if (credential && !clearance.credentialCleared) {
-      return { relayStopped: false, companionIdCleared: false, ownerIdCleared: false }
+    // Fence the captured credential without deleting it. Normal requests that
+    // try to restore the same token during logout are rejected; a replacement
+    // login has a different token/revision and remains allowed to win.
+    if (!credentialGeneration.isCurrent(captured.revision)) throw staleSession()
+    const fencedRevision = credentialGeneration.advance()
+    const credential = { ...captured, revision: fencedRevision }
+    const fence = { token: captured.token, revision: fencedRevision }
+    logoutFence = fence
+    try {
+    const assertCurrent = () => {
+      if (!credentialGeneration.isCurrent(credential.revision)) throw staleSession()
     }
-    const cleanupRevision = credentialGeneration.current()
+    assertCurrent()
+
     const stopRelay = async (id: string) => {
-      if (!credential?.token) throw new ApiError('No authenticated session is available for relay cleanup.', 0)
-      // This request may finish after a replacement login. It carries only the
-      // captured bearer and is forbidden from changing local credential state.
+      if (!credential.token) throw new ApiError('No authenticated session is available for relay cleanup.', 0)
+      // The relay DELETE must use the captured bearer before /auth/logout
+      // increments tokenVersion. It is forbidden from changing local credential
+      // state, including when the server responds with 401.
       return request(`/companion/${encodeURIComponent(id)}`, {
-        method: 'DELETE', auth: true, credential, allowStaleCredential: true,
+        method: 'DELETE', auth: true, credential, allowStaleCredential: true, invalidateCredential: false,
       })
     }
-    const cleanup = await stopAndClearCompanion(
-      companionId,
-      stopRelay,
-      async () => {
-        if (!resolvedOwnerId) return false
-        // A replacement login may have created a new pairing for the same owner.
-        // Serialize the check and deletion with credential/companion writes.
-        return credentialGeneration.exclusive(async () => {
-          if (credential && !credentialGeneration.isCurrent(cleanupRevision)) return false
-          try { await companionSessionStore.clear(resolvedOwnerId); return true }
-          catch { return false }
-        })
-      },
-    )
+    const relayStopped = await stopCompanionRelay(companionId, stopRelay)
+    assertCurrent()
 
-    if (credential?.token) {
+    let serverRevoked: boolean | undefined
+    if (credential.token) {
       try {
+        // Await revocation before declaring sign-out complete. Generic 401
+        // cleanup is disabled so this captured credential cannot clear a newer
+        // login; an invalid token is reported as an incomplete server revocation.
         await request('/auth/logout', {
-          method: 'POST', auth: true, credential, allowStaleCredential: true,
+          method: 'POST', auth: true, credential, allowStaleCredential: true, invalidateCredential: false,
         })
-      } catch { /* local sign-out proceeds offline */ }
+        serverRevoked = true
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) serverRevoked = false
+        else {
+          assertCurrent()
+          throw new ApiError(
+            'MockMate could not confirm server sign-out. Your session is still active on this device; check your connection and retry.',
+            error instanceof ApiError ? error.status : 0,
+            { code: 'server_revocation_incomplete', cause: error },
+          )
+        }
+      }
+      assertCurrent()
     }
+
+    // Keep the credential until server revocation has been confirmed (or the
+    // token is already invalid). Thus offline/rejected attempts remain retryable
+    // with their original secure-store state instead of losing the only credential.
+    const clearance = await clearRequestCredential(credential, {
+      clearOwner: true,
+      requireRemoval: Boolean(credential.token),
+    })
+    if (clearance.stale) throw staleSession()
+    if (!clearance.credentialCleared) {
+      return {
+        relayStopped: false, companionIdCleared: false, ownerIdCleared: false, serverRevoked,
+      }
+    }
+
+    let companionIdCleared = false
+    if (resolvedOwnerId) {
+      // The old token has now been removed. Clear the pairing only if no
+      // replacement login has published a different credential in the meantime.
+      companionIdCleared = await credentialGeneration.exclusive(async () => {
+        try {
+          const latestToken = await SecureStore.getItemAsync(TOKEN_KEY)
+          if (latestToken !== null) return false
+          await companionSessionStore.clear(resolvedOwnerId)
+          return true
+        } catch { return false }
+      })
+    }
+    // A replacement login during cleanup owns the device; do not report the old
+    // account's cleanup as a completed sign-out for that new session.
+    const latestToken = await SecureStore.getItemAsync(TOKEN_KEY)
+    if (latestToken !== null && latestToken !== credential.token) throw staleSession()
     return {
-      relayStopped: cleanup.relayStopped && companionLookupSucceeded,
-      companionIdCleared: cleanup.companionIdCleared,
+      relayStopped: relayStopped && companionLookupSucceeded,
+      companionIdCleared,
       ownerIdCleared: clearance.ownerCleared,
+      serverRevoked,
+    }
+    } finally {
+      if (logoutFence === fence) logoutFence = null
     }
   },
 }

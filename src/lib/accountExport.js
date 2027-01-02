@@ -28,13 +28,15 @@ import { exportLocalDocs } from './docs.js'
 export const EXPORT_VERSION = 1
 export const EXPORT_NOT_INCLUDED = Object.freeze(['byokProviderKeys', 'localRecordingMedia'])
 const PAGE_LIMIT = 200
+const HISTORY_PAGE = 100
 
 const safeRead = (label, read) => {
   try {
     const value = read()
     return value === undefined || value === null ? null : value
   } catch {
-    // A corrupt local store must not abort the whole export.
+    // A corrupt local store must not abort the whole export or look like an
+    // empty, complete store. The caller records this as unavailable.
     return { unavailable: true, reason: `local_${label}_unreadable` }
   }
 }
@@ -56,34 +58,61 @@ export function gatherLocalSections() {
   }
 }
 
-/** Walks the paged history adapter (SQLite on desktop) until a short page ends it. */
-export async function readAllHostedHistory(readPage = loadSessionsAsync, maxPages = PAGE_LIMIT) {
+async function readAllHostedHistoryResult(readPage, maxPages) {
   const rows = []
   for (let page = 0; page < maxPages; page += 1) {
     const result = await readPage(rows.length)
-    const batch = Array.isArray(result?.sessions) ? result.sessions : []
+    if (!result || !Array.isArray(result.sessions)) throw new Error('Invalid local history page')
+    const batch = result.sessions
     rows.push(...batch)
-    if (batch.length === 0) break
+    const total = Number(result.total)
+    const hasTotal = Number.isSafeInteger(total) && total >= 0
+    // SQLite supplies a total; the localStorage fallback does not. A short page
+    // is terminal only when no total says more rows may exist.
+    if (!batch.length || (hasTotal && rows.length >= total) || (!hasTotal && batch.length < HISTORY_PAGE)) {
+      return { rows, truncated: hasTotal && rows.length !== total }
+    }
   }
-  return rows
+  return { rows, truncated: true }
 }
 
-/** Returns `{ rows, truncated }`; `truncated` means the page budget ran out with
- *  a cursor still outstanding, so the caller can say the export is partial. */
+/** Walks the paged history adapter (SQLite on desktop) until a short page ends it. */
+export async function readAllHostedHistory(readPage = loadSessionsAsync, maxPages = PAGE_LIMIT) {
+  return (await readAllHostedHistoryResult(readPage, maxPages)).rows
+}
+
+/** Returns `{ rows, truncated }`; a budget stop or empty page with an outstanding
+ * cursor is never silently presented as a complete section. */
 async function pageByCursor(path, { key, param = 'before', nextField = 'nextBefore', start = null, fetchPage, maxPages = PAGE_LIMIT }) {
   const rows = []
   let cursor = start
-  let page = 0
-  for (; page < maxPages; page += 1) {
+  for (let page = 0; page < maxPages; page += 1) {
     const query = cursor === null || cursor === undefined ? '' : `?${param}=${encodeURIComponent(String(cursor))}`
     const response = await fetchPage(`${path}${query}`)
-    const batch = Array.isArray(response?.[key]) ? response[key] : []
+    if (!response || !Array.isArray(response[key])) throw new Error(`Invalid ${key} export page`)
+    const batch = response[key]
     rows.push(...batch)
     const next = response?.[nextField]
-    if (!batch.length || next === null || next === undefined) return { rows, truncated: false }
+    if (next === null || next === undefined) return { rows, truncated: false }
+    if (!batch.length) return { rows, truncated: true }
+    if (cursor !== null && cursor !== undefined && String(next) === String(cursor)) {
+      // Preserve the rows already read and stop rather than looping forever or
+      // discarding a partially collected section.
+      return { rows, truncated: true }
+    }
     cursor = next
   }
-  return { rows, truncated: page >= maxPages && cursor !== null && cursor !== undefined }
+  return { rows, truncated: true }
+}
+
+function collectUnavailable(value, path, output, seen = new Set()) {
+  if (!value || typeof value !== 'object' || seen.has(value)) return
+  seen.add(value)
+  if (value.unavailable === true) {
+    output.push(path)
+    return
+  }
+  for (const [key, child] of Object.entries(value)) collectUnavailable(child, `${path}.${key}`, output, seen)
 }
 
 /**
@@ -98,29 +127,53 @@ export async function buildAccountExport({
 } = {}) {
   const manifest = await fetchPage('/me/export')
   const hosted = { sessions: [], documents: [], companion: [], commercial: [], usage: [] }
-  const partial = { truncatedSections: [] }
-  const takePage = (name, result) => {
-    if (result?.truncated) partial.truncatedSections.push(name)
-    return result?.rows || []
+  const partial = { truncatedSections: [], sectionErrors: [], localUnavailable: [] }
+  const takePage = async (name, operation) => {
+    try {
+      const result = await operation()
+      if (result?.truncated && !partial.truncatedSections.includes(name)) partial.truncatedSections.push(name)
+      return result?.rows || []
+    } catch {
+      partial.sectionErrors.push({ section: name, reason: 'request_failed' })
+      return []
+    }
   }
+  if (!manifest || typeof manifest !== 'object') partial.sectionErrors.push({ section: 'manifest', reason: 'invalid_response' })
   if (manifest?.hosted) {
-    hosted.sessions = takePage('sessions', await pageByCursor('/me/export/sessions', { key: 'sessions', fetchPage }))
-    hosted.documents = takePage('documents', await pageByCursor('/me/export/documents', { key: 'documents', fetchPage }))
-    hosted.companion = (await fetchPage('/me/export/companion'))?.companion || []
+    hosted.sessions = await takePage('sessions', () => pageByCursor('/me/export/sessions', { key: 'sessions', fetchPage }))
+    hosted.documents = await takePage('documents', () => pageByCursor('/me/export/documents', { key: 'documents', fetchPage }))
+    hosted.companion = await takePage('companion', () => pageByCursor('/me/export/companion', { key: 'companion', fetchPage }))
   }
-  hosted.commercial = takePage('commercial', await pageByCursor('/me/export/commercial', {
-    key: 'commercial', param: 'skip', nextField: 'nextSkip', start: 0, fetchPage,
+  hosted.commercial = await takePage('commercial', () => pageByCursor('/me/export/commercial', {
+    key: 'commercial', fetchPage,
   }))
-  const usage = await fetchPage('/me/export/usage')
-  hosted.usage = Array.isArray(usage?.usage) ? usage.usage : []
+  hosted.usage = await takePage('usage', async () => {
+    const usage = await fetchPage('/me/export/usage')
+    if (!usage || !Array.isArray(usage.usage)) throw new Error('Invalid usage export page')
+    return { rows: usage.usage, truncated: false }
+  })
 
   const localSections = local !== null ? local : gatherLocalSections()
-  if (typeof readHistoryPage === 'function' && !localSections.sessionHistory?.desktopWeb?.length) {
-    try {
-      localSections.sessionHistory.desktopWeb = await readAllHostedHistory(readHistoryPage)
-    } catch {
-      localSections.sessionHistory.desktopWeb = { unavailable: true, reason: 'local_history_read_failed' }
+  if (!localSections || typeof localSections !== 'object' || Array.isArray(localSections)) {
+    partial.localUnavailable.push('local')
+  } else {
+    const historyContainer = localSections.sessionHistory
+    if (!historyContainer || typeof historyContainer !== 'object' || Array.isArray(historyContainer)) {
+      partial.localUnavailable.push('local.sessionHistory')
+    } else if (typeof readHistoryPage === 'function' && !historyContainer.desktopWeb?.length) {
+      try {
+        const history = await readAllHostedHistoryResult(readHistoryPage, PAGE_LIMIT)
+        historyContainer.desktopWeb = history.rows
+        if (history.truncated && !partial.truncatedSections.includes('localSessionHistory')) {
+          partial.truncatedSections.push('localSessionHistory')
+        }
+      } catch {
+        historyContainer.desktopWeb = { unavailable: true, reason: 'local_history_read_failed' }
+      }
     }
+  }
+  if (localSections && typeof localSections === 'object') {
+    collectUnavailable(localSections, 'local', partial.localUnavailable)
   }
 
   const localSessions = Array.isArray(localSections?.sessionHistory?.desktopWeb)
@@ -134,9 +187,10 @@ export async function buildAccountExport({
     hosted,
     local: localSections,
     notIncluded: EXPORT_NOT_INCLUDED,
-    // Honest completeness: a page-budget stop or an unreadable local store makes
-    // the file partial, and the reader must be able to see that without diffing.
-    complete: partial.truncatedSections.length === 0,
+    // Honest completeness: request failures, unreadable local stores and page
+    // budgets all make the file partial, without exposing provider error bodies.
+    complete: partial.truncatedSections.length === 0 && partial.sectionErrors.length === 0
+      && partial.localUnavailable.length === 0,
     partial,
     counts: {
       hostedSessions: hosted.sessions.length,

@@ -1,5 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 
+vi.mock('../../shared/transport/httpCore.js', async importOriginal => {
+  const actual = await importOriginal()
+  // Provider mapping tests use body-less JSON fixtures. The real bounded stream
+  // reader is covered separately with native Response bodies.
+  return { ...actual, readBoundedJSON: response => response.json() }
+})
 vi.mock('./http.js', () => ({
   fetchWithTimeout: vi.fn(),
 }))

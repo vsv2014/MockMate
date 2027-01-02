@@ -1,4 +1,10 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
+
+vi.mock('./transport/httpCore.js', async importOriginal => {
+  const actual = await importOriginal()
+  return { ...actual, readBoundedJSON: response => response.json() }
+})
+
 import { findHiringStoryId, parseHiringComment, fetchYcJobs } from './ycJobs.js'
 import { createStalledDeadlineResponse, expectStalledBodyCleanedUp } from '../scripts/test-utils/stalledResponse.js'
 

@@ -1,12 +1,13 @@
 import { Router } from 'express'
 import mongoose from 'mongoose'
-import { Session } from '../models/Session.js'
+import { Session, MAX_HOSTED_SESSIONS } from '../models/Session.js'
 import { Document } from '../models/Document.js'
 import { requireAuth } from '../middleware/auth.js'
 import { SESSION_LIMITS, normalizeTranscript, validateSessionPayload } from '../sessionDraft.js'
+import { CURSOR_SORT, cursorBeforeQuery, decodeCursor, encodeCursor } from '../../../shared/pagination.js'
 
 const router = Router()
-const MAX_SESSIONS_PER_USER = 500
+const MAX_SESSIONS_PER_USER = MAX_HOSTED_SESSIONS
 // Notes are bounded by the shared session limit and are needed by mobile
 // History; transcript bodies remain excluded from list responses.
 const SUMMARY_FIELDS = 'mode title company role objective responseStyle selectedDocumentIds source score notes revision createdAt updatedAt'
@@ -20,12 +21,18 @@ async function validateOwnedDocumentIds(userId, ids) {
 
 router.get('/', requireAuth, async (req, res) => {
   try {
-    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50))
-    const before = req.query.before ? new Date(String(req.query.before)) : null
+    const requestedLimit = Number(req.query.limit)
+    const limit = Number.isFinite(requestedLimit) ? Math.min(100, Math.max(1, Math.floor(requestedLimit))) : 50
+    let before = null
+    try { if (req.query.before !== undefined) before = decodeCursor(req.query.before) }
+    catch { return res.status(400).json({ error: 'Invalid session cursor.', code: 'invalid_session_cursor' }) }
     const query = { user: req.userId }
-    if (before && !Number.isNaN(before.getTime())) query.createdAt = { $lt: before }
-    const sessions = await Session.find(query).select(SUMMARY_FIELDS).sort({ createdAt: -1 }).limit(limit)
-    res.json({ sessions, nextBefore: sessions.length === limit ? sessions[sessions.length - 1].createdAt : null })
+    if (before) Object.assign(query, cursorBeforeQuery(before))
+    const sessions = await Session.find(query).select(SUMMARY_FIELDS).sort(CURSOR_SORT).limit(limit)
+    res.json({
+      sessions,
+      nextBefore: sessions.length === limit ? encodeCursor(sessions[sessions.length - 1]) : null,
+    })
   } catch (error) {
     console.error('[sessions/list] failed:', error.message)
     res.status(503).json({ error: 'Could not load sessions. Please try again.' })
@@ -44,20 +51,46 @@ router.get('/:id', requireAuth, async (req, res) => {
   }
 })
 
+function sessionCapError() {
+  return Object.assign(new Error(`Session history is limited to ${MAX_SESSIONS_PER_USER} hosted sessions. Delete old sessions before creating another.`), {
+    status: 409, code: 'session_limit',
+  })
+}
+
+async function createSessionWithCap(value, userId) {
+  // Legacy rows have no numeric slot. New rows claim one of the 500 unique
+  // numeric slots; a duplicate-key race simply retries with the next free slot.
+  const legacyCount = await Session.countDocuments({
+    user: userId, $or: [{ slot: { $exists: false } }, { slot: null }],
+  })
+  if (legacyCount >= MAX_SESSIONS_PER_USER) throw sessionCapError()
+  for (let round = 0; round < MAX_SESSIONS_PER_USER + 2; round += 1) {
+    const used = new Set((await Session.find({ user: userId, slot: { $type: 'number' } })
+      .select('slot').lean()).map(row => row.slot))
+    if (legacyCount + used.size >= MAX_SESSIONS_PER_USER) throw sessionCapError()
+    const slot = Array.from({ length: MAX_SESSIONS_PER_USER }, (_, index) => index)
+      .find(index => !used.has(index))
+    if (slot == null) throw sessionCapError()
+    try { return await Session.create({ user: userId, ...value, slot }) }
+    catch (error) {
+      if (error?.code === 11000) continue
+      throw error
+    }
+  }
+  throw sessionCapError()
+}
+
 router.post('/', requireAuth, async (req, res) => {
   try {
-    const count = await Session.countDocuments({ user: req.userId })
-    if (count >= MAX_SESSIONS_PER_USER) {
-      return res.status(409).json({ error: `Session history is limited to ${MAX_SESSIONS_PER_USER} hosted sessions. Delete old sessions before creating another.` })
-    }
     const { value, error } = validateSessionPayload(req.body || {})
     if (error) return res.status(400).json({ error })
     if (!await validateOwnedDocumentIds(req.userId, value.selectedDocumentIds)) {
       return res.status(400).json({ error: 'One or more selected documents are invalid or no longer belong to this account.' })
     }
-    const session = await Session.create({ user: req.userId, ...value })
+    const session = await createSessionWithCap(value, req.userId)
     res.status(201).json({ session })
   } catch (error) {
+    if (error?.status === 409) return res.status(409).json({ error: error.message, code: error.code })
     console.error('[sessions/create] failed:', error.message)
     res.status(500).json({ error: 'Could not create the session. Please try again.' })
   }

@@ -44,28 +44,38 @@ export type CompanionCleanupResult = {
   companionIdCleared: boolean
   /** Account logout also reports recovery-owner key removal; relay-only cleanup omits it. */
   ownerIdCleared?: boolean
+  /** False when the captured token was already invalid and server-wide revocation is unconfirmed. */
+  serverRevoked?: boolean
 }
 
 /**
- * Make Stop/sign-out best-effort on the network but unconditional locally: even
- * when the relay DELETE fails, clear the device's saved ID and let the relay TTL
- * (or desktop cleanup) remove any unreachable server record.
+ * Best-effort relay cleanup for Stop and other callers that have already
+ * finished their credential checks. Account logout uses stopCompanionRelay
+ * separately so a failed server revocation remains retryable; once local
+ * cleanup is allowed, a failed DELETE is cleared locally and the relay TTL (or
+ * desktop cleanup) removes any unreachable server record.
  */
+export async function stopCompanionRelay(
+  companionId: string,
+  stopRelay: (id: string) => Promise<unknown>,
+): Promise<boolean> {
+  if (!companionId) return true
+  try {
+    await stopRelay(companionId)
+    return true
+  } catch (error) {
+    // An already-missing relay is the desired end state. Other failures remain
+    // visible to the caller while the local pairing cleanup stays best-effort.
+    return Boolean(error && typeof error === 'object' && 'status' in error && error.status === 404)
+  }
+}
+
 export async function stopAndClearCompanion(
   companionId: string,
   stopRelay: (id: string) => Promise<unknown>,
   clearStoredId: () => Promise<boolean>,
 ): Promise<CompanionCleanupResult> {
-  let relayStopped = !companionId
-  if (companionId) {
-    try {
-      await stopRelay(companionId)
-      relayStopped = true
-    } catch (error) {
-      relayStopped = Boolean(error && typeof error === 'object' && 'status' in error && error.status === 404)
-    }
-  }
-
+  const relayStopped = await stopCompanionRelay(companionId, stopRelay)
   let companionIdCleared = false
   try { companionIdCleared = await clearStoredId() } catch { /* local sign-out must continue */ }
   return { relayStopped, companionIdCleared }

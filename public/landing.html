@@ -403,8 +403,18 @@
       ['li-email','li-pass'].forEach(function(id){$(id).addEventListener('keydown',function(e){if(e.key==='Enter')$('li-submit').click()})});
       ['su-name','su-email','su-pass'].forEach(function(id){$(id).addEventListener('keydown',function(e){if(e.key==='Enter')$('su-submit').click()})});
       (async function(){
-        if(!MMAuth.available||!token()){loggedOut();return}
-        var credential=token(),revision=authRevision;
+        if(!MMAuth.available){loggedOut();return}
+        var revision=authRevision;
+        try{
+          var oauthMe=await MMAuth.consumeOAuthRedirectToken({canCommit:function(){return revision===authRevision}});
+          if(revision!==authRevision)return;
+          if(oauthMe){loggedIn(oauthMe);return}
+        }catch(e){
+          if(revision===authRevision){$('li-error').textContent=MMAuth.errorMessage(e,'Could not complete Google sign-in.');show('au-login')}
+          return;
+        }
+        if(!token()){loggedOut();return}
+        var credential=token();
         try{
           var me=await api('/auth/me',{auth:true});
           if(revision===authRevision&&credential===token())loggedIn(me);
