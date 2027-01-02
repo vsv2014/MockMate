@@ -7,6 +7,7 @@ import crypto from 'crypto'
 import express from 'express'
 import cors from 'cors'
 import { rateLimit } from 'express-rate-limit'
+import { createExportLimiter } from './src/middleware/exportLimit.js'
 import { initStore, storeMode, storeReady, closeStore, store } from './src/store.js'
 import authRoutes from './src/routes/auth.js'
 import meRoutes from './src/routes/me.js'
@@ -128,6 +129,7 @@ app.use(express.json({ limit: '2mb' }))
 const apiLimiter = rateLimit({ windowMs: 60_000, limit: 90, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many AI requests. Please slow down for a moment.' } })
 const mediaLimiter = rateLimit({ windowMs: 60_000, limit: 30, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many media requests. Please wait a moment.' } })
 const uploadLimiter = rateLimit({ windowMs: 60_000, limit: 20, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many uploads. Please wait a moment.' } })
+const exportLimiter = createExportLimiter()
 app.use('/api', apiLimiter)
 app.use('/transcribe', mediaLimiter)
 app.use('/documents/upload', uploadLimiter)
@@ -150,8 +152,9 @@ app.use(createHealthRouter({
 app.get('/arch/capabilities', requireAuth, (req, res) => res.json(publicCapabilityStatus({ hosted: Boolean(hostedConfig?.hosted) })))
 app.use('/auth', authRoutes)
 app.use('/me', meRoutes)
-// Privacy access request: GET /me/export and its paginated sections.
-app.use('/me', meExportRoutes)
+// Privacy access request: GET /me/export and its paginated sections. Export is the
+// heaviest read path under /me and no other limiter covers it, so it carries its own.
+app.use('/me', exportLimiter, meExportRoutes)
 app.use('/billing', billingRoutes)
 app.use('/billing/razorpay', razorpayRoutes)
 app.use('/commercial', commercialRoutes)

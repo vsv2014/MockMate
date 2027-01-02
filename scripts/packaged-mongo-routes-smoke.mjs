@@ -24,12 +24,26 @@ async function probe(archive) {
   }
 
   const routes = new Map()
-  for (const name of ['sessions', 'documents', 'uploads', 'transcribe']) {
+  for (const name of ['sessions', 'documents', 'uploads', 'transcribe', 'me.export']) {
     const path = join(routesDir, `${name}.js`)
     const route = await import(pathToFileURL(path).href)
     assert.equal(typeof route.default, 'function', `Expected packaged Express router for ${name}`)
     routes.set(name, route)
   }
+
+  // Privacy surface: the packaged build must actually answer account-export
+  // requests, not just contain the file. The manifest and all five paginated
+  // sections are asserted by name so a rename cannot pass silently.
+  const exportPaths = routes.get('me.export').default.stack
+    .filter(layer => layer.route)
+    .map(layer => Object.keys(layer.route.methods)[0].toUpperCase() + ' ' + layer.route.path)
+    .sort()
+  assert.deepEqual(exportPaths, [
+    'GET /export', 'GET /export/companion', 'GET /export/commercial',
+    'GET /export/documents', 'GET /export/sessions', 'GET /export/usage',
+  ], 'Packaged account export routes are incomplete: ' + exportPaths.join(', '))
+  const { storeMode } = await import(pathToFileURL(join(archive, 'backend', 'src', 'store.js')).href)
+  assert.equal(typeof storeMode, 'function', 'Packaged store module missing storeMode')
 
   const requireParser = createRequire(requireRoutes.resolve('pdf-parse'))
   const canvasPath = requireParser.resolve('@napi-rs/canvas')
