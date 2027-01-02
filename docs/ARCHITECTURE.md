@@ -2,7 +2,7 @@
 
 ## 1. System shape
 
-MockMate is desktop-first with a private-beta mobile client. GitHub `main` includes source through merged PR #190 (December 18, 2026); the current shared-contract candidate builds on that source. The December 3 v1.7.0 unsigned Windows preview predates the later recorder, mobile, and provider-lifecycle source changes and does not contain them. [Validation status](evidence/VALIDATION_STATUS.md) · [PR review](PR_REVIEW_SEQUENCE_2026-12-02.md) · [Roadmap](ROADMAP.md)
+MockMate is desktop-first with a private-beta mobile client. GitHub `main` includes source through merged PR #190 (December 18, 2026); the current shared-contract candidate builds on that source. The December 3 v1.7.0 unsigned Windows preview predates the later recorder, mobile, and provider-lifecycle source changes and does not contain them. [Validation status](evidence/VALIDATION_STATUS.md) · [Roadmap](ROADMAP.md)
 
 - **Desktop:** Electron + React/Vite, with Solo, Live overlay/teleprompter, Resume Studio, Jobs, Documents/RAG, Career and Duo surfaces. The source also has Windows-first local session recording; it is not in the published installer.
 - **Local recordings:** the Electron main process manages WebM media and encrypted manifests under `userData/recordings`, using per-account scope keys wrapped by Electron `safeStorage`. This path is separate from History SQLite and has no recorder upload path. It is source-only in the published installer.
@@ -85,7 +85,7 @@ Desktop History defaults to an account-scoped SQLite worker. The main process wr
 
 ### Local session recording (source-only in the published installer)
 
-`src/components/LocalRecordingControls.jsx` coordinates the visible consent gate and capture UI; `electron/recording-controller.cjs` owns trusted-frame, account-scope and source authorization; `electron/recording-store.cjs` writes authenticated WebM chunks and encrypted manifests. This media is separate from encrypted History SQLite and is not uploaded by the recorder. Schema-v3 uses a random per-account-scope AES-256-GCM key wrapped by Electron `safeStorage`; hashed scope directories are namespace separation, not encryption. New manifests retain operational metadata and the local user's consent assertion (not verified proof of participant consent). The account-level retention preference offers 7, 30 or 90 days, or keep-until-deleted, and applies only to new recordings. Migrated legacy recordings remain protected until explicit adoption. Playback uses short-lived opaque capabilities; export is cancellable and writes to a user-selected path. Account deletion drains local operations and removes app-managed media and its scope key before the server request. This source is not in v1.7.0 or the published installer. Physical Windows capture acceptance, packaged safeStorage/DPAPI validation, independent security/privacy review, and exact FFmpeg licensing/distribution approval remain open. [Scope and privacy boundary](LOCAL_SESSION_RECORDING.md) · [Architecture decision and blocked engineering-Page criteria](LOCAL_RECORDING_ARCHITECTURE_DECISION_2026-12-17.md) · [Release checklist](RELEASE_CHECKLIST.md) · [Validation evidence](evidence/VALIDATION_STATUS.md)
+`src/components/LocalRecordingControls.jsx` coordinates the visible consent gate and capture UI; `electron/recording-controller.cjs` owns trusted-frame, account-scope and source authorization; `electron/recording-store.cjs` writes authenticated WebM chunks and encrypted manifests. This media is separate from encrypted History SQLite and is not uploaded by the recorder. Schema-v3 uses a random per-account-scope AES-256-GCM key wrapped by Electron `safeStorage`; hashed scope directories are namespace separation, not encryption. New manifests retain operational metadata and the local user's consent assertion (not verified proof of participant consent). The account-level retention preference offers 7, 30 or 90 days, or keep-until-deleted, and applies only to new recordings. Migrated legacy recordings remain protected until explicit adoption. Playback uses short-lived opaque capabilities; export is cancellable and writes to a user-selected path. Account deletion drains local operations and removes app-managed media and its scope key before the server request. This source is not in v1.7.0 or the published installer. Physical Windows capture acceptance, packaged safeStorage/DPAPI validation, independent security/privacy review, and exact FFmpeg licensing/distribution approval remain open. [Scope and privacy boundary](LOCAL_SESSION_RECORDING.md) · [Release checklist](RELEASE_CHECKLIST.md) · [Validation evidence](evidence/VALIDATION_STATUS.md)
 
 ### Structured design rehearsal (source-only after December 3 preview)
 
@@ -216,12 +216,12 @@ Release validation covers the exact shipping build. Windows and macOS require de
 | Sources, credentials and documents | `src/ConnectedSources.jsx`, `src/lib/connectedSources.js`, `src/lib/connectorSync.js`, `electron/connector-gateway.cjs`, `src/lib/docs.js` | Electron owns connector credentials and approved fetches. The account-scoped renderer owns document persistence and indexing. The local candidate shares delivery between manual and background sync, with acknowledgement after persistence. |
 | Model requests | `server.js`, `api/_lib/apiRoutes.js`, `api/_handler.js`, `api/_lib/routePolicy.js`, `api/_lib/core.js`, `api/_lib/interview.js` | Route policy is shared by Express and serverless adapters. Their request guards and metering remain at the corresponding entry points. |
 | Hosted account and usage | `backend/server.js`, `backend/src/` | Express applies hosted auth, metering and storage rules. Preserve quota reservation, cancellation and settlement together. |
-| Cross-runtime rules and ARCH | `shared/`, `arch/mockmate.abl.json`, `backend/src/arch.js` | Put an existing cross-runtime contract in its common owner. The ARCH runtime evaluates the policy and records metrics. See the [shared-contract handoff](SHARED_CONTRACT_HANDOFF_2026-12-18.md) for compatibility invariants, the [ownership map](architecture/OWNERSHIP_MAP.md) for decision rights, and the [duplication ledger](architecture/DUPLICATION_LEDGER.md) for the separate new-copy budget. |
+| Cross-runtime rules and ARCH | `shared/`, `arch/mockmate.abl.json`, `backend/src/arch.js` | Put an existing cross-runtime contract in its common owner. The ARCH runtime evaluates the policy and records metrics. See the [ownership map](architecture/OWNERSHIP_MAP.md) for decision rights and the [duplication ledger](architecture/DUPLICATION_LEDGER.md) for the separate new-copy budget. |
 | Mobile | `mobile/App.tsx`, `mobile/src/api.ts`, `mobile/src/domain/`, `mobile/metro.config.js` | Expo uses the hosted HTTPS contract and owns its own native state and verification. Metro explicitly watches the repository's runtime-neutral `shared/` contracts; static typechecks do not replace Android/iOS exports. |
 
 Behavior tests sit with their code. `tests/` holds cross-layer fixtures, `scripts/` holds runnable build and packaging checks, and `evals/` holds evaluation harnesses. Desktop CI covers Linux and Windows packaging checks. Mobile's path-filtered CI covers typechecking and domain tests, so an API-only change that affects mobile needs a check of its caller contract. [Desktop CI](../.github/workflows/desktop-ci.yml) · [Mobile CI](../.github/workflows/mobile-beta.yml)
 
-The maintenance sequence and verification for local refactors are recorded with the PR review order. [Refactoring record](PR_REVIEW_SEQUENCE_2026-12-02.md#refactoring)
+The maintenance sequence and verification for local refactors are recorded with the PR review order.
 
 ## 14. Generated repository facts
 
@@ -232,17 +232,17 @@ _Generated by `scripts/generate-docs-facts.mjs` — do not edit between markers.
 
 | Fact | Value |
 | --- | --- |
-| Architecture-scanned modules | 341 |
+| Architecture-scanned modules | 349 |
 | Canonical contracts adopted | 9 |
 | Owned privileged exceptions in use | 8 |
 | Modules in `src/` | 117 |
 | Modules in `mobile/` | 14 |
 | Modules in `shared/` | 51 |
 | Modules in `electron/` | 21 |
-| Modules in `backend/` | 51 |
+| Modules in `backend/` | 56 |
 | Modules in `api/` | 29 |
-| Modules in `scripts/` | 55 |
+| Modules in `scripts/` | 58 |
 | Root entry modules | 3 (`server.js`, `server-entry.cjs`, `vite.config.js`) |
-| Test/spec files in scan roots | 269 |
+| Test/spec files in scan roots | 275 |
 | Public skills | 9 |
 <!-- END GENERATED: repo-facts -->

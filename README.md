@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="public/icon.svg" alt="MockMate logo" width="112" height="112">
+</p>
+
 # MockMate
 
 **Prepare with context. Improve with evidence.**
@@ -23,7 +27,7 @@ GitHub Releases lists published builds. The validation record tracks which funct
 - **Prepare and practice.** Keep a résumé, job description, focus areas, and selected documents in a Kit. Practice with typed or voice answers in Solo, then review feedback in Sessions.
 - **Run a Live session.** Use Ready Room to check setup, choose a microphone or system-audio source, and review capture permissions. Start capture only with consent and follow the session’s assessment rules. Screen capture and its privacy behavior depend on the platform and share mode. Local session recording is a separate, Windows-first source feature—not included in the published preview. MockMate does not send an automatic recording notification; tell everyone and obtain their agreement before recording. [Live verification](docs/STEALTH_BROWSER_MATRIX.md) · [Recording scope and release gates](docs/LOCAL_SESSION_RECORDING.md)
 - **Use your own AI keys or Managed AI.** Configure BYOK in **Settings → API keys** ([where keys go](#ai-keys-where-they-go)). In **Live setup → More options**, choose a compatible model from a configured key and set **Full answer depth**. **Automatic** can use any configured answer provider. Managed AI is available in builds connected to a configured hosted backend. [Architecture](docs/ARCHITECTURE.md) · [Hosted setup](docs/DEPLOY_BACKEND.md)
-- **Review source material.** Import selected local documents and reviewed material from supported desktop connectors. Document selection controls which material is used for retrieval. Packaged OAuth and keyring acceptance is tracked separately. [Connector guide](docs/TRACK_B_CONNECTED_ACCOUNTS_OAUTH.md) · [PR review](docs/PR_REVIEW_SEQUENCE_2026-12-02.md)
+- **Review source material.** Import selected local documents and reviewed material from supported desktop connectors. Document selection controls which material is used for retrieval. Packaged OAuth and keyring acceptance is tracked separately. [Connector guide](docs/TRACK_B_CONNECTED_ACCOUNTS_OAUTH.md)
 - **Prepare application materials.** Resume Studio supports role-specific edits and PDF, text, and LaTeX export. Jobs can pass a role description to an interview Kit or practice session. Referral drafts are available to copy.
 
 **Availability matters:**
@@ -122,9 +126,10 @@ The workspace can boot without AI keys. Configure your provider in Settings or u
 
 ## Documentation
 
+- Start with the branded [documentation site](public/docs/index.html) — install, AI keys, Solo and Live guides, Skills, security, troubleshooting, and FAQ.
 - Learn where the code lives and how requests, storage, and IPC fit together. [Architecture](docs/ARCHITECTURE.md)
 - Check the pending work and native release gates. [Roadmap](docs/ROADMAP.md) · [Release checklist](docs/RELEASE_CHECKLIST.md)
-- Find testing, deployment, operations, and historical records. [Documentation index](docs/README.md) · [Changelog](CHANGELOG.md)
+- Find testing, deployment, operations, and historical records. [Documentation index](docs/README.md) · [Documentation cleanup & publishing guide](docs/DOCUMENTATION.md) · [Changelog](CHANGELOG.md)
 
 ## License
 

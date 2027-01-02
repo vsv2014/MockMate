@@ -7,6 +7,7 @@ import { store, toSafeUser, currentPeriod } from '../store.js'
 import { effectivePlan, limitFor } from '../plans.js'
 import { signToken, requireAuth } from '../middleware/auth.js'
 import { sendResetEmail, sendVerificationEmail } from '../mailer.js'
+import { claimReferral } from '../commercialService.js'
 
 const router = Router()
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
@@ -31,7 +32,7 @@ const recoveryLimiter = limiter(8, 'Too many password recovery attempts. Please 
 
 router.post('/signup', signupLimiter, async (req, res) => {
   try {
-    const { email, password, name } = req.body || {}
+    const { email, password, name, referralCode } = req.body || {}
     if (!EMAIL_RE.test(email || '')) return res.status(400).json({ error: 'Please enter a valid email address' })
     const pError = passwordError(password)
     if (pError) return res.status(400).json({ error: pError })
@@ -48,6 +49,11 @@ router.post('/signup', signupLimiter, async (req, res) => {
       verifyTokenHash: verifyRequired ? sha256(rawVerify) : null,
       verifyTokenExp: verifyRequired ? Date.now() + VERIFY_TTL_MS : null,
       lastLogin: new Date().toISOString(),
+    })
+    // Referral discovery is best-effort and must never prevent account creation.
+    // A subsequent authenticated claim can reconcile a missed discovery event.
+    if (referralCode) await claimReferral(user.id, { referralCode }).catch(error => {
+      console.warn('[signup] referral attribution not claimed:', error.code || error.message)
     })
     if (verifyRequired) {
       const base = process.env.VERIFY_URL_BASE || process.env.RESET_URL_BASE || 'http://localhost:5174/verify.html'
@@ -120,8 +126,19 @@ router.get('/me', requireAuth, async (req, res) => {
     const plan = effectivePlan(user)
     const usage = await store().getUsage(user.id, currentPeriod())
     const limit = limitFor(plan)
+    const credits = typeof store().getCreditBalance === 'function'
+      ? {
+        llmCalls: await store().getCreditBalance(user.id, 'llm'), sttSeconds: await store().getCreditBalance(user.id, 'stt'),
+        frozen: Boolean((await store().getUsage(user.id, 'lifetime'))?.creditFrozen),
+      }
+      : { llmCalls: 0, sttSeconds: 0, frozen: false }
     const safeUser = { ...toSafeUser(user), plan }
-    res.json({ user: safeUser, plan, usage: { period: usage.period, llmCalls: usage.llmCalls || 0, sttSeconds: usage.sttSeconds || 0 }, limits: { llmCalls: limit.llmCalls, sttSeconds: limit.sttSeconds } })
+    const billing = {
+      stripeCheckout: Boolean(process.env.STRIPE_SECRET_KEY && process.env.STRIPE_PRICE_ID),
+      stripePortal: Boolean(process.env.STRIPE_SECRET_KEY),
+      razorpayCheckout: Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET),
+    }
+    res.json({ user: safeUser, plan, usage: { period: usage.period, llmCalls: usage.llmCalls || 0, sttSeconds: usage.sttSeconds || 0 }, limits: { llmCalls: limit.llmCalls, sttSeconds: limit.sttSeconds }, credits, billing })
   } catch { res.status(500).json({ error: 'Could not load your account.' }) }
 })
 

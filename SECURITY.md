@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="public/icon.svg" alt="MockMate" width="64" height="64">
+</p>
+
 # Security policy
 
 ## Supported code

@@ -2,7 +2,7 @@
 
 **Status:** architecture guide for the shared-contract candidate; not a release certification.
 
-Use this map before adding a constant, validator, transport helper, or policy rule. The detailed compatibility invariants remain in [the shared-contract handoff](../SHARED_CONTRACT_HANDOFF_2026-12-18.md).
+Use this map before adding a constant, validator, transport helper, or policy rule. The detailed compatibility invariants are recorded with each canonical owner below.
 
 ## Canonical runtime owners
 

@@ -158,6 +158,8 @@ export default function AuthGate({ children }) {
       plan: session.plan,
       usage: session.usage,
       limits: session.limits,
+      credits: session.credits,
+      billing: session.billing,
       guest: !!session.guest,
       signIn: goSignIn,
       logout: doLogout,

@@ -4,16 +4,23 @@
 > kept as written. Three of its §7 findings have since been implemented and verified, so their
 > "open gap" wording above is now historical rather than current:
 >
-> - **P1-1 (privacy, the only P1 in the report) — FIXED.** `provider: {data_collection:'deny',
+> - **P0-1 / P1 (privacy of the free route) — FIXED.** *(The IDs in this addendum were corrected on
+>   2027-01-01: the body labels privacy **P0-1**, stale public claims **P0-2**, the context prefix
+>   **P1-1** and logistics coverage **P2-1** — the original addendum cited P1-1/P2-3/P2-4, which are
+>   different findings, and P2-4 does not exist. Since the point of the document is claim accuracy,
+>   that matters.)* `provider: {data_collection:'deny',
 >   zdr:true}` is now merged into every gateway request in `api/_lib/core.js` via
 >   `shared/policy/providerPrivacy.js`, exactly as recommended below. Direct providers are
 >   deliberately exempt (OpenAI rejects unknown top-level params). Asserted at the wire level in
 >   `api/_lib/providerTest.test.js`, not just as a unit.
-> - **P2-3 (Gemini price doubled on 2027-01-01) — FIXED.** `src/cost.js` now charges
+> - **P0-2 (a) Gemini price doubled on 2027-01-01 — FIXED.** `src/cost.js` now charges
 >   $1.50/$7.50, with a dated guard in `src/cost.test.js`.
-> - **P2-4 (Cerebras "free tiers" copy) — FIXED.** `src/ApiKeys.jsx` now states the $5 /
+> - **P0-2 (b) Cerebras "free tiers" copy — FIXED.** `src/ApiKeys.jsx` now states the $5 /
 >   30-day / payment-method trial, and the dangling "Gemini privacy note above" reference was
 >   replaced with an explicit per-provider data-use disclosure.
+> - **P1-1 (cache-stable context prefix) and P2-1 (wrapped meeting mechanics) — still OPEN on `main`**
+>   as of `d20b192`. Three open PRs (#214, #220, #221) each implement a different fix for both; see
+>   §7.4 for the measured comparison and why this document is not adding a fourth.
 >
 > Independently re-verified against primary sources before acting (OpenRouter provider-routing
 > docs, Google's Gemini deprecation and pricing pages, Cerebras rate-limit docs). Finding 20 in
@@ -37,6 +44,14 @@ research. **No production code was changed. Nothing was pushed. No PR was opened
   requirements, all valid, evidence present**; `npm run verify:public-boundary` → passed.
 - Budget: **₹0 / $0. Zero provider calls were made.** Live model arms are declared `not_run` with
   their preconditions; **no benchmark number below is simulated or inferred from a model.**
+- **Status update:** the four evidence-gated fixes in §7 Phase 0/1 and P2-1 are all implemented, but
+  not all by this branch. **PR #217 landed the privacy and pricing/copy fixes first**
+  (`2b8e2a7`, via `shared/policy/providerPrivacy.js`), and this branch yielded to it rather than
+  competing with it; **PR #221 carries the two that #217 did not touch** — the cache-stable context
+  prefix and the wrapped meeting-mechanics filter. The pilot now reports **0 checks failing on
+  main** and **28/28** skip detection. §7.4 records the attribution, including what a duplicated
+  fix means for the assessment's own conclusions. The rest of this document is the assessment as
+  made against `ff21720` and is deliberately not rewritten to pretend the defects were never there.
 - New artifacts (development evidence only, never imported by runtime code):
   `evals/pilot/{cases.json,run.mjs,armB.js,README.md,pilot.test.mjs}`; generated evidence in the
   git-ignored `evals/pilot/out/`. Guard suite passes: 4/4.
@@ -203,7 +218,7 @@ choice is excluded, `shared/modelRegistry.js:425-431`; six lifecycle/routing tes
 
 ## 5. Pilot benchmark — measured results (offline, zero cost)
 
-`node evals/pilot/run.mjs`, head `ff21720`, 32 held-out synthetic cases across coding, debugging,
+`node evals/pilot/run.mjs` **as run against `ff21720`** (the assessed head), 32 held-out synthetic cases across coding, debugging,
 algorithms, system design, behavioural, résumé grounding, Hinglish, screenshots, adaptive-question
 policy, transcript/feedback quality, skip filtering, injection shape and a 40-turn long session. The
 harness imports the production functions; it does not re-implement a single prompt.
@@ -225,6 +240,11 @@ harness imports the production functions; it does not re-implement a single prom
 | Adaptive interviewer prompt contract (`GROUNDING (mandatory`, one-question-at-a-time, follow-up reaction rule, filler ban) | **0 missing clauses** | Verified as **shipped source text** in `api/_lib/interview.js:260-305`, because `buildPrompt` is module-private and only reaches the wire through `interviewerTurn` with a credential. Labelled `prompt_contract_source` in the artifact — it is not an assembled-request measurement |
 | Live-session input (documented measurements) | 1 280–1 550 system; ≈2 100 first turn; ≈4 300 mid; ≈5 600 coding follow-up | Groq-free feasible rate: **3 → 1 → 1 answers/minute** as history grows |
 | 60-question session vs OpenRouter free | 60 RPD needed vs **50 RPD** cap | The free route cannot carry a long session alone; our provider ordering absorbs it — say so in the docs |
+
+At `ff21720` the harness reported **3 checks failing on main** (`openrouter-free-route-data-policy` P1, `cerebras-free-claim` P2,
+`gemini-price-step` P2) and skip detection **26/28**. All four are closed by the commits recorded in
+§7.4; the re-run at `b9ecfe3` reports **0 failing checks** and **28/28**. The rows above are kept as
+the baseline they were measured against.
 
 **Not measured, and why:** arms C, E, G-retry, F-semantics, TTFT, end-of-turn→first-audio, judge
 agreement and cost reconciliation all need either provider credentials or consented audio under a
@@ -260,7 +280,7 @@ Classifications: **BETTER** ours is better — preserve · **DONE** already impl
 | 18 | Evaluation harnesses | 6 harnesses: `evals/run.mjs`, `evals/models`, `evals/promptfoo` (real `streamHint`), `evals/rehearsal`, `evals/voice`, `evals/operationsReplay` + new `evals/pilot` | **None** | RAGAS/Inspect/Promptfoo conventions | 4/4 pilot guards; 2307 tests | **Ours is better** by an order of magnitude | No committed answer-quality baseline; live arms unrun | **IMPROVE** (§7 P2-5) |
 | 19 | RAG / memory / isolation | `shared/retrieval.js` chunking + hybrid + diversity rerank + `groundingBlock` with untrusted-data wrapping; lexical fallback; account/Kit scoping; embedding-space guard | Server-side résumé storage; no retrieval; no isolation | SMMBench (register: DEFER); 2612.26750 silent-failure evidence | `shared/retrieval.test.js`, `src/lib/docs.test.js`, `docs.accountIsolation.test.js`, `embeddingCancellation.test.js` | **Ours is better** | Semantic sufficiency unmeasured | **BETTER + EXTERNAL** |
 | 20 | Privacy of free routes | No ZDR/`data_collection` pinning on OpenRouter; Gemini free-tier training note ships in onboarding | Prompts/resumes/audio stored in Firestore/GCS on paid Vertex (no training use, but retained) | OpenRouter docs: default `data_collection:"allow"`; unknown policies assumed retaining | `arms.privacyChecks` in `evals/pilot/out/latest.json` (3 failing) | **Theirs is arguably safer on retention, ours is safer on key custody** | Yes — one request-body parameter | **IMPROVE** (§7 P1-1) |
-| 21 | Multilingual / Hinglish | 11 interview languages (`src/lib/languages.js`), `language` plumbed to prompts and STT | 22 *accent* styles; transcription language env pin `en-US`; a whole commit devoted to ignoring foreign-script ASR artifacts in feedback | — | `api/_lib/languageContract.test.js` | Mixed: ours is language-selection breadth, theirs is accent performance; **they explicitly penalize nothing for ASR artifacts — we must not copy that** | Hinglish code-switching not on main (PR #211) | **EXTERNAL** (§7 P3-4) |
+| 21 | Multilingual / Hinglish | 12 interview languages incl. **Hinglish on main since PR #211 (merged 2027-01-01, after this assessment's baseline head `ff21720`)**: `src/lib/languages.js` maps it to Deepgram `language=multi` + `en-IN` TTS, `src/lib/hinglish.test.js`; `language` plumbed to prompts and STT | 22 *accent* styles; transcription language env pin `en-US`; a whole commit devoted to ignoring foreign-script ASR artifacts in feedback | — | `api/_lib/languageContract.test.js` | Mixed: ours is language-selection breadth, theirs is accent performance; **they explicitly penalize nothing for ASR artifacts — we must not copy that** Hinglish is code-complete on main; its **live-audio acceptance is still open** (PR #211 records Metro/native/API-smoke not run) | **EXTERNAL** (§7 P3-4) |
 
 ## 7. Ranked improvement plan
 
@@ -270,7 +290,7 @@ agent.** Every item is an extension of an existing owner.
 
 ### Phase 0 — correctness of claims and privacy posture (same week, ₹0, no keys needed)
 
-**P0-1 / P1 · OpenRouter free route: pin the data policy.** `IMPROVE EXISTING`
+**P0-1 / P1 · OpenRouter free route: pin the data policy.** `IMPROVE EXISTING` — **implemented in #217 (`2b8e2a7`)**, see §7.4
 - File: `api/_lib/core.js` — where the OpenAI-compatible client is built for `baseOf(id) ===
   'https://openrouter.ai/api/v1'` (`resolveProvider:679-683`, request construction in
   `completeJSON:1243` / `streamText:1711`), plus `createTextCompletion:1201`.
@@ -289,7 +309,7 @@ agent.** Every item is an extension of an existing owner.
 - Dependency: none. (An account-wide privacy-setting alternative exists but is per-account and
   unverifiable from the client, so the request parameter is the enforceable one.)
 
-**P0-2 · Fix two stale public claims.** `IMPROVE EXISTING`
+**P0-2 · Fix two stale public claims.** `IMPROVE EXISTING` — **implemented in #217 (`2b8e2a7`)**, see §7.4
 - Files: `src/cost.js:20` (Gemini 3.6/3.8 Flash → `$1.50/$7.50`, keep the intro row commented with
   its expiry), `src/ApiKeys.jsx:598` (Cerebras is a $5/30-day trial, not a standing free tier).
 - Acceptance: pilot check `gemini-price-step` and `cerebras-free-claim` both pass; a unit assertion
@@ -299,7 +319,7 @@ agent.** Every item is an extension of an existing owner.
 
 ### Phase 1 — free-tier throughput and latency, no new spend
 
-**P1-1 · Order the packed context so the stable prefix stays cached.** `IMPROVE EXISTING`
+**P1-1 · Order the packed context so the stable prefix stays cached.** `IMPROVE EXISTING` — **implemented in #221**, see §7.4
 - File: `api/_lib/interview.js:217-226` — in the `hasRag && extra` branch, retrieved documents are
   pushed **before** the résumé fact card and JD block. Retrieval results change per turn, so every
   change invalidates the résumé/JD prefix for OpenAI-style prefix caching and Anthropic breakpoints,
@@ -319,7 +339,7 @@ agent.** Every item is an extension of an existing owner.
 
 ### Phase 2 — close the measured control-plane holes
 
-**P2-1 · `isLogisticalCheck` coverage.** `IMPROVE EXISTING` — anchored patterns miss trailing
+**P2-1 · `isLogisticalCheck` coverage.** `IMPROVE EXISTING` — **implemented in #221**, see §7.4 — anchored patterns miss trailing
 politeness and prefixed apologies. Relax the trailing anchor to allow a short tail
 (`\s*[?.!]?\s*(?:okay|ok|alright|right|there|now)?`) and allow a leading
 `(?:sorry|oops|um|uh)[,\s]+`; keep the "Okay, can you write the code?" case actionable (that
@@ -339,6 +359,80 @@ when keys are supplied; ~$0.20 for the 16-question set. Effort: ~3 h.
 rows to `evals/models/benchmark.mjs` summaries so any future routing change is falsifiable
 (llmrouterbench methodology). Cost $0 offline; live run needs the same `--live` gates already in
 that harness. Effort: ~2 h.
+
+### 7.4 Remediation status, and the duplication the remediation exposed
+
+Six findings from this report were acted on within about ninety minutes of it being written, by four
+different branches, and three of them were acted on twice. Recorded here because it is the most useful
+process evidence in the whole assessment.
+
+| Finding | Landed / open | Who |
+| --- | --- | --- |
+| **P0-1** OpenRouter data policy | **merged** in #217 (`2b8e2a7`): `shared/policy/providerPrivacy.js` merges `{data_collection:'deny', zdr:true}` for gateway families in `completeJSON` + `streamText`, with wire-level assertions in `api/_lib/providerTest.test.js`. #221 had implemented the same fix independently (`openRouterDataPolicy`, five request sites) and **dropped it on merge** so there is one owner | #217 |
+| **P0-2** Gemini rate + Cerebras copy | **merged** in #217; #221's equivalent (`ab695be`) was dropped for the same reason, including its copy assertion, which pinned one branch's wording rather than a property | #217 |
+| **P1-1** cache-stable context prefix | **open, implemented three times**: #221 `701b41e`, #220, #214 — all reorder `packCandidateContext` the same way. #221 measured byte-neutrality (Arm A 4,853 chars identical before/after), so it is a cache-hit change and **not** a cost saving | unresolved |
+| **P2-1** wrapped meeting mechanics | **open, implemented three times**, with *different* coverage — measured below | unresolved |
+| **P2-3** router metrics | implemented offline on this branch (`evals/router/`), see below | this PR |
+| *(not in this report)* Windows `windows-tests` break | caused by #218's skill pipeline; fixed in #214, #220 and #223 | unresolved |
+
+**Measured comparison for P2-1.** One case set (`evals/mechanics/phrasings.js`: 15 wrapped-mechanics
+positives + 12 substantive look-alikes), zero provider calls, run against each implementation:
+
+| checkout | mechanics caught | real questions over-skipped |
+| --- | --- | --- |
+| `main` `d20b192` — `classify_v4_concept_taxonomy` | **4 / 15 (27 %)** | 0 / 12 |
+| #220 — `classify_v5_concept_boundaries` | 7 / 15 (47 %) | 0 / 12 |
+| #214 — `classify_v5_concept_taxonomy_scenario` | 9 / 15 (60 %) | 0 / 12 |
+| #221 — `classify_v5_wrapped_logistics` | 13 / 15 (87 %) | 0 / 12 |
+
+Every version is conservative where it matters most — nothing substantive gets skipped — so the choice
+between them is about how much paid waste survives, not about risk to the interview. The residual phrasings
+("Thanks, one moment please.", "We're on a delay.", "You're on mute", "Sorry, I'm cutting out.",
+"Okay, one second.") are printed by `node evals/mechanics/recall.mjs` and constitute the handoff to
+whoever ends up owning `isLogisticalCheck`. `evals/mechanics/logisticsFloor.test.js` was verified green
+against all four versions on purpose: a CI gate that pre-judges which rewrite wins is not a gate, it is a
+position.
+
+**The Windows failure from the last round, now diagnosed.** `windows-tests` failed on #221 at `npm test`;
+the Actions log host was unreachable from the sandbox, so all I could say was that it looked
+environmental. The check annotations gave the exact assertion: `scripts/skill-package.test.js:321` →
+`expected ['Invalid frontmatter line.'] to deeply equal []`, thrown at `scripts/skill-package.mjs:60`
+(also `scripts/generate-skill-discovery.test.js:81`). Reproduced in under a minute on Linux: git hands
+Windows checkouts **CRLF**, `indexOf('\n---')` leaves a trailing `\r` on the *last* frontmatter line, and
+JS `.` and `$` cannot match past `\r` — so the final metadata key fails to parse only on Windows even
+though the function already splits internally on `/\r?\n/`. Converting `skills/**` to CRLF in a scratch
+copy makes all nine skills fail; the LF checkout is clean. Two of the three fixing PRs also add the
+`.gitattributes` this repo has never had, which matters beyond parsing: `skills/registry.json` pins
+`artifactSha256` digests computed from **raw file bytes**
+(`scripts/generate-skill-discovery.test.js:51-52` compares a committed `sourceDigest` and
+`artifactSha256` with hashes of freshly read bytes), so a CRLF checkout changes a build artifact's hash.
+**Predicted, then confirmed on exact-head CI:** `windows-tests` failed on this branch's head with the
+same two annotations plus the third one this analysis expects —
+`generate-skill-discovery.test.js:52 :: expected 'sha256:072a6c79…' to be 'sha256:876237f5…'`. That is
+why all three fixing PRs (#214, #220, #223) independently land the same `.gitattributes` (`* text=auto
+eol=lf`), which the repo has never had: a parser-only fix leaves the digest assertions red. This branch
+adds no fourth fix — the lesson went into `docs/EVALS.md` as a harness registry whose first rule is *run
+what exists before writing another one*.
+
+**P2-3, offline half done.** `evals/router/metrics.js` now defines `Gain@BestSingle`, `Gap@Oracle` and
+`CostSave` with a seeded paired bootstrap CI, and `npm run evals:router` renders them from a pilot
+artifact. Against `d20b192`'s artifact the honest output is: **CostSave (A vs B) −41.0 %
+[CI −45.0 % … −37.4 %]** — Arm A assembles 1,410 more prompt chars per case than the leaner reference
+structure (28 paired cases, 2 dropped as unpaired) — and **Gain@BestSingle: insufficient_data**, because
+no arm was scored with a judge. `assertNoFabricatedNumbers()` throws on a non-finite value or a
+currency-shaped field, so a structure measurement cannot leak into a price claim. That is the whole
+point of the metric: published routers, including commercial ones, fail to beat a static best single
+(arXiv:2601.07206), so the default hypothesis about our routing is that it loses, and it should have to
+say so with an interval attached.
+
+**What this changes about the conclusions.** Nothing in §1–§6: the runtime trace, the competitor review,
+the research synthesis and the matrix all stand, and the pilot numbers reproduce at `d20b192` (26/28 skip
+detection, 14/14 tier routing, 13/13 code contract, 1,213 mean est input tokens, 0 provider calls). What
+it changes is the process finding. Three defects re-appeared as three separate fixes each, while the
+harnesses that would have caught them months earlier — `evals/models`, `evals/promptfoo`,
+`scripts/audit-model-lifecycle.mjs`, Gate 0 in `docs/EVALS.md` — remain unrun on any schedule. The next
+phase should spend its effort on cadence and on the live/physical gates, not on more audits of the same
+code.
 
 ### Phase 3 — experiments that need explicit authorization first
 
@@ -379,10 +473,13 @@ deserves measurement, not imitation. Protocol, all inside existing owners:
    synthetic audio only; no customer recordings to any provider outside an authorized environment.
    Decision rule and non-transferability claims recorded in the same file as the numbers.
 
-**P3-4 · Hinglish / code-switching.** `EXTERNAL ACCEPTANCE REQUIRED` — the change exists on
-**open PR #211** (Deepgram `language=multi`, `en-IN` TTS, Roman-script prompt contract, mobile map,
-per-role progress). It needs real audio with a live key and the Devanagari-in-transcript check its
-own body flags. Do not re-implement it here; do not merge it on doc reading alone.
+**P3-4 · Hinglish / code-switching.** `EXTERNAL ACCEPTANCE REQUIRED` — **status changed after the
+baseline head:** PR #211 (Deepgram `language=multi`, `en-IN` TTS, Roman-script prompt contract,
+mobile map, per-role progress) **merged to `main` on 2027-01-01**, so the code path and its unit
+coverage (`src/lib/hinglish.test.js`) are now in the shipped source. What is still missing is exactly
+what that PR declared unrun: real audio with a live key, the Devanagari-in-transcript check, and the
+Metro/native/API-smoke gates. The measurement requirement stands; only the "not on main" framing was
+superseded.
 
 ## 8. Explicitly rejected, with reasons
 
@@ -410,31 +507,52 @@ this document** and must not be published.
 
 ## 10. Prioritized prompt for the next phase
 
-> Work on branch `arena/286a6ee8-mockmate` of `vsv2014/MockMate` (current head `ff21720`). Read
-> `AGENTS.md`, `EXECUTION_CHECKLIST.md`, `docs/AI_COMPETITIVE_ASSESSMENT_2027-01-01.md` (this file)
-> and `evals/pilot/README.md` first. **Zero provider keys, zero spend, no new dependency, no rewrite,
-> no new agent.** Implement exactly Phase 0 + Phase 1 + §7 P2-1, as four small coherent commits:
+*Superseded form:* this section originally listed `PRIV-FREE`, `PRICE-STALE`, `CACHE-PREFIX` and
+`SKIP-COVERAGE` as the next four commits. Three of them have since shipped — `PRIV-FREE`,
+`PRICE-STALE` in #217 and `CACHE-PREFIX`, `SKIP-COVERAGE` in #221 — so leaving them here would have
+invited a fourth duplicate implementation. Re-issued against what is actually still open.
+
+> Work on the current `main`. Read `AGENTS.md`, `EXECUTION_CHECKLIST.md`,
+> `docs/AI_COMPETITIVE_ASSESSMENT_2027-01-01.md` (including §7.4 on who landed what),
+> `evals/pilot/README.md`, `evals/benchmark/` (the 256-scenario split from #217),
+> `docs/NATIVE_VOICE_DECISION.md` and `docs/MANAGED_VS_BYOK.md` first. **Zero spend and zero
+> provider calls until a budget is explicitly authorized; no new dependency, no new service, no new
+> model, no new agent, no rewrite.** Order of work:
 >
-> 1. **`PRIV-FREE`** — In `api/_lib/core.js`, send `provider: { data_collection: 'deny' }` (plus
->    `zdr: true` when supported) on every OpenRouter request, including `openrouter::openrouter/free`
->    and pinned `openrouter::<model>` routes, in both `completeJSON` and `streamText`. Fail closed
->    with the existing provider error categories when no endpoint qualifies — never drop the filter,
->    never switch a free route to a paid model. Red-first tests in `api/_lib/apiRoutes.test.js` or a
->    new `api/_lib/openRouterPolicy.test.js` asserting the serialized body, the no-fallback-drop case,
->    and BYOK-vs-managed parity. Extend `docs/MANAGED_VS_BYOK.md` and the `src/ApiKeys.jsx` OpenRouter
->    help line.
-> 2. **`PRICE-STALE`** — Update `src/cost.js` Gemini rows to $1.50/$7.50 with a dated comment, and
->    correct the Cerebras free-tier claim in `src/ApiKeys.jsx`. Add a guard test that every pricing
->    row carries a verification date and that no row references a model our registry marks retired.
-> 3. **`CACHE-PREFIX`** — Reorder `packCandidateContext` (`api/_lib/interview.js:217-226`) so the
->    stable identity/résumé/JD blocks precede retrieved documents and screen evidence in both branches,
->    byte-identically when retrieval changes. Add a test asserting cross-turn prefix stability with
->    changing retrieval results and unchanged profile; confirm Arm-A byte totals move <1 % by
->    regenerating `node evals/pilot/run.mjs`.
-> 4. **`SKIP-COVERAGE`** — Relax `isLogisticalCheck` (`shared/interviewClassify.js:13-20`) for a
->    leading apology and a short polite tail while keeping "Okay, can you write the code?"
->    actionable; demonstrate red→green with the two pilot fixtures added to
->    `shared/interviewClassify.test.js`.
+> **1. Run what already exists before writing anything new.** The measured lesson from this cycle is
+>    that the defects were visible to two independent audits in one day while `evals/models`,
+>    `evals/benchmark`, `evals/promptfoo`, `scripts/audit-model-lifecycle.mjs` and Gate 0 in
+>    `docs/EVALS.md` sat unrun. Start by producing an evidence artifact from the harnesses that
+>    exist, in CI or on a schedule, and record the result in `EXECUTION_CHECKLIST.md`.
+> **2. Close the two residual privacy notes from §7.4 (cheap, no keys needed for the first):**
+>    probe `GET /api/v1/endpoints/zdr` (or the model catalog's endpoint metadata) once with an
+>    authorized key to establish whether enough *free* OpenRouter endpoints honour `zdr:true`; if
+>    not, decide explicitly between keeping `zdr` (privacy first, more fallbacks/typed errors) and
+>    `data_collection:'deny'` alone, and record the decision in `shared/policy/providerPrivacy.js`
+>    with the source date. Separately, decide whether a user-configured `LLM_BASE_URL` /
+>    `VISION_BASE_URL` pointing at the gateway should carry the preference (transport detection) or
+>    must not (family detection, current behaviour); either answer is fine, the ambiguity is not.
+>    Never convert either change into a free→paid switch.
+> **3. Measurement hardening, offline-first:** add `Gain@BestSingle`, `CostSave` and `Gap@Oracle` to
+>    `evals/models/benchmark.mjs` so any routing change becomes falsifiable (llmrouterbench
+>    methodology, arXiv:2601.07206); add position-swapped pairwise judging plus a second judge sample
+>    to `evals/run.mjs` / `evals/promptfoo` while keeping deterministic checks primary
+>    (MT-Bench's own finding is single-judge bias); extend `evals/pilot` coverage for the two
+>    adjudicated-but-thin gates (screen gate 3 cases, structural verifier 1 positive).
+> **4. Experiments that need authorization stated in the PR before the first call:**
+>    executable-code verification on the coding lane behind `shared/codeRunnerPolicy.js` and the
+>    existing bounded sandbox (measure the false-failure rate before wiring it into Live); a
+>    verify-first directive on the frugal retry only, with EIR/ECR proxies (arXiv:2604.22273 — do
+>    **not** add model-generated error hints, arXiv:2601.00828 shows they hurt every model tested);
+>    the one role-relevance clause into `CONTEXT_PRECEDENCE` and the `experience` /
+>    `project_walkthrough` cards; arms C–G live scoring against `evals/pilot/cases.json` and the
+>    #217 benchmark split on identical token budgets.
+> **5. External acceptance, unchanged and still the real ceiling on any quality claim:** Gate 0 voice
+>    corpus (≥30 human-labelled questions across 4 recordings, four scenarios, no false-commit
+>    increase, pooled p95 within +50 ms), PR #211's Hinglish audio path (now code-complete on main,
+>    never heard), real-Mongo lease behaviour, native Windows/macOS capture, signed installer, mobile
+>    device gates. Native audio stays a *measured* decision under `docs/NATIVE_VOICE_DECISION.md`, not
+>    an availability question — `gemini-3.8-live` is GA; the blocker is grading.
 >
 > Then: update `EXECUTION_CHECKLIST.md` in the same commits (one Verified row per change with commit
 > + named test; move the pilot harness into "Implemented but not used" as dev-only evidence
@@ -444,3 +562,16 @@ this document** and must not be published.
 > explicit key-budget authorization. Open the PR as draft until exact-head CI, the OpenRouter
 > no-qualifying-endpoint behaviour, and the Gate 0 replay consequences are recorded; do not merge,
 > tag, publish or deploy from this work.
+
+> **Status of this prompt against the merged base (`d20b192`, later the same day).** `PRIV-FREE` and
+> `PRICE-STALE` shipped — in **#217**, not in the branch that wrote this prompt; that branch's parallel
+> implementations (`0daf1fc`, `ab695be`) were dropped on merge so `shared/policy/providerPrivacy.js` and
+> `src/cost.js` have one owner each (see §7.4). `CACHE-PREFIX` and `SKIP-COVERAGE` remain open on `main`
+> and are **now proposed three times over** (#214, #220, #221), which is why the current next step is not
+> "implement them again": pick one classifier implementation using §7.4's measured table, keep one, and
+> merge the rest as tests only. `evals/router/` + `evals/mechanics/` on this branch are the offline
+> tooling §7 P2-3 asked for, and the harness registry in `docs/EVALS.md` replaces the "run the harnesses
+> you already have" advice that nobody was following. Still gated on explicit authorization, unchanged:
+> live arm scoring with a fixed judge and position-swapping, the Gate 0 voice replay, native-audio
+> comparison, executable-code verification behind `shared/codeRunnerPolicy.js`, the role-relevance clause,
+> and every physical/desktop/hosted gate.

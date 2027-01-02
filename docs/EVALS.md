@@ -17,6 +17,28 @@ npm test   # vitest — playbooks, packCandidateContext hierarchy, glanceLayers 
 
 When adding a hosted LLM-judge suite later, keep it opt-in (`MOCKMATE_RUN_LLM_EVALS=1`) and never block the default `npm test` path.
 
+## Harness registry (offline, zero spend)
+
+The 2027-01-01 competitiveness assessment (§7.4 of [`AI_COMPETITIVE_ASSESSMENT_2027-01-01.md`](./AI_COMPETITIVE_ASSESSMENT_2027-01-01.md))
+found that MockMate's defects were not invisible — they were unrun. Several harnesses already existed
+and none of them executed in CI or on a schedule. Rule before writing a new one: **run an existing
+harness and record the output.** This table is the index.
+
+| Harness | Command | Answers | Cannot answer |
+| --- | --- | --- | --- |
+| unit + contract suite | `npm test` | does a function do what its spec says | does the model answer well |
+| API smoke | `npm run smoke:api` | route-level behaviour against the stubbed provider set | real provider compatibility |
+| competitive benchmark (256 dev/held-out scenarios, graded deterministically) | `node evals/benchmark/run.mjs` | whether an answer satisfies a scenario's contract | preference-quality, latency, cost |
+| control-plane pilot | `node evals/pilot/run.mjs --out evals/pilot/out/latest.json` | routing decisions, output contracts, gating, grounding, context isolation, prompt **bytes** | answer quality, billed tokens, latency (arms C–H are `not_run` without keys) |
+| router metrics | `npm run evals:router` | Gain@BestSingle / Gap@Oracle / CostSave over a recorded arm×case matrix; offline it yields the cost side from pilot bytes and reports quality as `insufficient_data` | any quality claim, any currency figure — by construction (`assertNoFabricatedNumbers`) |
+| mechanics coverage | `npm run evals:mechanics` | how much of the wrapped-mechanics phrasing set the logistics filter catches, and whether it over-skips real questions | real-meeting recall — there is still no consented audio (Gate 0 below) |
+| model benchmark | `node evals/models/benchmark.mjs` (add `--live` with a key) | latency/TTFT/throughput per provider/model | quality |
+| lifecycle audit | `npm run audit:model-lifecycle` | whether pinned model ids are deprecated/retired upstream | whether a replacement is as good |
+| prompt / judge evals | `npm run evals:prompt` | judge-scored answer quality — **opt-in only**, needs an authorized key budget | anything offline |
+
+A harness number is evidence for a claim only with its commit, its date, and its unit attached. Where an
+arm was not run, say `not_run`; never let a fixture, an estimate or a dry-run table become a measurement.
+
 ## Gate 0: representative Live session
 
 Gate 0 was defined for the v1.6.3 comparison with v1.6.2, ahead of the original ARCH professional-model proposal. Keep the rubric for repeatable comparisons. For current candidates, record the exact revisions and authorized fixture and also run the packaged Live acceptance protocol. [Original sequencing](PROFESSIONAL_MODEL.md#10-gates-and-sequencing) · [Current Live acceptance](LIVE_60_MIN_ACCEPTANCE.md)

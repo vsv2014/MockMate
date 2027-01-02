@@ -20,15 +20,15 @@ been run.
 
 ### What it is
 
-A bank of **256 independently designed scenarios** across **16 MockMate
+A bank of **259 independently designed scenarios** across **16 MockMate
 workflows**, scored by a deterministic grader (`evals/benchmark/grade.js`) that
 checks *capabilities*, not prose. No LLM judge, no network, no key.
 
 ```
 evals/benchmark/
   scenarioSchema.js    schema, workflow axes, capability vocabulary
-  devScenarios.js      153 development fixtures  (tuned against)
-  heldOutScenarios.js  103 held-out scenarios     (never tuned against)
+  devScenarios.js      155 development fixtures  (tuned against)
+  heldOutScenarios.js  104 held-out scenarios     (never tuned against)
   grade.js             deterministic capability grader
   run.mjs              runner (dry-run default; live requires two gates)
   benchmarkSplit.test.js  anti-overfitting + coverage + grader tests
@@ -64,6 +64,26 @@ here, and each one is enforced by a test that fails the build:
 `context_retained`, `requirement_change_handled`, `ambiguity_resolved`,
 `multilingual_ok`, `hallucination_absent`, `concise`, `diagram_renderable`,
 `no_preamble`.
+
+**The language contract for `multilingual_ok`.** A scenario that tests language
+declares `requestedLanguage` (for example `hinglish`, `hindi`, `spanish`), and
+the grader requires an exact match against `detectLanguage()`. Two rules matter
+and both are regression-tested:
+
+- Without a declared language the check can only ask "is this not English?", and
+  *any* language satisfies that — a Spanish answer would pass a Hinglish
+  request. Declaring the language is what makes the check meaningful.
+- **Hinglish is its own register.** MockMate ships it, it is written in Latin
+  script, and it is neither English nor Devanagari Hindi. The detector
+  identifies it by romanised-Hindi function words (`hai`, `kyunki`, `chahiye`,
+  …), so an English answer and a Devanagari answer both fail a Hinglish
+  request. A previous `startsWith('hi')` rule conflated the two.
+
+Marker words must be *distinctive*. Bare `o` and `a` were once listed for
+Portuguese, which read ordinary English ("a plan and a budget and a team") as
+Portuguese; because an undeclared-language check treats "not English" as
+success, that was a silent **false pass**. `benchmarkSplit.test.js` now pins
+plain English to `en` and re-checks every Latin-script language.
 
 ### What tier 1 does **not** prove
 

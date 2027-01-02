@@ -332,11 +332,11 @@ export async function testProviderConnection(providerId, { optimize = false } = 
       const attemptStartedAt = Date.now()
       const llm = clientFor(provider)
       try {
-        const params = {
+        const params = withOpenRouterPrivacy(provider, {
           model: provider.model,
           ...completionBudget(provider, 160),
           messages: [{ role: 'user', content: 'Reply with exactly: OK' }],
-        }
+        })
         const thinking = claudeThinkingFor(provider)
         if (thinking) params.thinking = thinking
         const options = { signal: controller.signal }
@@ -682,7 +682,19 @@ const baseOf = id => (id && id.includes('::')) ? id.slice(0, id.indexOf('::')) :
 // caller set one explicitly. Non-gateway providers never see the key.
 const GATEWAY_FAMILIES = new Set(['openrouter'])
 function withGatewayPrivacy(provId, params) {
-  return GATEWAY_FAMILIES.has(baseOf(provId)) ? applyGatewayProviderPreferences(params) : params
+  if (!GATEWAY_FAMILIES.has(baseOf(provId))) return params
+  const defaults = applyGatewayProviderPreferences({}).provider
+  const existing = params?.provider && typeof params.provider === 'object' && !Array.isArray(params.provider)
+    ? params.provider
+    : {}
+  // An explicit privacy choice is authoritative, just as it is in the canonical
+  // policy module. Routing-only constraints still receive the privacy defaults.
+  if (Object.hasOwn(existing, 'data_collection') || Object.hasOwn(existing, 'zdr')) {
+    return applyGatewayProviderPreferences(params)
+  }
+  // Merge field-by-field so routing constraints survive without discarding the
+  // default privacy preferences.
+  return { ...params, provider: { ...defaults, ...existing } }
 }
 
 // Resolve a chosen provider id to { key, baseURL, model }, with sensible fallback.
@@ -719,6 +731,14 @@ function resolveProvider(id, { strict = false } = {}) {
     if (model) return { key: process.env[p.envKey], baseURL: p.baseURL, model, native: p.native }
   }
   throw aiError('no_provider', 402)
+}
+
+const OPENROUTER_API_BASE = /^https:\/\/openrouter\.ai\/api\/v1\/?/i
+
+/** Apply the canonical gateway policy to OpenRouter-compatible endpoints. */
+export function withOpenRouterPrivacy(prov, params) {
+  if (!OPENROUTER_API_BASE.test(String(prov?.baseURL || ''))) return params
+  return withGatewayPrivacy('openrouter', params)
 }
 
 function clientFor(prov, fetch) {
@@ -1289,7 +1309,7 @@ export async function completeJSON({ messages, maxTokens = 1600, provider, prima
       for (let attempt = 0; ; attempt++) {
         try {
           signal?.throwIfAborted()
-          const params = withGatewayPrivacy(provId, { model, ...completionBudget(prov, maxTokens, thinkingTokenFloor), messages: msgs })
+          const params = withGatewayPrivacy(provId, withOpenRouterPrivacy(prov, { model, ...completionBudget(prov, maxTokens, thinkingTokenFloor), messages: msgs }))
           if (useExtras && jsonMode) params.response_format = { type: 'json_object' }
           if (useExtras && claudeThinking) params.thinking = claudeThinking
           if (stagePolicy?.jsonStageLimit && stageStartRemaining - stagePolicy.remaining >= stagePolicy.jsonStageLimit) {
@@ -1489,13 +1509,13 @@ export async function visionComplete({
 
   const callOne = _callProvider || (async (prov) => {
     const llm = clientFor(prov)
-    const params = {
+    const params = withOpenRouterPrivacy(prov, {
       model: prov.model, ...completionBudget(prov, maxTokens),
       messages: [{ role: 'user', content: [
         { type: 'image_url', image_url: { url: dataUrl, detail } },
         { type: 'text', text: prompt },
       ] }],
-    }
+    })
     markManagedVisionAttempt()
     const resp = await llm.chat.completions.create(params, { ...(signal ? { signal } : {}), timeout: 25000, maxRetries: 0 })
     return resp.choices?.[0]?.message?.content
@@ -1597,10 +1617,10 @@ export async function completeTextQuick({ prompt, maxTokens = 1200, signal, requ
     const t0 = Date.now()
     try {
       const llm = clientFor(prov)
-      const resp = await llm.chat.completions.create({
+      const resp = await llm.chat.completions.create(withOpenRouterPrivacy(prov, {
         model: prov.model, ...completionBudget(prov, maxTokens),
         messages: [{ role: 'user', content: prompt }],
-      }, { ...(signal ? { signal } : {}), timeout: 15000, maxRetries: 0 })
+      }), { ...(signal ? { signal } : {}), timeout: 15000, maxRetries: 0 })
       signal?.throwIfAborted()
       const raw = resp.choices?.[0]?.message?.content
       if (raw) {
@@ -1748,7 +1768,7 @@ export async function streamText({ messages, maxTokens = 700, provider, primaryO
     })
     try { onProviderEvent?.({ type: 'started', attemptId, attemptIndex, provider: provId, model }) } catch {}
     try {
-      const params = withGatewayPrivacy(provId, { model, ...completionBudget(prov, maxTokens, thinkingTokenFloor), messages, stream: true })
+      const params = withGatewayPrivacy(provId, withOpenRouterPrivacy(prov, { model, ...completionBudget(prov, maxTokens, thinkingTokenFloor), messages, stream: true }))
       const claudeThinking = claudeThinkingFor(prov)
       if (claudeThinking) params.thinking = claudeThinking
       if (supportsStreamUsage(prov)) params.stream_options = { include_usage: true }

@@ -12,9 +12,9 @@ import {
   normalizeScenario,
   validateBank,
 } from './scenarioSchema.js'
-import { DEV_SCENARIOS_RESOLVED } from './devScenarios.js'
+import { DEV_SCENARIOS_RESOLVED, DEV_SCENARIOS_WITH_TURNS } from './devScenarios.js'
 import { HELD_OUT_SCENARIOS } from './heldOutScenarios.js'
-import { gradeAnswer, gradeRun, extractCodeBlocks, detectLanguage, extractMetrics } from './grade.js'
+import { gradeAnswer, gradeRun, extractCodeBlocks, detectLanguage, extractMetrics, canonicalLanguage } from './grade.js'
 
 const dev = validateBank(DEV_SCENARIOS_RESOLVED, 'dev')
 const held = validateBank(HELD_OUT_SCENARIOS, 'held-out')
@@ -210,6 +210,78 @@ describe('deterministic grader (zero-cost tier)', () => {
     expect(detectLanguage(hindi)).toBe('hindi')
     expect(gradeAnswer({ scenario: sc, answer: hindi, context: { requestedLanguage: 'hindi' } }).passed).toBe(true)
     expect(gradeAnswer({ scenario: sc, answer: 'This is a cache that sits in front of the database.' }).passed).toBe(false)
+  })
+
+  it('detects Hinglish, a shipped MockMate language, as its own register', () => {
+    const sc = normalizeScenario({
+      id: 'grader-hinglish',
+      workflow: 'technical',
+      question: 'Aap caching kaise design karenge?',
+      requires: ['multilingual_ok'],
+    })
+    const hinglish = 'Dekho, humein sabse pehle database index karna chahiye kyunki queries slow hain, aur caching ke liye Redis use karna theek rahega.'
+    expect(detectLanguage(hinglish)).toBe('hinglish')
+    expect(gradeAnswer({ scenario: sc, answer: hinglish, context: { requestedLanguage: 'Hinglish' } }).passed).toBe(true)
+    // A purely English answer must not satisfy a Hinglish request.
+    expect(gradeAnswer({ scenario: sc, answer: 'We should index the database first because the queries are slow.', context: { requestedLanguage: 'Hinglish' } }).passed).toBe(false)
+    // Neither does Devanagari Hindi: Hinglish is the romanised register, and the
+    // old `startsWith('hi')` rule wrongly let hindi satisfy a hinglish request.
+    expect(detectLanguage('यह कैश डेटाबेस के सामने रहता है और तेज़ है।')).toBe('hindi')
+    expect(gradeAnswer({ scenario: sc, answer: 'यह कैश डेटाबेस के सामने रहता है और तेज़ है।', context: { requestedLanguage: 'Hinglish' } }).passed).toBe(false)
+  })
+
+  it('does not mistake plain English for another Latin-script language', () => {
+    // Regression: the Portuguese marker list once held bare `o` and `a`, so any
+    // English sentence with three articles read as Portuguese. With no declared
+    // target language the grader treats "not English" as success, which turned
+    // that into a silent false PASS.
+    const english = [
+      'We have a plan and a budget and a team.',
+      'I built a service that handles a lot of traffic and a cache in front of a database.',
+      'There is a plan to do that later.',
+    ]
+    for (const answer of english) expect(detectLanguage(answer)).toBe('en')
+
+    const sc = normalizeScenario({
+      id: 'grader-english-is-not-portuguese',
+      workflow: 'technical',
+      question: 'Describe your last project.',
+      requires: ['multilingual_ok'],
+    })
+    expect(gradeAnswer({ scenario: sc, answer: english[0] }).passed).toBe(false)
+  })
+
+  it('grades the real language-bearing bank scenarios end to end', () => {
+    const byId = new Map([...DEV_SCENARIOS_WITH_TURNS, ...HELD_OUT_SCENARIOS].map(x => [x.id, x]))
+    const hinglish = 'Dekho, caching ke liye humein pehle Postgres catalog index karna chahiye kyunki queries slow hain, aur Redis theek rahega.'
+    const spanish = 'Primero debemos clasificar a los pacientes del triaje de la clinica comunitaria segun la urgencia, y para eso usaremos una cola con prioridad.'
+
+    const dev = byId.get('multi-hinglish-switch')
+    expect(dev.requestedLanguage).toBe('hinglish')
+    expect(gradeAnswer({ scenario: dev, answer: hinglish }).passed).toBe(true)
+    // The schema must preserve requestedLanguage; dropping it silently degrades
+    // the check to "anything non-English".
+    expect(normalizeScenario(dev).requestedLanguage).toBe('hinglish')
+
+    const held = byId.get('held-multi-switch-language')
+    expect(held.requestedLanguage).toBe('spanish')
+    expect(gradeAnswer({ scenario: held, answer: spanish }).passed).toBe(true)
+
+    for (const x of byId.values()) {
+      if (!x.requestedLanguage) continue
+      expect(canonicalLanguage(x.requestedLanguage)).not.toBe('')
+    }
+  })
+
+  it.each([
+    ['spanish', 'Primero debemos revisar la base de datos porque las consultas son lentas.'],
+    ['french', 'Nous avons une base de données et nous utilisons un cache pour le service.'],
+    ['german', 'Wir haben eine Datenbank und eine Cache für die Anwendung nicht.'],
+    ['portuguese', 'Eu trabalhei com uma base de dados e também com um sistema de cache na empresa.'],
+    ['italian', 'Abbiamo un sistema che usa il cache e anche questo lavoro nella azienda.'],
+    ['dutch', 'Wij hebben een systeem dat het cache gebruikt en ook maar niet voor de werk.'],
+  ])('still detects %s after the marker cleanup', (lang, sample) => {
+    expect(detectLanguage(sample)).toBe(lang)
   })
 
   it('rejects an unrenderable diagram request', () => {

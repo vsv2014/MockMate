@@ -9,8 +9,48 @@
  */
 export const CLASSIFIER_VERSION = 'classify_v5_concept_taxonomy_scenario'
 
-/** Meeting mechanics are not interview questions and should never consume an LLM call. */
-export function isLogisticalCheck(question = '') {
+/**
+ * Meeting mechanics are not interview questions and should never consume an LLM call.
+ *
+ * Real speech wraps them in hesitation and politeness — "Can you hear me okay?", "Sorry, my mic
+ * was muted, one second." — which a start-anchored-only pattern let through to a paid generation
+ * (both were measured misses in evals/pilot). The rule is therefore composed from bounded LITERAL
+ * chunks and stays anchored end-to-end: an utterance counts as logistical only if EVERY chunk is
+ * a connectivity check, a pause request or a bare acknowledgement. A substantive request cannot
+ * hide behind a filler prefix ("Can you hear me explain your caching design?",
+ * "Sorry, one second — actually, explain the tradeoff first.", "Okay, can you write the code?" all
+ * stay actionable, and are asserted in shared/interviewClassify.test.js).
+ */
+const LOGISTICS_SEP = '[\\s,;:.!?\u2014\u2013]+'
+// A chunk may end the utterance with no trailing punctuation at all ("you're on mute").
+const LOGISTICS_SEP_OR_EMPTY = '[\\s,;:.!?\u2014\u2013]*'
+// Bare acknowledgement / hesitation words. Never a request for anything. Multi-word variants are
+// listed before their single-word prefixes so "Good enough." consumes one chunk instead of two.
+const LOGISTICS_FILLER = 'good enough|that[\u2019\']?s good enough|got it|gotcha|makes sense|sounds good|sounds right'
+  + '|sounds great|looks good|that works|that help(?:s|ed)|no worries|no problem|thank you|thanks'
+  + '|not yet|sorry|oops|um+|uh+|ah+|well|so|look|hey|hi|hello|yes|yeah|yep|nope|okay|ok|kay'
+  + '|right|alright|sure|fine|good|great|clear|absolutely|exactly|understood|ty|bye|now|anyway'
+// Trailing politeness that can follow a connectivity check without changing its meaning.
+const LOGISTICS_TAG = `(?:${LOGISTICS_FILLER}|to me|from my side|from your side|on your end)`
+const LOGISTICS_MECHANICS = 'am i audible|can you (?:hear|see) me|is (?:it|this|that|my screen|the screen) visible(?: (?:to|for) you)?'
+  + '|can you see (?:it|this|that|my screen)|is (?:the )?(?:audio|screen share|sound) (?:fine|clear|working|muted|off)'
+  + `|(?:my|the) (?:mic|audio|mike)(?: share)? (?:is|was|[\u2019\']?s) (?:muted|off|not working|broken|muffl(?:ed|ing)|quiet)`
+  + `|(?:my|the) (?:mic|audio|mike) w(?:as|a[sz])? muted|are you (?:able to )?(?:hear|see) me`
+  + `|(?:i|you)[\u2019\']?re on mute|i[\u2019\']m on mute|(?:i|we)(?:[\u2019\']?m| are)? (?:cutting out|breaking up|on a delay)`
+const LOGISTICS_PAUSE = '(?:just\\s+)?give me\\s+(?:a|one|30|60)\\s+(?:second|sec|secs|seconds|moment|minute)'
+  + '|(?:one|a)\\s+(?:quick\\s+)?(?:second|sec|secs|seconds|moment|minute)|hang on|hold on'
+  + `|hold\\s+on(?:${LOGISTICS_SEP}(?:a|one)\\s+(?:sec|second|moment|minute))?`
+  + `|i[\u2019\']ll\\s+(?:be right back|come back in a minute|grab (?:my|the) [a-z][a-z ]{1,24})`
+  + `|back\\s+(?:now|with you)`
+
+const logisticsChunk = new RegExp(
+  `^(?:(${LOGISTICS_MECHANICS})(?:${LOGISTICS_SEP}${LOGISTICS_TAG})?|${LOGISTICS_PAUSE}|${LOGISTICS_FILLER})${LOGISTICS_SEP_OR_EMPTY}`,
+  'i',
+)
+
+// Anchored literal rules from main (audibility, acknowledgements, pauses, mic apologies).
+// They stay as a first pass so already-measured coverage is not lost.
+function legacyLogisticalCheck(question = '') {
   const q = String(question || '').trim()
   // Optional spoken filler/apology prefix ("Um, can you see my screen?",
   // "Right, can you hear me now?") and a short polite tail ("…okay?", "…right
@@ -33,6 +73,20 @@ export function isLogisticalCheck(question = '') {
   // muted, one second.") — a real ask after the apology does not match.
   if (/^(?:sorry|oops|um|uh)[,.!? ]+(?:my (?:mic|audio|connection|screen)(?:'s| was| is)? (?:muted|off|dropped|frozen|not working|cutting out)?[,. ]*)?(?:one|a) (?:second|moment|minute)(?: please)?[.!, ]*$/i.test(q)) return true
   return false
+}
+
+export function isLogisticalCheck(question = '') {
+  if (legacyLogisticalCheck(question)) return true
+  let rest = String(question || '').trim()
+  // Bounded: at most six chunks, so this stays a cheap linear scan on a Live hot path.
+  for (let chunks = 0; rest && chunks < 6; chunks++) {
+    const match = logisticsChunk.exec(rest)
+    if (!match) return false
+    const next = rest.slice(match[0].length)
+    if (next.length === rest.length) return false
+    rest = next.trim()
+  }
+  return rest === ''
 }
 
 /** @typedef {'software_engineering'|'AI_ML'|'data'|'product'|'business_analysis'|'program_management'|'sales'|'business_development'|'marketing'|'finance'|'operations'|'customer_success'|'customer_support'|'HR'|'design'|'consulting'|'leadership'|'domain_specific'|'unknown'} RoleFamily */
@@ -65,7 +119,9 @@ export function inferRoleFamily(profile = {}) {
   return 'unknown'
 }
 
-const EXPLICIT_NEW_TOPIC = /\b(forget (?:that|the design|about)|let'?s (?:do|switch|move)|switch(?:ing)? to|new question|coding question|leetcode|two sum|tell me about (?:yourself|a time|your)|walk me through|design (?:a|an|the)\b|design [A-Za-z])/i
+const EXPLICIT_NEW_TOPIC = /\b(forget (?:that|the design|about)|let'?s (?:do|switch|move)|switch(?:ing)? to|new question|coding question|new (?:[a-z-]+\s+){0,2}(?:problem|question|task)|different (?:problem|question|topic)|actually,?\s+(?:solve|write|implement)|leetcode|two sum|tell me about (?:yourself|a time|your)|walk me through|design (?:a|an|the)\b|design [A-Za-z])/i
+const EXPLICIT_COMPARISON = /\b(difference between|different from|versus|vs\.?)\b/i
+const ANAPHORA = /\b(that|this|it|those|these|above|previous|same)\b/i
 
 const FOLLOW_UP_SHAPE = /^(?:why(?:\s+not)?|how(?:\s+so)?|what\s+if|what\s+about|how\s+about|okay\.?\s+what about|and(?:\s+then)?|can you (?:explain|elaborate|expand|optimi[sz]e)|explain(?:\s+that|\s+more)?|elaborate|give me an example|go back|no,?\s*i meant|the other (?:one|thing)|scale that|what happens if|why (?:postgres(?:ql)?|mongodb|redis|mysql|kafka|sql|nosql)\b)/i
 /**
@@ -176,6 +232,9 @@ function looksLikeFollowUp(question, history, lastClassification = null) {
   if (INTRO_RE.test(q) || EXPERIENCE_RE.test(q) || BEHAVIORAL_RE.test(q) || PROJECT_RE.test(q) || ASSIGNMENT_RE.test(q)) return false
   // Company fit is standalone — but not sales objections that mention "our product".
   if (COMPANY_RE.test(q) && !SALES_RE.test(q)) return false
+  // A named comparison is a new technical question unless the speaker explicitly
+  // points back to the parent ("why is that different from X?").
+  if (EXPLICIT_COMPARISON.test(q) && !ANAPHORA.test(q)) return false
   if (EXPLICIT_NEW_TOPIC.test(q) && !SHORT_FOLLOW_UP.test(q)) return false
   const prior = lastInterviewer(history)
   const anchor = parentAnchorType(lastClassification)
@@ -193,7 +252,7 @@ function looksLikeFollowUp(question, history, lastClassification = null) {
   if (SHORT_FOLLOW_UP.test(q)) return true
   // A bare "how/why …" that names its own subject ("how does a hash map work?") is a
   // fresh question, so it must not be captured by the broad follow-up shape rule.
-  if (SELF_CONTAINED_INTERROGATIVE_RE.test(q) && isSelfContainedQuestion(q)) return false
+  if ((SELF_CONTAINED_INTERROGATIVE_RE.test(q) || /^(?:can you|could you|please)?\s*(?:explain|describe|define)\b/i.test(q)) && isSelfContainedQuestion(q)) return false
   if (FOLLOW_UP_SHAPE.test(q)) return true
   // A self-contained question that merely contains a pronoun is not a follow-up.
   // "What is the salary band for this role?" and "How does a hash map work?" name
@@ -299,7 +358,7 @@ const SYSTEM_DESIGN_RE = /\b(system design|high[- ]?level design|\bhld\b|\blld\b
 const DSA_RE = /\b(algorithm|complexity|big[- ]?o|dynamic programming|\bdp\b|recursion|binary search|two pointers|sliding window|\bbfs\b|\bdfs\b|leetcode|subarray|substring|linked list|\bgraph\b|\btree\b|\bheap\b|\barray\b|hashmap|hash map|optimi[sz]e|time limit|two sum|shortest path|union[- ]?find|backtracking|prefix sum|trie)\b/i
 const CODING_REQUEST_RE = /\b(?:write|show|give|provide|create|implement|code|script|automate)\b[\s\S]{0,120}\b(?:code|function|method|script|test|automation|playwright|cypress|selenium|python|javascript|typescript|java|c\+\+|c#|go)\b|\b(?:playwright|cypress|selenium)\b[\s\S]{0,120}\b(?:code|script|test|automation)\b/i
 /** Narrow technical — concept knowledge only; excludes you/your/role/strength experience. */
-const TECHNICAL_RE = /\b(what(?:'s| is| are)(?! you\b)(?! your\b)|explain(?! how you\b)|describe what|difference between|differ(?:ence)?|define|pros and cons|trade.?offs? between|when (?:would|should|do) you use|why (?:do we|use|is|are)(?! you\b)|what happens (?:when|if)|how does .{1,40} work)\b/i
+const TECHNICAL_RE = /\b(what(?:'s| is| are)(?! you\b)(?! your\b)|explain(?! how you\b)|describe what|difference between|differ(?:ence|ent)?|define|pros and cons|trade.?offs? between|when (?:would|should|do) you use|why (?:do we|use|is|are)(?! you\b)|what happens (?:when|if)|how does .{1,40} work)\b/i
 const SCREEN_CODE_RE = /\b(what does (?:this|the) code|find the bug|what'?s wrong with (?:this|the) code|time complexity of this code|optimi[sz]e this code|implement this (?:function|method|code|algorithm))\b/i
 const SCREEN_DIAGRAM_RE = /\b(explain (?:this|the) (?:architecture|diagram|design)|what'?s wrong with (?:this|the) diagram|walk me through (?:this|the) (?:architecture|diagram))\b/i
 
@@ -360,6 +419,7 @@ function classifyConceptTopic(question) {
 }
 const SALES_RE = /\b(too expensive|objection|prospect|quota|discovery call|handle (?:a )?customer who|close the deal|competitor)\b/i
 const HR_SIT_RE = /\b(employee conflict|performance (?:issue|review)|underperform|terminate|hire|interview panel|dei|harassment)\b/i
+const WORKPLACE_SCENARIO_RE = /\b(?:employee|team|manager|colleague|co-?worker)\b[^.!?]{0,80}\b(?:missing deadlines?|upset|conflict|underperform\w*|harassment|performance issue)\b|\bemployee (?:keeps )?missing deadlines?\b/i
 const MARKETING_RE = /\b(launch (?:this |the )?product|campaign|positioning|funnel|acquisition|retention|brand)\b/i
 const DESIGN_PORTFOLIO_RE = /\b(portfolio|design decision|user research|wireframe|prototype|usability|accessibility)\b/i
 const OPS_RE = /\b(improve (?:this |the )?process|sla|runbook|incident process|capacity planning|vendor)\b/i
@@ -498,6 +558,8 @@ export function classifyTurn({
     confidence = 'high'
   } else if (
     isCodingTransformFollowUp(q)
+    && !EXPLICIT_NEW_TOPIC.test(q)
+    && !CODING_REQUEST_RE.test(q)
     && (
       /^(coding|screen_code|code)$/i.test(String(recentScreen?.contentType || ''))
       || /^(coding|screen_code)$/i.test(String(recentScreen?.analysis?.contentType || recentScreen?.analysis?.screenFamily || ''))
@@ -529,7 +591,7 @@ export function classifyTurn({
   } else if (INTRO_RE.test(q)) {
     questionType = 'intro'
     confidence = 'high'
-  } else if (SCENARIO_BEHAVIORAL_RE.test(q)) {
+  } else if (SCENARIO_BEHAVIORAL_RE.test(q) && roleFamily !== 'HR') {
     // Hypothetical people-scenarios ("a teammate keeps underperforming… What do
     // you do?") are behavioral asks, not job-history questions — this check must
     // precede EXPERIENCE_RE, whose `what do you do` alternative would claim them.
@@ -557,8 +619,13 @@ export function classifyTurn({
     // "What is the assignment you did at Opptra?" must NOT become technical via "what is".
     questionType = 'project_walkthrough'
     confidence = 'high'
-  } else if (roleFamily === 'HR' && (HR_SIT_RE.test(q) || /\b(employee )?conflict\b/i.test(q) || BEHAVIORAL_RE.test(q))) {
+  } else if (roleFamily === 'HR' && (HR_SIT_RE.test(q) || WORKPLACE_SCENARIO_RE.test(q) || /\b(employee )?conflict\b/i.test(q) || BEHAVIORAL_RE.test(q))) {
     questionType = 'situational'
+    confidence = 'high'
+  } else if (WORKPLACE_SCENARIO_RE.test(q)) {
+    // Workplace scenarios are behavioral practice even when the target role is
+    // not HR; do not send them to the generic catch-all playbook.
+    questionType = 'behavioral'
     confidence = 'high'
   } else if (BEHAVIORAL_RE.test(q)) {
     questionType = 'behavioral'
@@ -648,7 +715,9 @@ export function classifyTurn({
       resolvedParent = parentType
     } else if (/coding|screen_code|code/i.test(String(recentScreen?.contentType || recentScreen?.analysis?.contentType || ''))) {
       resolvedParent = 'screen_code'
-    } else {
+    } else if (!parentType || parentType === 'general' || parentType === 'unknown') {
+      // Only invent a coding parent when there is no explicit non-coding parent.
+      // A technical/behavioral follow-up must retain that parent's context.
       resolvedParent = 'dsa'
     }
   } else if (questionType === 'follow_up' && !parentType) {

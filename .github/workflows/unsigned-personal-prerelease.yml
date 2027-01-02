@@ -214,7 +214,7 @@ jobs:
           - The local recorder has no media-upload path. App-managed media, manifests and retention preferences are encrypted at rest with OS-wrapped account keys. Physical storage acceptance is pending; local consent assertions are not verified participant consent. Exported MP4 files are not removed when the app-managed source is deleted.
           - Verify the EXE SHA256 hash with the included SHA256SUMS.txt.
 
-          Scope and known gates: https://github.com/vsv2014/MockMate/blob/main/docs/RELEASE_NOTES_v1.6.0.md
+          Scope and known gates: https://github.com/vsv2014/MockMate/blob/main/docs/evidence/VALIDATION_STATUS.md
           NOTES
           printf '\nTag: %s\nCommit: %s\n' "$RELEASE_TAG" "$GITHUB_SHA" >> notes.md
       - name: Publish unsigned personal pre-release only

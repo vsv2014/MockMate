@@ -2,6 +2,10 @@ import { Router } from 'express'
 import { store } from '../store.js'
 import { requireAuth } from '../middleware/auth.js'
 import { effectivePlan } from '../plans.js'
+import { getCreditPack, parseCreditPacks } from '../commercial.js'
+import {
+  activateCreditPurchase, checkoutAttribution, recordRefund, recordSettlement,
+} from '../commercialService.js'
 
 const router = Router()
 let _stripe = null
@@ -13,6 +17,9 @@ async function stripe() {
 const notConfigured = res => res.status(501).json({ error: 'Billing is not enabled on this server yet.' })
 const PRO_STATUSES = new Set(['active', 'trialing', 'past_due'])
 const entitled = sub => PRO_STATUSES.has(String(sub?.status || ''))
+const stripeId = value => typeof value === 'string' ? value : value?.id || null
+const successUrl = () => (process.env.BILLING_SUCCESS_URL || 'https://mockmate.app/upgraded') + '?session_id={CHECKOUT_SESSION_ID}'
+const cancelUrl = () => process.env.BILLING_CANCEL_URL || 'https://mockmate.app/account'
 
 async function setPlan(user, plan, extra = {}) {
   if (!user) return null
@@ -49,6 +56,23 @@ export async function cancelUserSubscriptions(user) {
   return { cancelled }
 }
 
+async function ensureCustomer(s, user) {
+  if (user.stripeCustomerId) return { user, customerId: user.stripeCustomerId }
+  const customer = await s.customers.create({ email: user.email, metadata: { userId: String(user.id) } })
+  try {
+    const updated = await store().updateUser(user.id, { stripeCustomerId: customer.id })
+    return { user: updated || user, customerId: customer.id }
+  } catch (error) {
+    try { await s.customers.del(customer.id) } catch {}
+    throw error
+  }
+}
+
+async function attributionFor(user, body) {
+  const attribution = await checkoutAttribution({ userId: user.id, referralCode: body?.referralCode })
+  return attribution.referralCode ? { referralCode: attribution.referralCode } : {}
+}
+
 router.post('/checkout', requireAuth, async (req, res) => {
   const s = await stripe(); if (!s) return notConfigured(res)
   if (!process.env.STRIPE_PRICE_ID) return res.status(503).json({ error: 'Billing price is not configured.' })
@@ -59,36 +83,57 @@ router.post('/checkout', requireAuth, async (req, res) => {
       return res.status(409).json({ error: 'Your account already has an active paid plan. Use Manage subscription instead.' })
     }
 
-    let customerId = user.stripeCustomerId
-    if (customerId) {
-      const active = (await subscriptionsForCustomer(s, customerId)).filter(entitled)
+    if (user.stripeCustomerId) {
+      const active = (await subscriptionsForCustomer(s, user.stripeCustomerId)).filter(entitled)
       if (active.length) {
         await setPlan(user, 'pro', { planExpiry: null })
         return res.status(409).json({ error: 'An active subscription already exists. Use Manage subscription instead.' })
       }
     }
-
-    if (!customerId) {
-      const customer = await s.customers.create({ email: user.email, metadata: { userId: String(user.id) } })
-      customerId = customer.id
-      try {
-        user = await store().updateUser(user.id, { stripeCustomerId: customerId })
-      } catch (error) {
-        try { await s.customers.del(customerId) } catch {}
-        throw error
-      }
-    }
-
+    const customer = await ensureCustomer(s, user)
+    user = customer.user
+    const attribution = await attributionFor(user, req.body)
+    const metadata = { mockmateUserId: String(user.id), ...attribution }
     const session = await s.checkout.sessions.create({
-      mode: 'subscription', customer: customerId, client_reference_id: String(user.id),
+      mode: 'subscription', customer: customer.customerId, client_reference_id: String(user.id),
       line_items: [{ price: process.env.STRIPE_PRICE_ID, quantity: 1 }], allow_promotion_codes: true,
-      success_url: (process.env.BILLING_SUCCESS_URL || 'https://mockmate.app/upgraded') + '?session_id={CHECKOUT_SESSION_ID}',
-      cancel_url: process.env.BILLING_CANCEL_URL || 'https://mockmate.app/account',
+      metadata, subscription_data: { metadata },
+      success_url: successUrl(), cancel_url: cancelUrl(),
     })
     res.json({ url: session.url })
   } catch (e) {
+    if (e?.status || ['REFERRAL_NOT_FOUND', 'SELF_REFERRAL'].includes(e?.code)) {
+      return res.status(e.status || (e.code === 'SELF_REFERRAL' ? 409 : 400)).json({ error: e.message, code: e.code })
+    }
     console.error('[billing] checkout:', e.message)
     res.status(500).json({ error: 'Could not start checkout.' })
+  }
+})
+
+router.post('/checkout/credits', requireAuth, async (req, res) => {
+  const s = await stripe(); if (!s) return notConfigured(res)
+  try {
+    const packs = parseCreditPacks(process.env, 'stripe')
+    const pack = getCreditPack(packs, req.body?.pack || req.body?.packId)
+    if (!pack) return res.status(404).json({ error: 'That credit pack is not configured.', code: 'CREDIT_PACK_NOT_FOUND' })
+    const user = await store().findUserById(req.userId)
+    if (!user) return res.status(401).json({ error: 'Account not found' })
+    const customer = await ensureCustomer(s, user)
+    const attribution = await attributionFor(customer.user, req.body)
+    const metadata = { mockmateUserId: String(user.id), creditPack: pack.id, ...attribution }
+    const session = await s.checkout.sessions.create({
+      mode: 'payment', customer: customer.customerId, client_reference_id: String(user.id),
+      line_items: [{ price: pack.priceId, quantity: 1 }], allow_promotion_codes: true,
+      metadata, payment_intent_data: { metadata }, receipt_email: user.email,
+      success_url: successUrl(), cancel_url: cancelUrl(),
+    })
+    res.json({ url: session.url, pack: { id: pack.id, llmCalls: pack.llmCalls, sttSeconds: pack.sttSeconds } })
+  } catch (e) {
+    if (e?.status || ['REFERRAL_NOT_FOUND', 'SELF_REFERRAL'].includes(e?.code)) {
+      return res.status(e.status || (e.code === 'SELF_REFERRAL' ? 409 : 400)).json({ error: e.message, code: e.code })
+    }
+    console.error('[billing] credit checkout:', e.message)
+    res.status(500).json({ error: 'Could not start credit checkout.' })
   }
 })
 
@@ -100,7 +145,7 @@ router.post('/portal', requireAuth, async (req, res) => {
     await reconcileCustomerPlan(s, user.stripeCustomerId).catch(() => null)
     const session = await s.billingPortal.sessions.create({
       customer: user.stripeCustomerId,
-      return_url: process.env.BILLING_CANCEL_URL || 'https://mockmate.app/account',
+      return_url: cancelUrl(),
     })
     res.json({ url: session.url })
   } catch (e) {
@@ -123,6 +168,115 @@ router.post('/reconcile', requireAuth, async (req, res) => {
   }
 })
 
+async function stripePaymentDetails(s, session) {
+  const paymentIntentId = typeof session.payment_intent === 'string'
+    ? session.payment_intent : session.payment_intent?.id || null
+  if (!paymentIntentId) return { paymentIntentId: null, feesMinor: null }
+  try {
+    const intent = typeof session.payment_intent === 'object' && session.payment_intent.latest_charge !== undefined
+      ? session.payment_intent
+      : await s.paymentIntents.retrieve(paymentIntentId, { expand: ['latest_charge.balance_transaction'] })
+    const charge = typeof intent.latest_charge === 'object' ? intent.latest_charge : null
+    const fee = charge?.balance_transaction?.fee
+    return { paymentIntentId, feesMinor: Number.isSafeInteger(fee) ? fee : null }
+  } catch {
+    // A missing processor fee must never become a zero-fee commission assumption.
+    return { paymentIntentId, feesMinor: null }
+  }
+}
+
+async function userForSession(session) {
+  const userId = stripeId(session.client_reference_id) || stripeId(session.metadata?.mockmateUserId)
+  return userId ? store().findUserById(userId).catch(() => null) : null
+}
+
+async function handleCheckoutCompleted(s, session) {
+  const user = await userForSession(session)
+  if (!user) {
+    console.warn('[billing] checkout completed with no resolvable user:', session.client_reference_id || session.metadata?.mockmateUserId || 'unknown')
+    return
+  }
+  const customerId = stripeId(session.customer)
+  if (customerId && user.stripeCustomerId !== customerId) {
+    await store().updateUser(user.id, { stripeCustomerId: customerId })
+  }
+
+  if (session.mode === 'payment') {
+    if (session.payment_status !== 'paid') return
+    const packId = session.metadata?.creditPack
+    const pack = packId ? getCreditPack(parseCreditPacks(process.env, 'stripe'), packId) : null
+    if (packId && !pack) throw new Error('Paid checkout references an unknown credit pack')
+    if (pack && (session.amount_total !== pack.amountMinor || String(session.currency || '').toLowerCase() !== pack.currency)) {
+      throw new Error('Paid checkout amount or currency does not match the credit pack')
+    }
+    if (pack) await activateCreditPurchase({ provider: 'stripe', eventId: session.id, userId: user.id, pack })
+    const details = await stripePaymentDetails(s, session)
+    await recordSettlement({
+      provider: 'stripe', eventId: session.id, userId: user.id,
+      purchaseKind: pack ? 'credit' : 'one_time', currency: session.currency,
+      grossMinor: session.amount_total, feesMinor: details.feesMinor, aiCostMinor: null,
+      paymentIntentId: details.paymentIntentId, checkoutSessionId: session.id,
+      referralCode: session.metadata?.referralCode,
+    })
+    return
+  }
+
+  // A Checkout completion alone is not an entitlement. Verify the actual subscription.
+  const subscriptionId = stripeId(session.subscription)
+  if (subscriptionId) {
+    const sub = await s.subscriptions.retrieve(subscriptionId)
+    await setPlan(user, entitled(sub) ? 'pro' : 'free', { stripeCustomerId: customerId, planExpiry: null })
+  }
+}
+
+async function handleInvoicePaymentSucceeded(s, invoice) {
+  // Credit checkouts have their own verified session path; only subscription
+  // invoices enter this recurring-revenue path.
+  const subscriptionId = stripeId(invoice.subscription)
+  if (!subscriptionId || !invoice.amount_paid) return
+  const user = await store().findUserByStripeCustomerId(stripeId(invoice.customer))
+  if (!user) return
+  let subscription = null
+  if (typeof s.subscriptions?.retrieve === 'function') subscription = await s.subscriptions.retrieve(subscriptionId)
+  if (subscription && entitled(subscription)) await setPlan(user, 'pro', { planExpiry: null })
+  await recordSettlement({
+    provider: 'stripe', eventId: invoice.id, userId: user.id, purchaseKind: 'subscription',
+    currency: invoice.currency, grossMinor: invoice.amount_paid, feesMinor: null, aiCostMinor: null,
+    paymentIntentId: typeof invoice.payment_intent === 'string' ? invoice.payment_intent : invoice.payment_intent?.id || null,
+    referralCode: subscription?.metadata?.referralCode,
+  })
+}
+
+async function handleRefund(s, refund) {
+  // A webhook payload is a notification, not proof of final state. Re-read the
+  // refund when possible and never apply a pending/failed refund to the ledger.
+  if (!refund?.id) return
+  const current = s.refunds?.retrieve ? await s.refunds.retrieve(refund.id) : refund
+  if (current?.status !== 'succeeded') return
+  const paymentIntentId = stripeId(current.payment_intent)
+  let user = null
+  const customerId = stripeId(current.customer)
+  if (customerId) user = await store().findUserByStripeCustomerId(customerId).catch(() => null)
+  await recordRefund({
+    provider: 'stripe', eventId: current.id, refundMinor: current.amount,
+    paymentIntentId, userId: user?.id,
+  })
+}
+
+export async function handleStripeEvent(event, s) {
+  if (event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded') {
+    await handleCheckoutCompleted(s, event.data.object)
+  } else if (event.type === 'invoice.payment_succeeded') {
+    await handleInvoicePaymentSucceeded(s, event.data.object)
+  } else if (['customer.subscription.deleted', 'customer.subscription.updated', 'customer.subscription.created'].includes(event.type)) {
+    await reconcileCustomerPlan(s, event.data.object.customer)
+  } else if (['refund.created', 'refund.updated'].includes(event.type)) {
+    await handleRefund(s, event.data.object)
+  } else if (event.type === 'charge.refunded') {
+    for (const refund of event.data.object.refunds?.data || []) await handleRefund(s, refund)
+  }
+}
+
 export async function stripeWebhook(req, res) {
   const s = await stripe(); if (!s) return res.status(501).end()
   if (!process.env.STRIPE_WEBHOOK_SECRET) return res.status(503).send('Stripe webhook secret is not configured')
@@ -136,26 +290,7 @@ export async function stripeWebhook(req, res) {
   }
 
   try {
-    if (event.type === 'checkout.session.completed') {
-      const sess = event.data.object
-      const user = sess.client_reference_id ? await store().findUserById(sess.client_reference_id).catch(() => null) : null
-      if (!user) {
-        console.warn('[billing] checkout completed with no resolvable user:', sess.client_reference_id)
-      } else {
-        if (sess.customer && user.stripeCustomerId !== sess.customer) {
-          await store().updateUser(user.id, { stripeCustomerId: sess.customer })
-        }
-        // A Checkout completion alone is not an entitlement. Verify the actual subscription.
-        if (sess.subscription) {
-          const sub = await s.subscriptions.retrieve(sess.subscription)
-          await setPlan(user, entitled(sub) ? 'pro' : 'free', { stripeCustomerId: sess.customer, planExpiry: null })
-        }
-      }
-    } else if (event.type === 'customer.subscription.deleted' || event.type === 'customer.subscription.updated' || event.type === 'customer.subscription.created') {
-      // Reconcile all current subscriptions for the customer. This is robust to webhook
-      // reordering, duplicate delivery and customers that somehow own >1 subscription.
-      await reconcileCustomerPlan(s, event.data.object.customer)
-    }
+    await handleStripeEvent(event, s)
     res.json({ received: true })
   } catch (e) {
     console.error('[billing] webhook handler:', e.message)

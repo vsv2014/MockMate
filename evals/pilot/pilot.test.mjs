@@ -63,6 +63,15 @@ describe('AI pilot benchmark hygiene', () => {
     expect(out.summary.splits.heldout.codeContractDetection).toBe('55/55')
     expect(out.summary.splits.heldout.screenRelevanceGate).toBe('5/5')
     expect(out.summary.splits.dev.questionTypeAccuracy).toBe(1)
+    expect(out.deterministic.roleChecks).toHaveLength(1)
+    expect(out.deterministic.roleChecks[0]).toMatchObject({
+      id: 'hr-01/hr-profile',
+      expectedQuestionType: 'situational',
+      actualQuestionType: 'situational',
+      expectedPlaybook: 'hr_situational',
+      actualPlaybook: 'hr_situational',
+      passed: true,
+    })
     expect(out.summary.contextPlacementFailures).toEqual([])
     expect(out.summary.implementationGate.recall).toBe(1)
     // Grounded-gap validator must accept exactly the two verbatim quotes and reject the rest.

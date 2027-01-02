@@ -13,11 +13,17 @@
 @import "tailwindcss/utilities.css" layer(utilities);
 
 @theme {
-  /* MockMate brand palette */
-  --color-bg: #0a0a0e;
-  --color-surface: #16161d;
-  --color-surface-2: #1c1c25;
-  --color-surface-3: #24242e;
+  /* MockMate brand palette — aligned with the logo (public/icon.svg:
+     deep teal-black #050d12/#0a1a20, teal ramp #2be0d0 → #14b8a6 → #0d9488),
+     the docs site (public/docs/assets/docs.css) and src/auth/tokens.js.
+     Teal is the single brand accent. The former violet --color-primary
+     (#8b5cf6) is retired: primary now deepens the same teal hue. The one
+     deliberate purple remaining in the app is the BYOK card accent in
+     ApiKeys.jsx, kept as a rare secondary to distinguish BYOK from Managed. */
+  --color-bg: #050d12;
+  --color-surface: #0a1a20;
+  --color-surface-2: #10262e;
+  --color-surface-3: #16323c;
   --color-border: rgba(255, 255, 255, 0.07);
   --color-border-strong: rgba(255, 255, 255, 0.13);
   --color-text: rgba(255, 255, 255, 0.92);
@@ -26,8 +32,8 @@
   --color-accent: #14b8a6;
   --color-accent-from: #5eead4;
   --color-accent-to: #0d9488;
-  --color-primary: #8b5cf6;
-  --color-primary-deep: #7c3aed;
+  --color-primary: #0f766e;
+  --color-primary-deep: #115e59;
   --color-success: #22c55e;
   --color-danger: #f43f5e;
   --color-warning: #f59e0b;

@@ -1,6 +1,6 @@
 import { workspaceTextSize } from './lib/typography.js'
 import React, { useState, useEffect } from 'react'
-import { startCheckout, openBillingPortal, deleteAccount } from './auth/api'
+import { startCheckout, openBillingPortal, deleteAccount, getReferralDashboard } from './auth/api'
 import { T } from './auth/tokens'
 import InstitutionalPilotPanel from './InstitutionalPilotPanel'
 
@@ -8,6 +8,12 @@ const FALLBACK = {
   free: { llmCalls: 40, sttSeconds: 30 * 60 },
   pro: { llmCalls: 100000, sttSeconds: 30000 * 60 },
   max: { llmCalls: 100000, sttSeconds: 30000 * 60 },
+}
+const PRICING_URL = 'https://mock-mate-theta-nine.vercel.app/pricing.html'
+function openPricing() {
+  if (typeof window === 'undefined') return
+  if (window.electronAPI?.openExternal) window.electronAPI.openExternal(PRICING_URL)
+  else window.open(PRICING_URL, '_blank', 'noopener')
 }
 
 export default function Account({ auth, onManageKeys }) {
@@ -17,6 +23,7 @@ export default function Account({ auth, onManageKeys }) {
   const planLabel = isGuest ? 'Guest' : (plan === 'max' ? 'Max' : plan === 'pro' ? 'Pro' : 'Free')
   const limits = auth?.limits || FALLBACK[plan]
   const usage = auth?.usage || { llmCalls: 0, sttSeconds: 0 }
+  const credits = auth?.credits
   const sttMinutes = Math.round((usage.sttSeconds || 0) / 60)
   const sttLimitMinutes = Math.round((limits.sttSeconds || 0) / 60)
 
@@ -29,6 +36,9 @@ export default function Account({ auth, onManageKeys }) {
   const [accountMsg, setAccountMsg] = useState('')
   const [billingBusy, setBillingBusy] = useState(false)
   const [billingMsg, setBillingMsg] = useState('')
+  const [referral, setReferral] = useState(null)
+  const [referralBusy, setReferralBusy] = useState(false)
+  const [referralMsg, setReferralMsg] = useState('')
 
   useEffect(() => {
     const onFocus = () => { auth?.refresh?.() }
@@ -69,6 +79,12 @@ export default function Account({ auth, onManageKeys }) {
     catch (e) { setBillingMsg(e?.message || 'Could not open billing portal.') }
     finally { setBillingBusy(false) }
   }
+  async function showReferrals() {
+    setReferralBusy(true); setReferralMsg('')
+    try { setReferral(await getReferralDashboard()) }
+    catch (e) { setReferralMsg(e?.message || 'Could not load referrals.') }
+    finally { setReferralBusy(false) }
+  }
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -98,17 +114,34 @@ export default function Account({ auth, onManageKeys }) {
         <div style={{ height: 10 }} />
         <UsageBar label="Live transcription" used={sttMinutes} limit={sttLimitMinutes} unit="min" />
         {!isPro ? (
-          <>
-            <button onClick={upgrade} disabled={billingBusy} style={{ ...upgradeBtn, opacity: billingBusy ? 0.6 : 1, cursor: billingBusy ? 'default' : 'pointer' }}>{billingBusy ? 'Opening checkout…' : '⚡ Upgrade to Pro'}</button>
-            <div style={{ fontSize: workspaceTextSize(10), color: T.text3, textAlign: 'center', marginTop: 6 }}>Pro — unlimited AI responses under fair use. Cancel anytime.</div>
-          </>
+          auth?.billing?.stripeCheckout ? (
+            <>
+              <button onClick={upgrade} disabled={billingBusy} style={{ ...upgradeBtn, opacity: billingBusy ? 0.6 : 1, cursor: billingBusy ? 'default' : 'pointer' }}>{billingBusy ? 'Opening checkout…' : '⚡ Upgrade to Pro'}</button>
+              <div style={{ fontSize: workspaceTextSize(10), color: T.text3, textAlign: 'center', marginTop: 6 }}>Configured plan quota; cancel anytime through the billing portal.</div>
+            </>
+          ) : (
+            <>
+              <button onClick={openPricing} style={{ ...upgradeBtn, cursor: 'pointer' }}>Pricing & checkout status</button>
+              <div style={{ fontSize: workspaceTextSize(10), color: T.text3, textAlign: 'center', marginTop: 6 }}>Paid checkout is not enabled on this deployment. Free practice remains available.</div>
+            </>
+          )
         ) : (
           <>
             <div style={{ marginTop: 14, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 7, padding: '9px', background: 'rgba(251,191,36,0.1)', border: '1px solid rgba(251,191,36,0.3)', borderRadius: 8, fontSize: workspaceTextSize(12), color: '#fbbf24', fontWeight: 600 }}>✦ Pro is active</div>
-            <button onClick={manageSubscription} disabled={billingBusy} style={{ width: '100%', marginTop: 10, padding: '9px', background: 'rgba(255,255,255,0.04)', border: `1px solid ${T.borderStrong}`, color: T.text1, borderRadius: 8, fontSize: workspaceTextSize(12), fontWeight: 600, cursor: billingBusy ? 'default' : 'pointer', opacity: billingBusy ? 0.6 : 1 }}>{billingBusy ? 'Opening…' : 'Manage subscription'}</button>
+            {auth?.billing?.stripePortal ? <button onClick={manageSubscription} disabled={billingBusy} style={{ width: '100%', marginTop: 10, padding: '9px', background: 'rgba(255,255,255,0.04)', border: `1px solid ${T.borderStrong}`, color: T.text1, borderRadius: 8, fontSize: workspaceTextSize(12), fontWeight: 600, cursor: billingBusy ? 'default' : 'pointer', opacity: billingBusy ? 0.6 : 1 }}>{billingBusy ? 'Opening…' : 'Manage subscription'}</button> : <div style={{ fontSize: workspaceTextSize(10), color: T.text3, textAlign: 'center', marginTop: 8 }}>Subscription management is not configured on this deployment.</div>}
           </>
         )}
         {billingMsg && <div role="alert" aria-live="assertive" style={{ fontSize: workspaceTextSize(11), color: '#fbbf24', textAlign: 'center', marginTop: 8 }}>{billingMsg}</div>}
+        <div style={{ marginTop: 16, paddingTop: 12, borderTop: `1px solid ${T.borderStrong}` }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center' }}>
+            <span style={sectionLabel}>PRACTICE CREDITS</span>
+            <button onClick={showReferrals} disabled={referralBusy} style={{ border: 0, background: 'transparent', color: '#5eead4', cursor: 'pointer', fontSize: workspaceTextSize(10), padding: 0 }}>{referralBusy ? 'Loading…' : 'Referrals →'}</button>
+          </div>
+          <div style={{ fontSize: workspaceTextSize(11), color: T.text2, marginTop: 7 }}>{credits ? `${credits.llmCalls || 0} AI calls · ${Math.round((credits.sttSeconds || 0) / 60)} transcription min` : 'Credit status unavailable'}</div>
+          {credits?.frozen && <div role="alert" style={{ fontSize: workspaceTextSize(10), color: '#fbbf24', marginTop: 6 }}>Credit redemption is frozen pending refund reconciliation. Contact support before using purchased credits.</div>}
+          {referral && <div style={{ fontSize: workspaceTextSize(10), color: T.text2, marginTop: 8, overflowWrap: 'anywhere' }}>Referral code <b style={{ color: T.text1 }}>{referral.code}</b><br />{referral.path}<br />{referral.actual?.paidReferrals || 0} paid referrals · commission is paid only after settled positive margin.</div>}
+          {referralMsg && <div role="alert" style={{ fontSize: workspaceTextSize(10), color: '#f87171', marginTop: 6 }}>{referralMsg}</div>}
+        </div>
       </div>
       )}
 

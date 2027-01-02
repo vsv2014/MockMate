@@ -13,6 +13,7 @@ import { store, currentPeriod } from './store.js'
 import { SPEECH_MODEL_IDS } from '../../shared/modelRegistry.js'
 import { effectivePlan, limitFor } from './plans.js'
 import { reserveMeteredUsage, settleMeteredUsage } from './usageLeaseExecutor.js'
+import { legacyReleaseForReservation, reserveCreditFallback } from './creditMeter.js'
 
 export const STT_LEASE_SECONDS = 300
 export const STT_PCM_BYTES_PER_SECOND = 32_000
@@ -457,11 +458,18 @@ export function makeManagedSttGateway({
 
     async function reserveQuota(seconds, limit) {
       const backend = getStore()
-      const lease = await reserveMeteredUsage(backend, {
+      let lease = await reserveMeteredUsage(backend, {
         userId, period, kind: 'stt', limit, units: seconds,
         ttlMs: leaseTtlMs, now: now(),
       }, input => backend.reserveSttUsage(input.userId, input.period, input.limit, input.units))
+      if (!lease) {
+        lease = await reserveCreditFallback(backend, {
+          userId, kind: 'stt', units: seconds, ttlMs: leaseTtlMs, now: now(),
+        })
+      }
       if (!lease || (lease.durable && lease.state !== 'reserved')) return false
+      // Keep the plan period unchanged for the smaller-quota retry. Credit
+      // leases carry their own lifetime period on the reservation itself.
       reservation = lease
       reserved = true
       reservedSeconds = Number(lease.reservedUnits)
@@ -478,7 +486,8 @@ export function makeManagedSttGateway({
       // refund once. Legacy stores retain their counter-only compatibility.
       return settleMeteredUsage(backend, reservation, {
         refundUnits: refund, reason, now,
-        legacyRelease: seconds => backend.releaseSttUsage(userId, period, seconds),
+        legacyRelease: legacyReleaseForReservation(backend, reservation,
+          seconds => backend.releaseSttUsage(userId, reservation.period || period, seconds)),
       })
     }
 
@@ -615,7 +624,7 @@ export function makeManagedSttGateway({
           // safely by the expired-reservation reconciler.
           const dispatchedAt = now()
           const dispatched = await getStore().markUsageLeaseDispatched({
-            userId, period, leaseId: reservation.leaseId, ownerId: reservation.ownerId,
+            userId, period: reservation.period, leaseId: reservation.leaseId, ownerId: reservation.ownerId,
             now: dispatchedAt,
             // Keep the lease alive for the entire permitted stream plus a
             // grace period. A crashed owner is then conservatively settled as

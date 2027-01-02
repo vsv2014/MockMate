@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="public/icon.svg" alt="MockMate" width="64" height="64">
+</p>
+
 # MockMate developer onboarding
 
 Start with the [README](README.md) for source setup and the [architecture map](docs/ARCHITECTURE.md#13-code-ownership) for code ownership. [Agent workflow](AGENTS.md)

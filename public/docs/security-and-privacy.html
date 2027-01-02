@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Security &amp; privacy — MockMate Docs</title>
+<meta name="description" content="Local-first keys and data, capture and recording boundaries, and responsible use.">
+<meta name="theme-color" content="#f4f0e9">
+<link rel="icon" href="/icon.png" type="image/png">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/docs/assets/docs.css">
+<script>(function(){try{var s=localStorage.getItem('mm-theme');if(s==='dark'||(!s&&window.matchMedia('(prefers-color-scheme: dark)').matches))document.documentElement.setAttribute('data-theme','dark');}catch(e){}})();</script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="topbar">
+    <button class="menu-btn" id="menu-btn" type="button" aria-label="Toggle documentation navigation" aria-expanded="false">☰</button>
+    <a class="brand" href="index.html"><img src="/icon.svg" alt="" width="30" height="30"><span>MockMate</span></a>
+    <span class="docs-badge">Docs</span>
+    <div class="search-wrap" role="search">
+      <span class="sicon" aria-hidden="true">⌕</span>
+      <input id="docs-search-input" type="search" placeholder="Search docs…" aria-label="Search documentation" autocomplete="off">
+      <kbd>/</kbd>
+      <div class="search-results" id="docs-search-results"></div>
+    </div>
+    <nav class="topnav" aria-label="MockMate">
+      <a class="nl" href="/landing.html">Website</a>
+      <a class="nl" href="https://github.com/vsv2014/MockMate" target="_blank" rel="noopener">GitHub</a>
+      <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Toggle dark mode">◐</button>
+      <a class="btn-download" href="https://github.com/vsv2014/MockMate/releases/tag/v1.7.0" id="docs-download" target="_blank" rel="noopener">↓ Windows preview</a>
+    </nav>
+  </header>
+<div class="scrim" id="docs-scrim"></div>
+<div class="layout">
+  <aside class="sidebar" id="docs-sidebar" aria-label="Documentation">
+    <nav><h4>Getting started</h4><a href="getting-started.html" data-group="Getting started" data-title="Get MockMate" data-search="get mockmate download the windows preview, verify the checksum, and check platform availability. getting started">Get MockMate</a><a href="ai-keys.html" data-group="Getting started" data-title="AI keys &amp; models" data-search="ai keys &amp; models byok vs managed ai, where keys go, how automatic picks a model, and the budget saver. getting started">AI keys &amp; models</a><a href="first-interview-kit.html" data-group="Getting started" data-title="Your first Interview Kit" data-search="your first interview kit the core loop: build a role-specific kit, practice in solo, improve with evidence. getting started">Your first Interview Kit</a><h4>Product guides</h4><a href="solo-practice.html" data-group="Product guides" data-title="Solo practice" data-search="solo practice grounded rehearsal with typed or voice answers, hints, feedback, and retries. product guides">Solo practice</a><a href="live-companion.html" data-group="Product guides" data-title="Live companion" data-search="live companion ready room checks, live transcription and guidance, and the source-only recording design. product guides">Live companion</a><a href="resume-studio-and-jobs.html" data-group="Product guides" data-title="Resume Studio &amp; Jobs" data-search="resume studio &amp; jobs tailor your résumé per role, turn job descriptions into practice, and draft referrals. product guides">Resume Studio &amp; Jobs</a><a href="connected-sources.html" data-group="Product guides" data-title="Documents &amp; connected sources" data-search="documents &amp; connected sources import local documents and reviewed connector material — selection controls retrieval. product guides">Documents &amp; connected sources</a><h4>Reference</h4><a href="agent-skills.html" data-group="Reference" data-title="Agent Skills" data-search="agent skills nine standalone skills for your own ai agent — install, validate, and package. reference">Agent Skills</a><a href="mobile-app.html" data-group="Reference" data-title="Mobile companion" data-search="mobile companion private-beta status for android and ios, and the physical-device gates still open. reference">Mobile companion</a><a href="security-and-privacy.html" class="active" aria-current="page" data-group="Reference" data-title="Security &amp; privacy" data-search="security &amp; privacy local-first keys and data, capture and recording boundaries, and responsible use. reference">Security &amp; privacy</a><a href="troubleshooting.html" data-group="Reference" data-title="Troubleshooting &amp; diagnostics" data-search="troubleshooting &amp; diagnostics symptom table for common issues, plus how to export redacted diagnostics. reference">Troubleshooting &amp; diagnostics</a><a href="faq.html" data-group="Reference" data-title="FAQ" data-search="faq platforms, keys, recording, consent, and source-only features — answered directly. reference">FAQ</a><h4>Developers</h4><a href="developers.html" data-group="Developers" data-title="For developers" data-search="for developers workspace setup, verification commands, code ownership, and where the full record lives. developers">For developers</a><h4>More from MockMate</h4>
+    <a href="/landing.html">Website</a>
+    <a href="/download.html">Download</a>
+    <a href="/pricing.html">Pricing</a>
+    <a href="/trust.html">Trust &amp; security</a>
+    <a href="/roadmap.html">Roadmap</a>
+    <a href="/changelog.html">Changelog</a>
+    <a href="https://github.com/vsv2014/MockMate" target="_blank" rel="noopener">GitHub repository</a></nav>
+    <div class="side-foot">Source v1.7.1 · Published installer v1.7.0 Windows preview.<br><a href="https://github.com/vsv2014/MockMate/blob/main/docs/README.md" target="_blank" rel="noopener">Full documentation index →</a></div>
+  </aside>
+  <div class="main-col">
+    <main id="main">
+    <div class="crumbs"><a href="index.html">Documentation</a><span aria-hidden="true">/</span><span>Reference</span></div>
+    <article class="article">
+      <h1>Security &amp; privacy</h1>
+      <p class="lede">Local-first keys and data, capture and recording boundaries, and responsible use.</p>
+      <p>MockMate is local-first, and its trust story is deliberately narrow: this page states what is enforced, what is disclosed, and what is <strong>not</strong> claimed.</p>
+<div class="callout callout-important"><div class="co-title">Important</div><p>Use authorized capture only, and comply with meeting and assessment rules. Never assume recording or assistance is permitted.</p></div>
+<h2 id="keys-and-local-data">Keys and local data</h2>
+<ul><li>MockMate never ships provider keys in the app, installer, or repository.</li><li>Desktop BYOK keys are encrypted at rest with OS secure storage and sent only to the provider that issued them. See <a href="ai-keys.html">AI keys &amp; models</a> for where keys belong.</li><li>Managed (hosted) keys live server-side only; end users never see them.</li><li>Keep populated <code>.env</code> files untracked and out of release artifacts. Rotation procedure: <a href="https://github.com/vsv2014/MockMate/blob/main/docs/SECRET_ROTATION.md" target="_blank" rel="noopener">Secret rotation</a>.</li></ul>
+<h2 id="capture-and-recording-boundaries">Capture and recording boundaries</h2>
+<ul><li>Live capture requires your platform permissions; verify the share preview on your platform and share mode.</li><li>Source-only local recording keeps media on-device with no media-upload path; app-managed media, manifests, and retention preferences are encrypted at rest with per-account OS-wrapped keys.</li><li>MockMate does not send a recording notification to participants or the meeting service. Tell everyone and obtain their agreement before recording — the app cannot verify participant consent.</li><li>AI and transcription requests can still transmit selected inputs to configured providers.</li></ul>
+<h2 id="responsible-use">Responsible use</h2>
+<ul><li>Interview material, screenshots, and customer data do not belong in the repository.</li><li>Report vulnerabilities privately per the <a href="https://github.com/vsv2014/MockMate/blob/main/SECURITY.md" target="_blank" rel="noopener">security policy</a> rather than opening a public issue.</li></ul>
+<h2 id="learn-more">Learn more</h2>
+<div class="table-wrap"><table><thead><tr><th>Topic</th><th>Source</th></tr></thead><tbody><tr><td>Trust posture summary</td><td><a href="/trust.html">Trust &amp; security page</a></td></tr><tr><td>Vulnerability reporting</td><td><a href="https://github.com/vsv2014/MockMate/blob/main/SECURITY.md" target="_blank" rel="noopener">Security policy</a></td></tr><tr><td>Recording scope &amp; gates</td><td><a href="https://github.com/vsv2014/MockMate/blob/main/docs/LOCAL_SESSION_RECORDING.md" target="_blank" rel="noopener">Local session recording</a></td></tr><tr><td>Commercial boundary</td><td><a href="https://github.com/vsv2014/MockMate/blob/main/docs/PUBLIC_CORE_COMMERCIAL_BOUNDARY.md" target="_blank" rel="noopener">Public core / commercial boundary</a></td></tr><tr><td>Architecture &amp; storage</td><td><a href="https://github.com/vsv2014/MockMate/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener">Architecture</a></td></tr></tbody></table></div>
+      <div class="page-meta">
+        <span>Built from <a href="https://github.com/vsv2014/MockMate/blob/main/docs/guide/security-and-privacy.md" target="_blank" rel="noopener">docs/guide/security-and-privacy.md</a></span>
+        <span aria-hidden="true">·</span>
+        <a href="https://github.com/vsv2014/MockMate/issues/new" target="_blank" rel="noopener">Suggest an edit / report an issue</a>
+      </div>
+    </article>
+    <nav class="pager" aria-label="Page navigation">
+    <a href="mobile-app.html"><span class="p-dir">← Previous</span><span class="p-title">Mobile companion</span></a>
+    <a class="next" href="troubleshooting.html"><span class="p-dir">Next →</span><span class="p-title">Troubleshooting &amp; diagnostics</span></a>
+  </nav>
+      <footer class="site-foot">
+    <a class="flogo" href="/landing.html"><img src="/icon.png" alt="" width="24" height="24">MockMate</a>
+    <span>© 2026 MockMate</span>
+    <nav aria-label="Footer">
+      <a href="/roadmap.html">Roadmap</a><a href="/pricing.html">Pricing</a><a href="/trust.html">Trust</a><a href="/changelog.html">Changelog</a><a href="index.html">Documentation</a><a href="https://github.com/vsv2014/MockMate/issues" target="_blank" rel="noopener">Report issue</a>
+    </nav>
+  </footer>
+    </main>
+  </div>
+  <aside class="toc" aria-label="On this page">
+    <h4>On this page</h4><a href="#keys-and-local-data" class="">Keys and local data</a><a href="#capture-and-recording-boundaries" class="">Capture and recording boundaries</a><a href="#responsible-use" class="">Responsible use</a><a href="#learn-more" class="">Learn more</a>
+  </aside>
+</div>
+<script src="/docs/assets/docs.js" defer></script>
+</body>
+</html>

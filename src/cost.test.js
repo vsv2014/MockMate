@@ -11,6 +11,7 @@ describe('estimateCost', () => {
     // Gemini 3.6/3.8 Flash list price from 2027-01-01 (intro pricing ended).
     expect(estimateCost('gemini-3.8-flash', 1e6, 1e6)).toBeCloseTo(1.5 + 7.5, 5)
     expect(estimateCost('gemini-3.6-flash', 1e6, 1e6)).toBeCloseTo(1.5 + 7.5, 5)
+    expect(estimateCost('gemini-3.6-flash', 1e6, 0)).toBeCloseTo(1.5, 5)
     expect(estimateCost('claude-opus-5', 1e6, 0)).toBeCloseTo(5, 5)
     expect(estimateCost('claude-fable-5', 1e6, 1e6)).toBeCloseTo(60, 5)
   })

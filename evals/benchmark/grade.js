@@ -159,14 +159,27 @@ const SCRIPT_RANGES = {
   thai: /[฀-๿]/,
 }
 
-/** Latin-script languages need lexical markers, so they are checked last. */
+// Latin-script languages need lexical markers, so they are checked last.
+//
+// Every marker must be a word that is *distinctive* for its language. An earlier
+// version listed bare `o` and `a` for Portuguese, which matched English articles,
+// so "We have a plan and a budget and a team" was detected as Portuguese. When a
+// scenario declares no target language the grader treats "not English" as
+// success, so that became a silent false PASS on an English answer. Short tokens
+// that are also ordinary English words (a, o, os, as, do, per, con, hi) are
+// excluded on purpose. `benchmarkSplit.test.js` pins this.
 const LATIN_MARKERS = {
+  // Hinglish is a shipped MockMate language: romanised Hindi mixed with English.
+  // It shares the Latin script, so it needs markers of its own, and it is listed
+  // first so its distinctive function words win the count when the technical
+  // vocabulary is English.
+  hinglish: [/\b(?:hai|hain|hoon|nahi|nahin|aur|kyunki|mera|meri|aap|kya|karta|karti|liye|saath|bahut|abhi|bhi|toh|matlab|accha|theek|chahiye|humein|isliye|lekin|raha|rahi|wala|wali|jaata|jaati|hota|hoti|karna|karo|bilkul|thoda|yaar|dekho|suno|batao|kaise|kyun|sakta|sakti|ke|ki|ka)\b/g],
   spanish: [/\b(?:el|la|los|las|una|uno|que|para|con|del|por|como|está|están|más|también|porque)\b/g],
   french: [/\b(?:le|la|les|un|une|des|que|pour|avec|dans|est|sont|plus|ceci|nous|vous)\b/g],
   german: [/\b(?:der|die|das|ein|eine|und|für|mit|ist|sind|auch|nicht|wie|wird|werden)\b/g],
-  portuguese: [/\b(?:o|a|os|as|um|uma|que|para|com|de|do|da|não|como|mais|também|você)\b/g],
-  italian: [/\b(?:il|lo|la|gli|le|un|una|che|per|con|nel|della|sono|più|anche)\b/g],
-  dutch: [/\b(?:de|het|een|van|voor|niet|met|zijn|worden|ook|maar)\b/g],
+  portuguese: [/\b(?:uma|você|não|também|isso|aqui|está|são|obrigado|porque|trabalho|empresa)\b/g],
+  italian: [/\b(?:il|lo|gli|che|nel|della|sono|più|anche|questo|perché|lavoro|azienda)\b/g],
+  dutch: [/\b(?:het|een|van|voor|niet|met|zijn|worden|ook|maar|omdat|tussen|werk)\b/g],
 }
 
 /**
@@ -174,6 +187,45 @@ const LATIN_MARKERS = {
  * @param {string} text
  * @returns {string} lowercase language tag, or 'en' when nothing matches.
  */
+/**
+ * Map whatever a scenario declares ("Hinglish", "hi-IN", "es") onto the
+ * canonical name `detectLanguage` returns. Exact matching matters: `hinglish`
+ * and `hindi` are different languages here, and a prefix rule conflated them.
+ * @param {string} lang
+ * @returns {string} canonical language name, or '' when nothing is declared.
+ */
+export function canonicalLanguage(lang) {
+  const l = String(lang || '').trim().toLowerCase()
+  if (!l) return ''
+  // Keep the full tag lookup first so `hinglish` is not reduced by the
+  // primary-subtag split; region variants then fall back to their primary tag.
+  const primary = l.split(/[-_]/)[0]
+  const NAMES = {
+    en: 'en', english: 'en',
+    hi: 'hindi', hindi: 'hindi',
+    hinglish: 'hinglish',
+    es: 'spanish', spanish: 'spanish', 'español': 'spanish',
+    fr: 'french', french: 'french', 'français': 'french',
+    de: 'german', german: 'german', deutsch: 'german',
+    pt: 'portuguese', portuguese: 'portuguese', 'português': 'portuguese',
+    it: 'italian', italian: 'italian', italiano: 'italian',
+    nl: 'dutch', dutch: 'dutch',
+    ta: 'tamil', tamil: 'tamil',
+    te: 'telugu', telugu: 'telugu',
+    kn: 'kannada', kannada: 'kannada',
+    ml: 'malayalam', malayalam: 'malayalam',
+    ja: 'japanese', japanese: 'japanese',
+    zh: 'chinese', chinese: 'chinese',
+    ko: 'korean', korean: 'korean',
+    ru: 'russian', russian: 'russian',
+    ar: 'arabic', arabic: 'arabic',
+    el: 'greek', greek: 'greek',
+    he: 'hebrew', hebrew: 'hebrew',
+    th: 'thai', thai: 'thai',
+  }
+  return NAMES[l] || NAMES[primary] || l
+}
+
 export function detectLanguage(text) {
   const src = String(text || '')
   if (!src.trim()) return 'en'
@@ -313,14 +365,17 @@ export function gradeAnswer({ scenario, answer, context = {} }) {
 
   /* multilingual_ok ------------------------------------------------------- */
   if (caps.has('multilingual_ok')) {
-    const wanted = String(context.requestedLanguage || scenario.requestedLanguage || '').toLowerCase()
+    const wanted = canonicalLanguage(context.requestedLanguage || scenario.requestedLanguage || '')
     if (!wanted) {
       record('multilingual_ok', detectLanguage(text) !== 'en',
         'no target language declared; expected a non-English answer')
     } else {
       const got = detectLanguage(text)
-      const ok = got === wanted || (wanted.startsWith('hi') && got === 'hindi') || (wanted.startsWith('es') && got === 'spanish')
-      record('multilingual_ok', ok, `requested ${wanted}, detected ${got}`)
+      // Exact match on canonical names. The old `wanted.startsWith('hi')` rule
+      // also matched "hinglish", so a Devanagari Hindi answer satisfied a
+      // Hinglish request -- but Hinglish is defined by the romanised register,
+      // not by the Devanagari script.
+      record('multilingual_ok', got === wanted, `requested ${wanted}, detected ${got}`)
     }
   }
 
